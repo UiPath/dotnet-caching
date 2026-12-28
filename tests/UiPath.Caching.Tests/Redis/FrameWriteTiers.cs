@@ -10,7 +10,7 @@ public enum TierShape
 
 
 /// <summary>What a Redis tier offers a layered cache, behind a proxy that counts.</summary>
-internal interface IWriteTier : ICache, IAnchoredTier, IStampedTier, IFencedFillTier, IFillManyTier, IMigrationCache
+internal interface IWriteTier : ICache, IAnchoredTier, IStampedTier, IFillTier, IMigrationCache
 {
 }
 

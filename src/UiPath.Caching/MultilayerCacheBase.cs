@@ -127,7 +127,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             _peerRefresher = new PeerRefresher(this);
             _peerWrites = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger);
-            if (innerCache is not IFencedFillTier { IsFenced: true })
+            if (innerCache is not IFillTier { IsFenced: true })
             {
                 RecordFills();
             }

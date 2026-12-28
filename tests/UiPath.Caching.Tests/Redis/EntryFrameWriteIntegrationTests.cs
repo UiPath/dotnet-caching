@@ -284,7 +284,7 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
         var (b, keyB) = NewKey("t");
         var deadline = Now + Life;
 
-        var filled = await ((IFillManyTier)node.Redis).TryFillManyAsync([new(keyA, "v"), new KeyValuePair<CacheKey, string?>(keyB, "v")], deadline, Windowed, Ct);
+        var filled = await ((IFillTier)node.Redis).TryFillManyAsync([new(keyA, "v"), new KeyValuePair<CacheKey, string?>(keyB, "v")], deadline, Windowed, Ct);
 
         filled.Should().OnlyContain(f => f.Outcome == FillOutcome.Added);
         foreach (var id in new[] { a, b })
@@ -788,7 +788,7 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
             Between.Set => await node.Cache.SetAsync(key, "v", Life, Windowed, Ct),
             Between.ManySet => await node.Cache.SetAsync([new KeyValuePair<CacheKey, string?>(key, "v")], Life, Windowed, Ct),
             Between.Fill => (await node.Cache.TryFillAsync(key, "v", Life, Windowed, Ct)).Outcome == FillOutcome.Added,
-            _ => (await ((IFillManyTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], Now + Life, Windowed, Ct))[0].Outcome == FillOutcome.Added,
+            _ => (await ((IFillTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], Now + Life, Windowed, Ct))[0].Outcome == FillOutcome.Added,
         };
 
         var (bytes, ttl) = await _rig.ReadRawAsync(id);
@@ -1504,7 +1504,7 @@ public sealed class EntryFrameWriteIntegrationTests(RedisContainerFixture fixtur
             Roomy.GetOrAddMiss => await node.Cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>(value), Life, policy, Ct) == value,
             Roomy.TryFill => (await node.Cache.TryFillAsync(key, value, Life, policy, Ct)).Outcome == FillOutcome.Added,
             Roomy.SetIfChanged => (await node.Cache.SetIfChangedAsync(key, value, StringComparer.Ordinal, Life, policy, Ct)).Outcome == ChangeOutcome.Filled,
-            Roomy.FillMany => (await ((IFillManyTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, value)], at + Life, policy, Ct))[0].Outcome == FillOutcome.Added,
+            Roomy.FillMany => (await ((IFillTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, value)], at + Life, policy, Ct))[0].Outcome == FillOutcome.Added,
             Roomy.Stamped => await node.Redis.WriteIfStampAsync(key, value, at + Life, policy, stamp, Ct) == StampedWrite.Won,
             Roomy.Replace => await node.Cache.GetOrAddAsync<string>(
                 key,

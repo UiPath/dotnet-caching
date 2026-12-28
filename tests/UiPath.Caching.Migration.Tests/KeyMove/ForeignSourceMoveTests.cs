@@ -2915,7 +2915,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         }
     }
 
-    private sealed class ForeignHash(KeyMoveKit kit) : IClearableKeyMoveSource<Item>, IKeyMoveSourceExpiry
+    private sealed class ForeignHash(KeyMoveKit kit) : IClearableKeyMoveSource<Item>
     {
         private readonly WriteFence _clearFence = new();
 

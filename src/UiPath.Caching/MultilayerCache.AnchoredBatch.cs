@@ -53,7 +53,7 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<FillResult<T>[]> TryFillEachAnchoredAsync<T>(CacheEntryValue<T>[] entries, Dictionary<string, long> watched, WriteAnchor anchor, CachePolicy policy, CancellationToken token)
     {
-        if (_innerCache is not IFillManyTier || _innerCache is not IAnchoredTier many)
+        if (_innerCache is not IFillTier || _innerCache is not IAnchoredTier many)
         {
             var fills = new Task<FillResult<T>>[entries.Length];
             for (var i = 0; i < entries.Length; i++)
