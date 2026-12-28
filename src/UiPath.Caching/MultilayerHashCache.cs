@@ -379,7 +379,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
             return await Layered<T>().InternalSetAsync(cacheEntryOptions, values, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
-        if (policy.BackgroundDistributedWrite == true && _background.TryReserve())
+        if (policy.BackgroundDistributedWrite == true && HearsPeersInBackground(cacheEntryOptions.TopicKey) && _background.TryReserve())
         {
             return SetInBackground(cacheEntryOptions, values, policy);
         }
@@ -847,7 +847,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
             // The starter's token, unless it cancelled while callers that joined still wait for the value: then the run's, which outlives it.
             var store = cacheEntryOptions.Token.IsCancellationRequested && !scope.IsAbandoned ? cacheEntryOptions with { Token = scope.Token } : cacheEntryOptions;
             // A peer that takes the distributed lock next must find the value.
-            if (!innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && _background.TryReserve())
+            if (!innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && HearsPeersInBackground(store.TopicKey) && _background.TryReserve())
             {
                 FillInBackground(store, ret ?? Empty<T>(), policy);
             }
@@ -878,7 +878,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
         }
         else
         {
-            if (policy.BackgroundDistributedWrite == true && _background.TryReserve())
+            if (policy.BackgroundDistributedWrite == true && HearsPeersInBackground(options.TopicKey) && _background.TryReserve())
             {
                 return SetInBackground(options, values, policy);
             }
@@ -1028,7 +1028,8 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
         // would: a fill from a read begun before the write must not replace the held hash. Runs on the dispatcher, outside the token's notify lock.
         if (handed)
         {
-            ApplyLocal(name, 0, static _ => true);
+            // Not a local change: the copy stays until its refresh, although the event is still being told.
+            _background.Touch(name);
             return false;
         }
 

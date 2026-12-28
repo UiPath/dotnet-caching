@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
@@ -607,6 +608,55 @@ public class KeyedSubjectTests
         order.Should().Equal("first-missed", "keyed-missed");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_first_observer_is_told_again_after_the_others_whatever_they_throw(bool loss)
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new PairedObserver("a", order));
+        _sut.Subscribe(new PairedObserver("b", order));
+        _sut.Subscribe(new ThrowingKeyedObserver("key1"));
+        _sut.Subscribe(new KeyedOrderObserver("keyed", order, "key1"));
+        _sut.Subscribe(new OrderObserver("broadcast", order));
+
+        Tell(loss);
+
+        var told = loss ? "-missed" : string.Empty;
+        order.Should().Equal("a+", "b+", "keyed" + told, "broadcast" + told, "a-", "b-");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_first_observer_is_told_again_when_what_another_threw_cannot_be_logged(bool loss)
+    {
+        var order = new List<string>();
+        var sut = new KeyedSubject<ICacheEvent>(new ThrowingLogger());
+        sut.Subscribe(new PairedObserver("a", order));
+        sut.Subscribe(new ThrowingBroadcastObserver());
+
+        var tell = () => Tell(loss, sut);
+
+        tell.Should().Throw<InvalidOperationException>().WithMessage("boom on log");
+        order.Should().Equal("a+", "a-");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_first_observer_that_throws_stops_no_other(bool loss)
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new PairedObserver("a", order) { Throws = true });
+        _sut.Subscribe(new PairedObserver("b", order));
+        _sut.Subscribe(new KeyedOrderObserver("keyed", order, "key1"));
+
+        Tell(loss);
+
+        order.Should().Equal("a+", "b+", loss ? "keyed-missed" : "keyed", loss ? "a-" : "a- unknown", "b-");
+    }
+
     [Fact]
     public void A_first_observer_unsubscribed_or_completed_hears_nothing_more()
     {
@@ -641,6 +691,18 @@ public class KeyedSubjectTests
 
     private static Task<T> OnDedicatedThread<T>(Func<T> function, CancellationToken token) =>
         Task.Factory.StartNew(function, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private void Tell(bool loss, KeyedSubject<ICacheEvent>? to = null)
+    {
+        if (loss)
+        {
+            (to ?? _sut).Invalidate(MissedEventsReason.Lost);
+        }
+        else
+        {
+            (to ?? _sut).OnNext(CreateEvent("key1"));
+        }
+    }
 
     private sealed class TestKeyedObserver(string key) : IKeyedObserver<ICacheEvent>, IMissedEventsObserver
     {
@@ -697,6 +759,36 @@ public class KeyedSubjectTests
 
     private sealed class FirstObserver(List<string> order) : OrderObserver("first", order), IFirstObserver<ICacheEvent>
     {
+    }
+
+    private sealed class PairedObserver(string name, List<string> order) : IFirstObserver<ICacheEvent>
+    {
+        public bool Throws { get; init; }
+
+        public void OnNext(ICacheEvent value) => Add(string.Empty);
+        public void OnError(Exception error) { }
+        public void OnCompleted() { }
+
+        public long Telling(ICacheEvent value)
+        {
+            Add("+");
+            return 7;
+        }
+
+        public void Told(ICacheEvent value, long telling) => Add(telling == IFirstObserver<ICacheEvent>.Unknown ? "- unknown" : "-");
+
+        public void Losing(MissedEventsReason reason) => Add("+");
+
+        public void Lost() => Add("-");
+
+        private void Add(string step)
+        {
+            order.Add(name + step);
+            if (Throws)
+            {
+                throw new InvalidOperationException("boom " + step);
+            }
+        }
     }
 
     private sealed class NoOpKeyedObserver(string key) : IKeyedObserver<ICacheEvent>

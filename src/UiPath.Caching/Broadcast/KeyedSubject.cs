@@ -5,6 +5,9 @@ namespace UiPath.Caching.Broadcast;
 
 internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEvent
 {
+    // Room on the stack for what the first observers return, one per cache on the topic; more allocates.
+    private const int InlineTellings = 8;
+
     // Per key, its observer, or its observers as an array replaced whole on every change under the keyed lock: readers take the value as it is. One token per entry is the norm, so one observer is held without an array.
     private readonly ConcurrentDictionary<string, object> _keyedObservers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<IObserver<T>, byte> _broadcastObservers = new();
@@ -14,7 +17,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
     private readonly TimeSpan _slowObserverThreshold;
     private volatile bool _completed;
     // Replaced whole under the keyed lock, so a dispatch reads it without allocating.
-    private volatile IObserver<T>[] _firstObservers = [];
+    private volatile IFirstObserver<T>[] _firstObservers = [];
 
     public KeyedSubject(ILogger logger, TimeSpan? slowObserverThreshold = null)
     {
@@ -45,13 +48,13 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
             return CompletedMeanwhile(keyed.Key, observer) ? Disposable.Empty : new Subscription(this, keyed.Key, observer);
         }
 
-        if (observer is IFirstObserver<T>)
+        if (observer is IFirstObserver<T> first)
         {
             lock (_keyedLock)
             {
-                if (Array.IndexOf(_firstObservers, observer) < 0)
+                if (Array.IndexOf(_firstObservers, first) < 0)
                 {
-                    _firstObservers = [.. _firstObservers, observer];
+                    _firstObservers = [.. _firstObservers, first];
                 }
             }
         }
@@ -76,24 +79,37 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
             return;
         }
 
-        foreach (var first in _firstObservers)
+        // Taken once, so the observers told after the others are those told before them.
+        var firsts = _firstObservers;
+        Span<long> tellings = firsts.Length <= InlineTellings ? stackalloc long[InlineTellings] : new long[firsts.Length];
+        for (var i = 0; i < firsts.Length; i++)
         {
-            SafeOnNext(first, value);
+            tellings[i] = SafeTelling(firsts[i], value);
         }
 
-        // Looked up after the first observers: a token that subscribes before they return is told.
-        var key = value.Key;
-        if (key != null && _keyedObservers.TryGetValue(key, out var observers))
+        try
         {
-            foreach (var observer in new Observers(observers))
+            // Looked up after the first observers: a token that subscribes before they return is told.
+            var key = value.Key;
+            if (key != null && _keyedObservers.TryGetValue(key, out var observers))
             {
-                SafeOnNext(observer, value);
+                foreach (var observer in new Observers(observers))
+                {
+                    SafeOnNext(observer, value);
+                }
+            }
+
+            foreach (var kvp in _broadcastObservers)
+            {
+                SafeOnNext(kvp.Key, value);
             }
         }
-
-        foreach (var kvp in _broadcastObservers)
+        finally
         {
-            SafeOnNext(kvp.Key, value);
+            for (var i = 0; i < firsts.Length; i++)
+            {
+                SafeTold(firsts[i], value, tellings[i]);
+            }
         }
     }
 
@@ -138,22 +154,33 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
             return;
         }
 
-        foreach (var first in _firstObservers)
+        var firsts = _firstObservers;
+        foreach (var first in firsts)
         {
-            SafeInvalidate(first, reason);
+            SafeLosing(first, reason);
         }
 
-        foreach (var observers in _keyedObservers.Values)
+        try
         {
-            foreach (var observer in new Observers(observers))
+            foreach (var observers in _keyedObservers.Values)
             {
-                SafeInvalidate(observer, reason);
+                foreach (var observer in new Observers(observers))
+                {
+                    SafeInvalidate(observer, reason);
+                }
+            }
+
+            foreach (var kvp in _broadcastObservers)
+            {
+                SafeInvalidate(kvp.Key, reason);
             }
         }
-
-        foreach (var kvp in _broadcastObservers)
+        finally
         {
-            SafeInvalidate(kvp.Key, reason);
+            foreach (var first in firsts)
+            {
+                SafeLost(first);
+            }
         }
     }
 
@@ -198,10 +225,69 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         {
             LogObserverOnNextFailed(ex, value.Id);
         }
+
+        LogIfSlow(observer, start, value);
+    }
+
+    private void LogIfSlow(IObserver<T> observer, long start, T value)
+    {
         var elapsed = Stopwatch.GetElapsedTime(start);
         if (elapsed > _slowObserverThreshold)
         {
             LogObserverSlow(observer.GetType().FullName, elapsed.TotalMilliseconds, value.Id);
+        }
+    }
+
+    private long SafeTelling(IFirstObserver<T> first, T value)
+    {
+        var telling = IFirstObserver<T>.Unknown;
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            telling = first.Telling(value);
+        }
+        catch (Exception ex)
+        {
+            LogObserverOnNextFailed(ex, value.Id);
+        }
+
+        LogIfSlow(first, start, value);
+        return telling;
+    }
+
+    private void SafeTold(IFirstObserver<T> first, T value, long telling)
+    {
+        try
+        {
+            first.Told(value, telling);
+        }
+        catch (Exception ex)
+        {
+            LogObserverOnNextFailed(ex, value.Id);
+        }
+    }
+
+    private void SafeLosing(IFirstObserver<T> first, MissedEventsReason reason)
+    {
+        try
+        {
+            first.Losing(reason);
+        }
+        catch (Exception ex)
+        {
+            LogObserverInvalidateFailed(ex);
+        }
+    }
+
+    private void SafeLost(IFirstObserver<T> first)
+    {
+        try
+        {
+            first.Lost();
+        }
+        catch (Exception ex)
+        {
+            LogObserverInvalidateFailed(ex);
         }
     }
 
@@ -239,7 +325,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
     {
         if (key is null)
         {
-            return observer is IFirstObserver<T> ? TryRemoveFirst(observer) : _broadcastObservers.TryRemove(observer, out _);
+            return observer is IFirstObserver<T> first ? TryRemoveFirst(first) : _broadcastObservers.TryRemove(observer, out _);
         }
 
         lock (_keyedLock)
@@ -281,7 +367,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         }
     }
 
-    private bool TryRemoveFirst(IObserver<T> observer)
+    private bool TryRemoveFirst(IFirstObserver<T> observer)
     {
         lock (_keyedLock)
         {

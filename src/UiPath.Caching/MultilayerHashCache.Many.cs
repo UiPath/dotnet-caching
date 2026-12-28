@@ -215,7 +215,7 @@ internal sealed partial class MultilayerHashCache
         for (var i = 0; i < entryCount; i++)
         {
             LogSettingLocalOnly(Logged(entries[i].Options, typeof(T)));
-            if (!ApplyLocal(entries[i].Options.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.Options, s.Entry.Values, s.Max, keepWhenAbsent: true)))
+            if (!ApplyLocal(entries[i].Options.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.Options, s.Entry.Values, s.Max, keepWhenAbsent: true), onlyCopy: true))
             {
                 (failed ??= []).Add(keys[i]);
             }
@@ -245,7 +245,8 @@ internal sealed partial class MultilayerHashCache
                 static (x, e, ex) => x.Cache.LogInnerCacheSetError(ex, x.Cache.Logged(e.Options, typeof(T))),
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),
-            token);
+            token,
+            LastHeard(entries[0].Options.TopicKey));
 
     private (bool[] Written, bool[] Kept, InternalHashCacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled) KeepChunk<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int entryCount, Issued issued, CachePolicy policy, bool announce, BackgroundWrites.Keeper keeper, CancellationToken token)
     {
@@ -273,7 +274,7 @@ internal sealed partial class MultilayerHashCache
                 continue;
             }
 
-            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.MemorySet(x.s.Options, x.s.Values, x.max, policy: x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name), s.Options.Version), token);
+            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.MemorySet(x.s.Options, x.s.Values, x.max, policy: x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name), s.Options.Version, whole: !s.Options.Partial), token);
             if (announce)
             {
                 announceIndex[announceCount] = i;

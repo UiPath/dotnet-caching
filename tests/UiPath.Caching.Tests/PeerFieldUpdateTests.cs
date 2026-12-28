@@ -10,6 +10,8 @@ namespace UiPath.Caching.Tests;
 /// <summary>A node that holds a hash exactly one write behind a peer's small <see cref="HashCacheSetOption.HashReplace"/> adds the written fields to its copy; any other copy is dropped.</summary>
 public class PeerFieldUpdateTests
 {
+    private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
     private static readonly CachePolicy Awaited = new() { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30) };
 
     private static readonly CachePolicy Background = new() { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30), BackgroundDistributedWrite = true };
@@ -19,6 +21,8 @@ public class PeerFieldUpdateTests
     private static readonly CachePolicy BackgroundDropping = new() { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30), BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = false };
 
     private static readonly HashCacheEntryOptions Merge = new(SetOption: HashCacheSetOption.HashReplace);
+
+    private static readonly HashCacheEntryOptions Whole = new(SetOption: HashCacheSetOption.KeyReplace);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -731,6 +735,365 @@ public class PeerFieldUpdateTests
         telemetry.Metrics.Where(m => m.Name.StartsWith("cache.peer_refresh.", StringComparison.Ordinal) && m.Name != "cache.peer_refresh.started" && m.Name != "cache.peer_refresh.read_ms")
             .Select(m => m.Name + (m.Properties!.TryGetValue("reason", out var reason) ? ":" + reason : string.Empty))
             .Should().Equal("cache.peer_refresh.discarded:newer_local");
+    }
+
+    [Theory]
+    [InlineData(HashCacheSetOption.HashReplace, true, true)]
+    [InlineData(HashCacheSetOption.HashReplace, true, false)]
+    [InlineData(HashCacheSetOption.HashReplace, false, true)]
+    [InlineData(HashCacheSetOption.HashReplace, false, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, true, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, true, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, false)]
+    [InlineData(HashCacheSetOption.HashReplace, true, true, false)]
+    [InlineData(HashCacheSetOption.HashReplace, false, false, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, true, true, false)]
+    [InlineData(HashCacheSetOption.HashReplace, true, true, true, true)]
+    [InlineData(HashCacheSetOption.HashReplace, false, false, true, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, true, true, true, true)]
+    [InlineData(HashCacheSetOption.HashReplace, true, true, false, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, false, false, true)]
+    public async Task A_replacement_that_returns_after_a_peer_s_later_write_was_heard_does_not_keep_a_copy_without_that_write(HashCacheSetOption later, bool holds, bool refreshes, bool fieldUpdates = true, bool batch = false)
+    {
+        using var c = new PeerCluster(Clock);
+        var (node, other) = (c.Add("a", peerFieldUpdates: fieldUpdates), c.Add("b", peerFieldUpdates: fieldUpdates));
+        var policy = refreshes ? Awaited : AwaitedDropping;
+        // A batch is then the node's first operation, unless it holds the hash.
+        await Seed(batch ? other : node, policy);
+        var held = new TaskCompletionSource();
+        var written = new TaskCompletionSource();
+        node.Inner.AfterWrite = values =>
+        {
+            if (values.ContainsKey("r"))
+            {
+                written.TrySetResult();
+                return held.Task;
+            }
+
+            return Task.CompletedTask;
+        };
+        if (holds)
+        {
+            await node.Cache.GetAsync<string>("k", policy, Ct);
+        }
+
+        var replace = batch ? ReplaceMany() : node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, policy, Ct).AsTask();
+        await written.Task;
+        await other.Cache.SetAsync<string>("k", Fields(("m", "2")), new HashCacheEntryOptions(SetOption: later), policy, Ct);
+        await node.Settled();
+
+        held.SetResult();
+        (await replace).Should().BeTrue();
+        await node.Settled();
+
+        (await node.Cache.GetAsync<string>("k", policy, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+
+        async Task<bool> ReplaceMany() =>
+            (await node.Cache.SetManyAsync<string>([new("k", Fields(("r", "1")))], Whole, policy, Ct)).Count == 0;
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_merge_over_a_copy_a_peer_s_write_drops_before_the_merge_commits_is_dropped_too(bool background, bool replaced)
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node, AwaitedDropping);
+        await node.Cache.GetAsync<string>("k", AwaitedDropping, Ct);
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), Whole, AwaitedDropping, Ct);
+
+        await node.Dispatch.DeliverAsAnEntryCommits(
+            () => MergeNow("2", background ? BackgroundDropping : AwaitedDropping),
+            () => c.Deliver(node, other.Published[^1]),
+            before: replaced ? () => MergeNow("1", AwaitedDropping) : null);
+        await node.Settled();
+
+        (await node.Cache.GetAsync<string>("k", AwaitedDropping, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+
+        void MergeNow(string value, CachePolicy policy) =>
+            node.Cache.SetAsync<string>("k", Fields(("n", value)), Merge, policy, Ct).AsTask().GetAwaiter().GetResult();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_background_write_promoted_while_a_peer_s_write_is_delivered_does_not_stay_without_it(bool committing)
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node, AwaitedDropping);
+        var held = new TaskCompletionSource();
+        var written = new TaskCompletionSource();
+        node.Inner.AfterWrite = _ =>
+        {
+            written.TrySetResult();
+            return held.Task;
+        };
+        await node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, BackgroundDropping, Ct);
+        await written.Task;
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), Whole, AwaitedDropping, Ct);
+
+        if (committing)
+        {
+            await node.Dispatch.DeliverAsAnEntryCommits(Promote, () => c.Deliver(node, other.Published[^1]));
+        }
+        else
+        {
+            node.Dispatch.Telling = Promote;
+            c.Deliver(node, other.Published[^1]);
+        }
+
+        node.Dispatch.Ran();
+        (await node.Cache.GetAsync<string>("k", AwaitedDropping, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+
+        void Promote()
+        {
+            held.SetResult();
+            node.Settled().GetAwaiter().GetResult();
+        }
+    }
+
+    [Fact]
+    public async Task A_background_merge_promoted_while_a_peer_s_write_drops_the_copy_it_replaced_does_not_stay()
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node, AwaitedDropping);
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), Whole, AwaitedDropping, Ct);
+        var held = new TaskCompletionSource();
+        node.Inner.Hold = held.Task;
+
+        await node.Dispatch.DeliverAsAnEntryCommits(
+            () =>
+            {
+                held.SetResult();
+                node.Settled().GetAwaiter().GetResult();
+            },
+            () => c.Deliver(node, other.Published[^1]),
+            before: () => node.Cache.SetAsync<string>("k", Fields(("n", "1")), Merge, BackgroundDropping, Ct).AsTask().GetAwaiter().GetResult());
+
+        (await node.Cache.GetAsync<string>("k", AwaitedDropping, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_replacement_that_returns_after_events_were_lost_does_not_keep_a_copy(bool fieldUpdates)
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", peerFieldUpdates: fieldUpdates), c.Add("b", peerFieldUpdates: fieldUpdates));
+        await Seed(node);
+        var held = new TaskCompletionSource();
+        node.Inner.AfterWrite = _ => held.Task;
+        var replace = node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, Awaited, Ct).AsTask();
+        await other.Cache.SetAsync<string>("k", Fields(("m", "2")), Merge, Awaited, Ct);
+        node.Subject.Invalidate(MissedEventsReason.Lost);
+
+        held.SetResult();
+        (await replace).Should().BeTrue();
+        await node.Settled();
+
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
+    [Fact]
+    public async Task A_generated_hash_the_distributed_tier_refuses_is_kept_though_the_topic_is_not_heard_yet()
+    {
+        using var c = new PeerCluster(Clock);
+        var node = c.Add("a");
+        node.Inner.Refuses = true;
+        var generated = 0;
+        IDictionary<string, string?>[] got = [];
+        // Runs while the topic is being subscribed to.
+        node.TopicOf = _ =>
+        {
+            node.TopicOf = null;
+            got = [Get(), Get()];
+            return null;
+        };
+
+        await node.Cache.SetAsync<string>("another", Fields(("a", "1")), Whole, Awaited, Ct);
+
+        got.Should().HaveCount(2).And.AllSatisfy(hash => hash.Should().BeEquivalentTo(Fields(("a", "1"))));
+
+        IDictionary<string, string?> Get() =>
+            node.Cache.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(Fields(("a", $"{++generated}"))), Awaited, Ct).AsTask().GetAwaiter().GetResult();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_hash_written_while_disconnected_stays_when_another_topic_loses_events_meanwhile(bool many)
+    {
+        using var c = new PeerCluster(Clock);
+        var node = c.Add("a", monitorsConnection: true);
+        using var subject = new KeyedSubject<ICacheEvent>(NullLogger.Instance);
+        var another = new Dispatch(subject);
+        node.TopicOf = _ => another.Topic();
+        node.Inner.Refuses = true;
+        await node.Cache.SetAsync<int?>("n", new Dictionary<string, int?> { ["a"] = 1 }, Whole, Awaited, Ct);
+        node.TopicOf = null;
+        another.Hold("n");
+        node.Inner.IsConnected = false;
+
+        another.Telling = () => WriteAsync().GetAwaiter().GetResult();
+        subject.Invalidate(MissedEventsReason.Lost);
+
+        another.Ran();
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(Fields(("a", "1")));
+
+        async Task WriteAsync()
+        {
+            if (many)
+            {
+                (await node.Cache.SetManyAsync<string>([new("k", Fields(("a", "1")))], Whole, Awaited, Ct)).Should().BeEmpty();
+            }
+            else
+            {
+                (await node.Cache.SetAsync<string>("k", Fields(("a", "1")), Whole, Awaited, Ct)).Should().BeTrue();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_peer_s_update_merged_over_a_copy_a_refused_replacement_drops_does_not_put_it_back()
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node);
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), Merge, Awaited, Ct);
+        var held = new TaskCompletionSource();
+        node.Inner.AfterWrite = _ => held.Task;
+        var replace = node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, Awaited, Ct).AsTask();
+        var decoding = 0;
+        node.Inner.Decoding = () =>
+        {
+            decoding++;
+            held.SetResult();
+            CachePeers.Until(() => replace.IsCompleted).GetAwaiter().GetResult();
+        };
+
+        c.Deliver(node, other.Published[^1]);
+        (await replace).Should().BeTrue();
+        await node.Settled();
+
+        decoding.Should().Be(1);
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
+    [Fact]
+    public async Task A_replacement_kept_while_a_peer_s_refresh_rebuilds_the_older_copy_stays()
+    {
+        var entries = new HookedCacheEntryFactory();
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", entries: entries), c.Add("b"));
+        await Seed(node);
+        await other.Cache.RefreshAsync<string>("k", TimeSpan.FromHours(1), Awaited, Ct);
+        var replaced = false;
+        entries.Rebuilding = () => replaced = node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, Awaited, Ct).AsTask().GetAwaiter().GetResult();
+
+        c.Deliver(node, other.Published[^1]);
+
+        replaced.Should().BeTrue("the rebuild makes its entry before it stores it");
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("merge")]
+    [InlineData("remove")]
+    [InlineData("remove fields")]
+    public async Task A_peer_s_refresh_delivered_to_a_copy_this_node_replaced_or_removed_meanwhile_does_not_put_it_back(string change)
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", peerFieldUpdates: false), c.Add("b", peerFieldUpdates: false));
+        await Seed(node);
+        await node.Cache.GetAsync<string>("k", Awaited, Ct);
+        await other.Cache.RefreshAsync<string>("k", TimeSpan.FromHours(1), Awaited, Ct);
+
+        node.Dispatch.Telling = () => ChangeAsync().GetAwaiter().GetResult();
+        c.Deliver(node, other.Published[^1]);
+
+        node.Dispatch.Ran();
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(c.Redis.Fields() ?? new Dictionary<string, string?>());
+
+        async Task ChangeAsync() => _ = change switch
+        {
+            "replace" => await node.Cache.SetAsync<string>("k", Fields(("r", "1")), Whole, Awaited, Ct),
+            "merge" => await node.Cache.SetAsync<string>("k", Fields(("n", "1")), Merge, Awaited, Ct),
+            "remove" => await node.Cache.RemoveAsync<string>("k", Ct),
+            _ => await node.Cache.RemoveFieldsAsync<string>("k", ["a"], Ct),
+        };
+    }
+
+    [Fact]
+    public async Task A_merge_kept_while_a_loss_of_events_is_told_does_not_stay()
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node, AwaitedDropping);
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), Whole, AwaitedDropping, Ct);
+
+        node.Dispatch.Telling = () => node.Cache.SetAsync<string>("k", Fields(("n", "1")), Merge, AwaitedDropping, Ct).AsTask().GetAwaiter().GetResult();
+        node.Subject.Invalidate(MissedEventsReason.Lost);
+
+        node.Dispatch.Ran();
+        (await node.Cache.GetAsync<string>("k", AwaitedDropping, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
+    [Fact]
+    public async Task A_merge_that_returns_after_a_peer_s_update_was_applied_keeps_the_copy_with_both()
+    {
+        using var c = new PeerCluster(Clock);
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        await Seed(node);
+        await node.Cache.GetAsync<string>("k", Awaited, Ct);
+        var held = new TaskCompletionSource();
+        node.Inner.Hold = held.Task;
+        var merge = node.Cache.SetAsync<string>("k", Fields(("n", "1")), Merge, Awaited, Ct).AsTask();
+        await Add(other, ("m", "1"));
+        var reads = node.InnerReads;
+
+        held.SetResult();
+        (await merge).Should().BeTrue();
+        await node.Settled();
+
+        (await node.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(Fields(("a", "1"), ("b", "2"), ("m", "1"), ("n", "1")));
+        node.InnerReads.Should().Be(reads);
+    }
+
+    [Theory]
+    [InlineData(HashCacheSetOption.KeyReplace, true, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, true, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, true)]
+    [InlineData(HashCacheSetOption.HashReplace, true, false)]
+    [InlineData(HashCacheSetOption.HashReplace, false, false)]
+    [InlineData(HashCacheSetOption.HashReplace, true, true)]
+    [InlineData(HashCacheSetOption.KeyReplace, false, false, false)]
+    [InlineData(HashCacheSetOption.HashReplace, false, false, false)]
+    [InlineData(HashCacheSetOption.HashReplace, true, false, false)]
+    public async Task A_peer_s_write_delivered_to_the_copy_a_merge_of_the_node_replaces_meanwhile_does_not_leave_the_merge_without_it(HashCacheSetOption theirs, bool refreshes, bool background, bool fieldUpdates = true)
+    {
+        using var c = new PeerCluster(Clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", peerFieldUpdates: fieldUpdates), c.Add("b", peerFieldUpdates: fieldUpdates));
+        var policy = refreshes ? Awaited : AwaitedDropping;
+        var inBackground = refreshes ? Background : BackgroundDropping;
+        await Seed(node, policy);
+        await node.Cache.GetAsync<string>("k", policy, Ct);
+        await other.Cache.SetAsync<string>("k", Fields(("m", "1")), new HashCacheEntryOptions(SetOption: theirs), policy, Ct);
+
+        // The dispatch took its observers before the merge subscribed the token of the copy it makes, and reaches them after.
+        node.Dispatch.Telling = () => node.Cache.SetAsync<string>("k", Fields(("n", "2")), Merge, background ? inBackground : policy, Ct).AsTask().GetAwaiter().GetResult();
+        c.Deliver(node, other.Published[^1]);
+        await node.Settled();
+
+        node.Dispatch.Ran();
+        (await node.Cache.GetAsync<string>("k", policy, Ct)).Should().BeEquivalentTo(c.Redis.Fields());
     }
 
     [Fact]

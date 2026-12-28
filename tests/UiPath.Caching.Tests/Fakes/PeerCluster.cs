@@ -11,7 +11,7 @@ using UiPath.Caching.Tests.Broadcast;
 namespace UiPath.Caching.Tests.Fakes;
 
 /// <summary>Real multilayer hash caches, one per node, over one stand-in for Redis that counts a hash's writes, with a bus that carries their events as JSON, as the wire does.</summary>
-internal sealed class PeerCluster : IDisposable
+internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposable
 {
     private readonly List<Node> _nodes = [];
     private readonly CacheEventFormatter _formatter = new();
@@ -23,10 +23,11 @@ internal sealed class PeerCluster : IDisposable
 
     /// <param name="monitorsConnection">The node follows <see cref="PeerInner.IsConnected"/>, and keeps its local tier when the connection returns.</param>
     /// <param name="timeout">The node's cache timeout, which also bounds a peer refresh's wait in the queue and its read; the options' default when null.</param>
-    /// <param name="clock">The node's clock, for its local expirations; the system clock when null.</param>
-    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null)
+    /// <param name="clock">The node's clock, for its local expirations; the cluster's when null, or the system clock when it has none.</param>
+    /// <param name="entries">Makes the node's local entries; the library's own factory when null.</param>
+    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, ICacheEntryFactory? entries = null)
     {
-        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? TimeProvider.System);
+        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? TimeProvider.System, entries);
         _nodes.Add(node);
         return node;
     }
@@ -261,11 +262,12 @@ internal sealed class PeerCluster : IDisposable
     {
         private readonly Telemetry.RecordingTelemetryProvider? _telemetry;
 
-        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock)
+        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, ICacheEntryFactory? entries)
         {
             Name = name;
+            Dispatch = new(Subject);
             _telemetry = telemetry;
-            var options = new InMemoryRedisCacheOptions { PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null };
+            var options = new InMemoryRedisCacheOptions { EntryFactory = entries, PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null };
             if (timeout is { } bound)
             {
                 options.Timeout = bound;
@@ -282,7 +284,7 @@ internal sealed class PeerCluster : IDisposable
             Topic = new NodeTopic(this, cluster);
             var provider = Substitute.For<ITopicProvider>();
             provider.Enabled.Returns(true);
-            provider.Create(Arg.Any<TopicKey>()).Returns(Topic);
+            provider.Create(Arg.Any<TopicKey>()).Returns(call => TopicOf?.Invoke(call.Arg<TopicKey>()) ?? Topic);
             var topics = Substitute.For<ITopicFactory>();
             topics.Get(Arg.Any<string?>()).Returns(provider);
             Cache = RunTables.Track(new MultilayerHashCache(
@@ -310,7 +312,13 @@ internal sealed class PeerCluster : IDisposable
 
         public KeyedSubject<ICacheEvent> Subject { get; } = new(NullLogger.Instance);
 
+        /// <summary>Asked for a topic as it is made; the node's own one when null, or when it answers null.</summary>
+        public Func<TopicKey, ITopic<ICacheEvent>?>? TopicOf { get; set; }
+
         public List<ICacheEvent> Published { get; } = [];
+
+        /// <summary>Runs a test's code inside a dispatch of the node's events.</summary>
+        public Dispatch Dispatch { get; }
 
         public int InnerReads => Inner.Reads;
 
@@ -354,7 +362,7 @@ internal sealed class PeerCluster : IDisposable
 
             public EventHandler? OnDisposed { get; set; }
 
-            public IDisposable Subscribe(IObserver<ICacheEvent> observer) => node.Subject.Subscribe(observer);
+            public IDisposable Subscribe(IObserver<ICacheEvent> observer) => node.Dispatch.Subscribe(observer);
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => cluster.Publish(node, @event);
 
@@ -415,7 +423,7 @@ internal sealed class PeerCluster : IDisposable
             }
         }
 
-        /// <summary>When set, a counted write waits for the task it returns, if any, after it reached the store and before it answers.</summary>
+        /// <summary>When set, a write waits for the task it returns, if any, after it reached the store and before it answers.</summary>
         public Func<IDictionary<string, string?>, Task?>? AfterWrite { get; set; }
 
         /// <summary>When set, a counted write does not reach the store and answers that it was not written.</summary>
@@ -429,6 +437,9 @@ internal sealed class PeerCluster : IDisposable
 
         /// <summary>When set, the fields an event carries do not decode.</summary>
         public bool FailsDecode { get; set; }
+
+        /// <summary>When set, runs as an event's fields are decoded: the node has read its copy and not yet written the merge.</summary>
+        public Action? Decoding { get; set; }
 
         public int CountedRemovals { get; private set; }
 
@@ -470,6 +481,7 @@ internal sealed class PeerCluster : IDisposable
 
         public bool TryDecodeFields<T>(IDictionary<string, string?> encoded, [MaybeNullWhen(false)] out Dictionary<string, T?> values)
         {
+            Decoding?.Invoke();
             if (FailsDecode)
             {
                 values = null;
@@ -540,12 +552,14 @@ internal sealed class PeerCluster : IDisposable
                     return new ValueTask<bool>(true);
                 case nameof(IHashCache.ExpireTimeAsync):
                     return new ValueTask<DateTimeOffset?>(Store.Expiration());
+                case nameof(IHashCache.RefreshAsync):
+                    return new ValueTask<bool>(true);
                 case nameof(IHashCache.RemoveAsync):
                     return new ValueTask<bool>(Store.Remove(((CacheKey)args![0]!).Name));
                 case nameof(IHashCache.SetAsync):
                     Interlocked.Increment(ref _plainWrites);
                     Store.WriteUncounted(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
-                    return new ValueTask<bool>(true);
+                    return AfterWrite?.Invoke((IDictionary<string, string?>)args[1]!) is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
                 default:
                     throw new NotSupportedException(targetMethod.Name);
             }

@@ -539,6 +539,153 @@ public class BackgroundWritesTests
     }
 
     [Fact]
+    public void A_key_changed_locally_while_its_event_is_told_is_dropped()
+    {
+        var (writes, removed) = Counting();
+        writes.Apply("k", 0, static _ => true);
+        var telling = writes.Telling("k", changes: true);
+        writes.Told("k", telling);
+        removed.Should().BeEmpty("its token was there to be told");
+
+        telling = writes.Telling("k", changes: false);
+        writes.Apply("k", 0, static _ => true);
+        writes.Told("k", telling);
+        removed.Should().Equal("k");
+
+        writes.Apply("k", 0, static _ => true);
+        writes.Told("k", writes.Telling("k", changes: true));
+        removed.Should().Equal("k");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_event_is_told_only_once_a_local_change_of_its_key_in_progress_is_made(bool changes)
+    {
+        var (writes, _) = Counting();
+        var (made, madeFirst) = (false, false);
+        var telling = new Thread(() =>
+        {
+            writes.Telling("k", changes);
+            madeFirst = Volatile.Read(ref made);
+        });
+
+        writes.Apply("k", 0, _ =>
+        {
+            telling.Start();
+            SpinWait.SpinUntil(() => !telling.IsAlive || telling.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+            Volatile.Write(ref made, true);
+            return true;
+        });
+
+        telling.Join();
+        madeFirst.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_peer_s_change_told_while_another_is_told_does_not_hide_a_local_change_from_either()
+    {
+        var (writes, removed) = Counting();
+        var first = writes.Telling("k", changes: true);
+        var second = writes.Telling("k", changes: false);
+
+        writes.Apply("k", 0, static _ => true);
+        writes.Told("k", first);
+        writes.Told("k", second);
+
+        removed.Should().Equal("k", "k");
+    }
+
+    [Fact]
+    public void Events_of_many_keys_told_at_once_drop_each_changed_key_and_leave_nothing_behind()
+    {
+        var (writes, removed) = Counting();
+        var keys = Enumerable.Range(0, 20_000).Select(i => $"k{i}").ToArray();
+        var tellings = keys.Select(k => writes.Telling(k, changes: true)).ToArray();
+        Array.ForEach(keys, k => writes.Apply(k, 0, static _ => true));
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            writes.Told(keys[i], tellings[i]);
+        }
+
+        removed.Should().BeEquivalentTo(keys);
+        Array.ForEach(keys, k => writes.Told(k, writes.Telling(k, changes: true)));
+        removed.Should().HaveCount(keys.Length);
+    }
+
+    [Fact]
+    public void No_local_change_stays_while_a_loss_is_told()
+    {
+        var (writes, removed) = Counting();
+        writes.Losing();
+        writes.Apply("k", 0, static _ => true).Should().BeTrue();
+        removed.Should().Equal("k");
+
+        writes.Lost();
+        writes.Apply("k", 0, static _ => true);
+        removed.Should().Equal("k");
+    }
+
+    [Fact]
+    public void A_local_change_that_did_not_apply_while_a_loss_is_told_removes_nothing()
+    {
+        var (writes, removed) = Counting();
+        writes.Losing();
+
+        writes.Apply("k", 0, static _ => false).Should().BeFalse();
+
+        removed.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_event_told_while_a_loss_starts_or_ends_drops_its_key(bool starts)
+    {
+        var (writes, removed) = Counting();
+        if (!starts)
+        {
+            writes.Losing();
+        }
+
+        var telling = writes.Telling("k", changes: false);
+        if (starts)
+        {
+            writes.Losing();
+            writes.Lost();
+        }
+
+        writes.Told("k", telling);
+
+        removed.Should().Equal("k");
+    }
+
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, false, false, true)]
+    public void A_write_drops_a_whole_value_a_peer_changed_since_it_began_and_any_value_when_peers_are_not_heard(bool hears, bool heard, bool whole, bool drops)
+    {
+        var (writes, removed) = Counting();
+        var kept = false;
+        using (var turn = writes.Enter("k", hears ? writes.LastHeard : BackgroundWrites.Unheard))
+        {
+            if (heard)
+            {
+                writes.Told("k", writes.Telling("k", changes: true));
+            }
+
+            turn.Keeper.Local("k", 0, _ => kept = true, whole: whole).Should().BeTrue();
+        }
+
+        kept.Should().Be(!drops);
+        removed.Should().HaveCount(drops ? 1 : 0);
+    }
+
+    [Fact]
     public void A_refused_fill_is_counted_by_why_it_was_refused()
     {
         var telemetry = new Telemetry.RecordingTelemetryProvider();
@@ -936,6 +1083,14 @@ public class BackgroundWritesTests
         writes.Fill("k", mark, log, static l => Record(l, "set"), static l => l.Add("not kept"));
 
         log.Should().Equal("not kept");
+    }
+
+    private static (BackgroundWrites Writes, List<string> Removed) Counting()
+    {
+        var removed = new List<string>();
+        var writes = new BackgroundWrites(0, TimeSpan.FromSeconds(5), "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), TimeProvider.System, remove: removed.Add);
+        writes.Track();
+        return (writes, removed);
     }
 
     private static BackgroundWrites Create(int limit = 8, TimeSpan? drainTimeout = null, TimeProvider? clock = null) =>
