@@ -52,6 +52,35 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
     }
 
     [Fact]
+    public async Task Removing_a_hash_that_is_not_there_answers_true()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+
+        var hashes = Hashes("a");
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+
+        (await hashes.RemoveAsync<string>(key, Ct)).Should().BeTrue();
+        (await hashes.RemoveManyAsync<string>([key], Ct)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_write_past_its_deadline_tells_the_peers_when_Redis_no_longer_has_the_hash()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var writer = Hashes("a");
+        var peer = Hashes("b");
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        var values = new Dictionary<string, string?> { ["a"] = "1" };
+        (await peer.SetAsync<string>(key, values, Ct)).Should().BeTrue();
+        await RemoveFromRedisAsync(key);
+        (await peer.GetAsync<string>(key, Ct)).Should().HaveCount(1, "the peer answers from its own copy");
+
+        (await writer.SetAsync<string>(key, values, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(-1)), Ct)).Should().BeTrue();
+
+        await EventuallyAsync(async () => (await peer.GetAsync<string>(key, Ct)).Count == 0);
+    }
+
+    [Fact]
     public async Task RemoveFields_removes_only_those_fields_and_the_peer_drops_its_copy()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -240,6 +269,19 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
         }
 
         GC.SuppressFinalize(this);
+    }
+
+    private async Task RemoveFromRedisAsync(CacheKey key)
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var removed = 0;
+        await foreach (var found in RedisTestKeys.KeysAsync(redis, $"*{key.Name}"))
+        {
+            (await redis.GetDatabase().KeyDeleteAsync(found)).Should().BeTrue();
+            removed++;
+        }
+
+        removed.Should().BePositive();
     }
 
     private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);

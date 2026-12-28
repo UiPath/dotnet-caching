@@ -317,17 +317,24 @@ internal sealed partial class RedisHashCache
 
     private ValueTask<bool> DeleteKeyAsync(RedisKey redisKey, CancellationToken token, SendTrace? trace = null) =>
         _remove.ExecuteAsync(
-            [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool> (s, token) =>
+            static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
-                s.Trace?.MarkSent();
-                var deleted = await s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).ConfigureAwait(false);
-                s.Trace?.MarkAnswered(true);
-                return deleted;
+                return s.Self.DeleteOnceAsync(s.Key, s.Trace);
             },
             (Self: this, Key: redisKey, Trace: trace),
             default,
             token);
+
+    /// <summary>True once Redis answered: a key that was not there is gone as well.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> DeleteOnceAsync(RedisKey redisKey, SendTrace? trace)
+    {
+        trace?.MarkSent();
+        await Database.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+        trace?.MarkAnswered(true);
+        return true;
+    }
 
     /// <summary>A traced merge acts on an absent key or on a hash and on nothing else: a string would take the expiry of the write although its fields are refused. The type is read and held by a condition of the same transaction, so a key that changes type in between aborts it and the type is read again.</summary>
     private ValueTask<bool> WriteInTransactionAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, CancellationToken token, SendTrace? trace = null)

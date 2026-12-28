@@ -243,7 +243,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
-        return NoteWrittenAfterAsync(redisKey, RunAsync(_remove, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, _logFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(_remove, StartOperation<T>(), static (s, token) => s.Self.DeleteOnceAsync(s.Key, null), (Self: this, Key: redisKey), false, static removed => removed, _logFailure, token));
     }
 
     public ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>

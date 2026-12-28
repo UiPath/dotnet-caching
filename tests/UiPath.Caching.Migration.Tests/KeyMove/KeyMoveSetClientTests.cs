@@ -166,6 +166,7 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         (await kit.Client.RemoveAsync<string>(Key, Ct)).Should().BeTrue();
         (await kit.Db.KeyExistsAsync(kit.L(Key))).Should().BeFalse();
         (await kit.Db.KeyExistsAsync(kit.N(Key))).Should().BeFalse();
+        (await kit.Client.RemoveAsync<string>(Key, Ct)).Should().BeTrue("both sides answered, and neither has the set");
     }
 
     // An add with no expiration while the other side exists gives a new target that side's remaining life, so the move never makes a set that outlives it.

@@ -514,7 +514,7 @@ stays there, and reads return it once the circuit closes, until its TTL ends or 
 Deletes are still sent with the built-in pipeline, since one that is not sent leaves the old value until its TTL. This covers `RemoveAsync`
 of string, hash and set caches, `RemoveIfFieldEqualsAsync`, the removal of hash fields, hash metadata and set items, the removal of a value the cache cannot read, and a write
 that ends as a delete, such as `SetAsync` of a null with `CacheNullValues` off or a hash write past its deadline. A many-key write that also deletes a key is sent whole for that key's slot. A delete sent while Redis is down
-waits for the client and can still fail. The events of a stream or Pub/Sub topic are sent too, since other nodes drop their local copies by them. Where an old value is not acceptable, check the result of the string
+waits for the client and can still fail. The events of a stream or Pub/Sub topic are sent too, since other nodes drop their local copies by them. Where an old value is not acceptable, check the result of the string or hash
 cache's `RemoveAsync`: `false` means the delete was not confirmed.
 
 The Polly package and a provider of your own apply their own rules to a delete. The Polly package drops it while the circuit is open.

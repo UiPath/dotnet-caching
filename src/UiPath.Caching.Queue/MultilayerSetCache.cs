@@ -172,7 +172,8 @@ internal sealed class MultilayerSetCache : ISetCache
         var key = Key(cacheKey, token);
         if (GetInnerCacheDisconnected())
         {
-            return await _memorySetCache.RemoveKeyAsync(key, token).ConfigureAwait(false);
+            // The local set is all there is with no Redis behind it. While Redis is away, it may still hold a set that is not here.
+            return await _memorySetCache.RemoveKeyAsync(key, token).ConfigureAwait(false) || !_sharedInner;
         }
         _memorySetCache.Remove(key);
         return await _inner.RemoveAsync<T>(cacheKey, token).ConfigureAwait(false);

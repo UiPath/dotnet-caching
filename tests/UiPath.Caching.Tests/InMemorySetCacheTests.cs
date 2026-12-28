@@ -179,7 +179,7 @@ public class InMemorySetCacheTests
         await AddMany(sut, "k", "a", "b");
 
         (await sut.RemoveAsync<string>("k", Ct)).Should().BeTrue();
-        (await sut.RemoveAsync<string>("k", Ct)).Should().BeFalse();
+        (await sut.RemoveAsync<string>("k", Ct)).Should().BeTrue("a set that is not there is gone as well");
         (await sut.MembersAsync<string>("k", token: Ct)).Should().BeEmpty();
     }
 

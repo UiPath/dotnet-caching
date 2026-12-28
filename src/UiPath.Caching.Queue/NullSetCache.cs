@@ -33,7 +33,7 @@ public sealed class NullSetCache : ISetCache
 
     public ValueTask<long> RemoveItemsAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CancellationToken token = default) => ReturnZeroAsync<T>();
 
-    public ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default) => ReturnFalseAsync<T>();
+    public ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default) => ReturnTrueAsync<T>();
 
     public ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default) => ReturnFalseAsync<T>();
 
@@ -45,6 +45,12 @@ public sealed class NullSetCache : ISetCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         return ValueTask.FromResult(false);
+    }
+
+    private static ValueTask<bool> ReturnTrueAsync<T>()
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        return ValueTask.FromResult(true);
     }
 
     private static ValueTask<long> ReturnZeroAsync<T>()

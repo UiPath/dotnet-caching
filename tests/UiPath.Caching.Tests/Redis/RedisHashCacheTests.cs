@@ -824,6 +824,19 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.DidNotReceive().CreateTransaction();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_that_ends_as_a_delete_answers_true_once_Redis_answered(bool existed)
+    {
+        _database.KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(existed);
+        var values = new Dictionary<string, string?> { ["f"] = "v" };
+
+        (await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(-1)), policy: null, token: testContextAccessor.Current.CancellationToken)).Should().BeTrue();
+
+        await _database.Received(1).KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>());
+    }
+
     [Fact]
     public async Task A_write_whose_deadline_passed_still_deletes_the_key()
     {
@@ -944,7 +957,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
-    public async Task An_expired_replacement_reports_what_the_delete_of_the_key_reports_and_logs_why_the_rename_failed()
+    public async Task An_expired_replacement_answers_true_when_the_key_was_gone_already_and_logs_why_the_rename_failed()
     {
         _redisCacheOptions.HashFieldBatchSize = 3;
         Sut = null;
@@ -959,7 +972,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(false);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
-        (await Sut.SetAsync(_cacheKey, values, Now.AddMinutes(1), policy: null, token: testContextAccessor.Current.CancellationToken)).Should().BeFalse("the key was already gone");
+        (await Sut.SetAsync(_cacheKey, values, Now.AddMinutes(1), policy: null, token: testContextAccessor.Current.CancellationToken)).Should().BeTrue("the key is gone, as an expired write leaves it");
 
         await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
         _logger.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Log").Select(c => ((LogLevel)c.GetArguments()[0]!, c.GetArguments()[3]?.GetType()))
@@ -2589,21 +2602,16 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         actual.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task Remove_works_as_expected()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_remove_answers_true_once_Redis_answered_whether_or_not_the_key_was_there(bool existed)
     {
-        var actionCalled = false;
-        var expected = _fixture.Create<bool>();
-        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster)
-            .Returns(c =>
-            {
-                actionCalled = true;
-                return expected;
-            });
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(existed);
 
-        var actual = await Sut.RemoveAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        actionCalled.Should().BeTrue();
-        actual.Should().Be(expected);
+        (await Sut.RemoveAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken)).Should().BeTrue();
+
+        await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
     }
 
     [Fact]
@@ -2697,18 +2705,11 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     {
         var values = new Dictionary<string, string?>();
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
-        var actionCalled = false;
-        var expected = _fixture.Create<bool>();
-        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster)
-            .Returns(c =>
-            {
-                actionCalled = true;
-                return expected;
-            });
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(false);
 
-        var actual = await Sut.SetAsync(_cacheKey, values, TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken);
-        actionCalled.Should().BeTrue();
-        actual.Should().Be(expected);
+        (await Sut.SetAsync(_cacheKey, values, TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken)).Should().BeTrue("the hash is gone, as a set of no fields leaves it");
+
+        await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
         _database.Received(0).CreateTransaction();
         await _transaction.Received(0).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.Received(0).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);

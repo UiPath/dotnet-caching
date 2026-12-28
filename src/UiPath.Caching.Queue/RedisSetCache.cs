@@ -220,7 +220,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
-        return NoteWrittenAfterAsync(redisKey, RunAsync(RemovePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, LogFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(RemovePipeline, StartOperation<T>(), static (s, token) => s.Self.DeleteOnceAsync(s.Key), (Self: this, Key: redisKey), false, static removed => removed, LogFailure, token));
     }
 
     public ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default)
@@ -324,6 +324,13 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         // After the try: a call its token cancelled reports neither a hit nor a miss.
         operation.Track(ret > 0);
         return ret;
+    }
+
+    /// <summary>True once Redis answered: a key that was not there is gone as well.</summary>
+    private async ValueTask<bool> DeleteOnceAsync(RedisKey redisKey)
+    {
+        await Database.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+        return true;
     }
 
     private async ValueTask DeleteLapsedAsync(RedisKey redisKey, CancellationToken token)
