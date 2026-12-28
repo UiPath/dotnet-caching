@@ -599,7 +599,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         /// <summary>When set, a write waits for the task it returns, if any, after it reached the store and before it answers.</summary>
         public Func<IDictionary<string, string?>, Task?>? AfterWrite { get; set; }
 
-        /// <summary>When set, a counted write does not reach the store and answers that it was not written.</summary>
+        /// <summary>When set, a write does not reach the store and answers that it was not written.</summary>
         public bool Refuses { get; set; }
 
         /// <summary>When set, hands up what it makes of each entry the store answers, as a tier that reads frames would.</summary>
@@ -733,6 +733,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                     return Sending?.Invoke(true) is { } landing ? new ValueTask<bool>(RemoveAfterAsync(landing, removed)) : new ValueTask<bool>(Store.Remove(removed));
                 case nameof(IHashCache.SetAsync):
                     Interlocked.Increment(ref _plainWrites);
+                    if (Refuses)
+                    {
+                        return new ValueTask<bool>(false);
+                    }
+
                     Store.WriteUncounted(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
                     return AfterWrite?.Invoke((IDictionary<string, string?>)args[1]!) is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
                 default:
