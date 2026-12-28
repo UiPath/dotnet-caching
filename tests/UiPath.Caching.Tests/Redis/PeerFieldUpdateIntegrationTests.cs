@@ -337,7 +337,9 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
 
         await writer.Hashes.GetOrAddAsync<string>(key, _ => Task.FromResult<IDictionary<string, string?>>(fields), new CachePolicy { BackgroundDistributedWrite = background }, Ct);
 
-        (await UntilAsync(async () => await RawField(key, "c") is not null)).Should().BeTrue();
+        // A fill is not announced, so no signal follows its write.
+        await CachePeers.BackgroundSettled((MultilayerCacheBase)writer.Hashes);
+        (await RawField(key, "c")).Should().NotBeNull();
         (await Raw(key, "_version_")).Should().BeNull();
     }
 
