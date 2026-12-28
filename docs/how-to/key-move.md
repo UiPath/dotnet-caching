@@ -487,7 +487,7 @@ Keep `UseKeyMove` and the code that reads the in-place keys registered while a s
 While a group's keys move, no cache or hash cache call throws because of the move or of a store that cannot answer. A call answers as the library does on a store fault:
 
 - **Reads.** A read that got no answer is a miss: null, false, an empty hash or no expiry. It counts `uipath.caching.router.unavailable`.
-- **Read-through.** `GetOrAddAsync` runs the factory once and returns its value. After a read with no answer it writes nothing to Redis, because the store may hold a value the read could not see. The local tier may keep the value (see below). A fill the store is closed to is dropped and counts `uipath.caching.router.fill_dropped`.
+- **Read-through.** `GetOrAddAsync` runs the factory once and returns its value. After a read with no answer it writes nothing to Redis, because the store may hold a value the read could not see. The local tier may keep the value (see below). A fill the store is closed to is dropped and counts `uipath.caching.router.fill_dropped`. While both instances of an instance move can hold a key, a generated value is stored only when the key has not changed since the read (see below).
 - **Writes.** A write that is closed, refused or of unknown outcome returns false. `SetIfChangedAsync` reports `Failed` and `TryFillAsync` reports `Failed`. Check the result of a write whose value lives only in the cache.
 - **Members with no checked form.** On a string cache, `RefreshAsync` returns false and `SetIfChangedAsync` reports `Failed` from Preparing until the group is removed. On a hash cache, a write or refresh that carries metadata returns false where the in-place format cannot hold it. Each counts `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason` (`refresh`, `set_if_changed`, `hash_metadata`).
 - **After the router stops.** A read is a miss, `GetOrAddAsync` returns the factory's value and a write returns false.
@@ -501,14 +501,16 @@ During an instance move:
 
 - `TryAddAsync` returns false from Preparing to Copied. A caller that reads false as "another caller holds the claim" does not take the claim until the move is Done.
 - A write of some fields to a hash needs the whole hash on the destination first. With an origin, such a write in Copying deletes the whole hash, and so does one in Copied while the source still holds it. The next read loads the hash from the origin. With no origin, the write in Copying moves the hash first, and returns false with nothing sent when it cannot. In Copied it returns false while the source still holds the hash.
-- The fill of a miss is refused in Copying and Copied, so the local keep above is what stops the factory from running on every call.
+- While both instances can hold a key (from Copying until Done, and on the way back until Off), the value `GetOrAddAsync` made is stored in one command that first checks that the key is still as the read found it. A write or a delete that came in between wins: the call returns the stored value, or the value it made when there is none, and the node keeps no local copy of the older value.
+- A fill that is not stored counts `uipath.caching.keymove.fill_not_stored`. With reason `no_evidence` the read did not prove that both instances lack the key, for example while the source is down, and the local keep above is what stops the factory from running on every call.
+- `GetOrAddAsync` for many keys stores nothing while both instances can hold a key, and keeps no local copy, so its factory runs on every call for the keys that are missing.
 - While the source instance is down, at most 64 origin loads run at once per node, across the caches of the group. A load over the cap waits for a slot for up to the router's source timeout (`UseSourceTimeout`; by default the source client's timeout with `UseSourceConnection`, at most 30 seconds, else 30 seconds), then runs and counts `uipath.caching.router.origin_over_cap`.
 
 A cache with no origin takes no write in Switching and in `returning`: the write returns false at once. From `copying-back` on it takes writes again.
 
 The conditional hash writes (`SetFieldsIfFieldEqualsAsync` and `RemoveIfFieldEqualsAsync`) answer `Unavailable` from Preparing until the move is done and swept, and in every reverse stage, and they change nothing, so the caller tries again later.
 
-Alert on `uipath.caching.router.unavailable`, `uipath.caching.router.fill_dropped` and `uipath.caching.router.client_fault`: they are the only sign of a store that cannot answer, now that no call throws.
+Alert on `uipath.caching.router.unavailable`, `uipath.caching.router.fill_dropped` and `uipath.caching.router.client_fault`: they are the only sign of a store that cannot answer, now that no call throws. A steady `uipath.caching.keymove.fill_not_stored` with reason `no_evidence` during an instance move means that factories run for keys the move cannot store.
 
 ## Values with a stale window
 
@@ -535,6 +537,7 @@ A key move reports on two meters: `UiPath.Caching.KeyMove` for the counters and 
 - `uipath.caching.keymove.witness_busy`, tagged `group`, `side` and `reason`, counts token-cap refusals with reason `token_cap`.
 - `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost. The writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
 - `uipath.caching.keymove.checked_busy`, tagged `group`, `side` and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
+- `uipath.caching.keymove.fill_not_stored`, tagged `group` and `reason`, counts generated values an instance move did not store: `overtaken` (the key changed after the read), `stage_changed` (the move changed state after the read), `no_evidence` (the read did not prove that both instances lack the key) or `batch` (a `GetOrAddAsync` for many keys).
 - `uipath.caching.keymove.replica_unconfirmed`, tagged `side`, counts durable writes whose wait for a replica ran out of retries or time, or ended because the connection changed. The write ended as unknown.
 - `uipath.caching.keymove.replica_mode_unreadable`, tagged `side` and `error`, counts failed reads of the stored mode of a side. The node then goes by the last mode it read, or by its own check from when it started.
 

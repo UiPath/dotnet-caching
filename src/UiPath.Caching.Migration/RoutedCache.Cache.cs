@@ -633,12 +633,15 @@ internal sealed partial class RoutedCache<T>
             return plain;
         }
 
+        // Asked on both sides of the reads, as the move may enter or leave a state between them.
+        var twoCopies = _library.TwoCopies;
         var (result, missing) = await ReadRoutedBatchAsync(keyed, token).ConfigureAwait(false);
         if (missing is null)
         {
             return result;
         }
 
+        twoCopies |= _library.TwoCopies;
         KeyValuePair<TState, T?>[] made;
         using (await EnterBatchOriginAsync(token).ConfigureAwait(false))
         {
@@ -654,7 +657,8 @@ internal sealed partial class RoutedCache<T>
         foreach (var i in missing)
         {
             byState.TryGetValue(keyed[i].Value, out var value);
-            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, made: true, token).ConfigureAwait(false);
+            var batch = twoCopies || _library.TwoCopies ? BatchFill.TwoCopies : BatchFill.OneCopy;
+            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, batch, token).ConfigureAwait(false);
             result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, stored);
         }
 

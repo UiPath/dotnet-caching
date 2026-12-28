@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.KeyMove;
+
 namespace UiPath.Caching.Migration;
 
 /// <summary>What a path client read of one hash.</summary>
@@ -6,6 +8,9 @@ internal readonly record struct HashRead<T>(ReadOutcome Kind, IDictionary<string
 {
     /// <summary>A miss that is the answer: the hash is cached empty, so a union read stops there and never falls back to an older hash.</summary>
     public bool Stops { get; init; }
+
+    /// <summary>What a miss of an instance move saw of the two copies; null for a hit and for a read of one copy.</summary>
+    public FillEvidence? Evidence { get; init; }
 
     /// <summary>What does not decode is an in-place hash, and not the standard one that hides it or a value of another type.</summary>
     public bool InPlaceUnreadable { get; init; }

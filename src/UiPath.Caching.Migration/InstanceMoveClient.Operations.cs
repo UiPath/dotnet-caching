@@ -1,7 +1,9 @@
+using UiPath.Caching.Migration.KeyMove;
+
 namespace UiPath.Caching.Migration;
 
 // The conditional writes, the fill, the refresh and the life reads. They run on the plain path of the side that holds the cache, which is the source before the move
-// starts and the destination once it is done, and are refused while the move runs.
+// starts and the destination once it is done, and are refused while the move runs, but for the fill, which has a form of its own in each state.
 internal sealed partial class InstanceMoveClient<T>
 {
     private const int SwapAttempts = 16;
@@ -14,24 +16,7 @@ internal sealed partial class InstanceMoveClient<T>
         }
 
         using var admission = _runtime.Admit(_group);
-        if (admission is null || _steps.PlainTargetOf(admission, key, cancellationToken) is not { } target)
-        {
-            return AddOutcome.NotSent;
-        }
-
-        if (await _steps.ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
-        {
-            return ended.Outcome == WriteOutcome.Unknown ? AddResult.UnknownWithin(_settleWithin()) : AddOutcome.NotSent;
-        }
-
-        try
-        {
-            return await target.Effects.PlainSetIfAbsentAsync(target.Data, _codec.Encode(value), life).ConfigureAwait(false) ? AddOutcome.Added : AddOutcome.Exists;
-        }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
-        {
-            return _steps.Unsettled(ex, target.Side, key, admission).Outcome == WriteOutcome.NotSent ? AddOutcome.NotSent : AddResult.UnknownWithin(_settleWithin());
-        }
+        return admission is null ? AddOutcome.NotSent : await CreateAsync(admission, key, value, life, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>A null value is refused with nothing sent, as the key move client refuses it; this holds for the other conditional forms too.</summary>
@@ -55,24 +40,41 @@ internal sealed partial class InstanceMoveClient<T>
 
     public async ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken)
     {
-        if (FillsOnSource(_runtime.State(_group)))
+        if (_steps.LifetimeOf(deadline) is not { } life)
         {
-            return await WriteAsync(key, _codec.Encode(value), deadline, fill: true, cancellationToken).ConfigureAwait(false);
+            return WriteOutcome.NotSent;
         }
 
-        var created = await TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
-        switch (created.Outcome)
+        FillEnd end;
+        using (var admission = _runtime.Admit(_group))
         {
-            case AddOutcome.Added:
-                return WriteOutcome.Committed;
-            case AddOutcome.Exists:
-                await KeepWinnerAsync(key, stored, cancellationToken).ConfigureAwait(false);
+            if (admission is null)
+            {
                 return WriteOutcome.NotSent;
-            case AddOutcome.Unknown:
-                return WriteResult.UnknownWithin(_settleWithin());
-            default:
-                return WriteOutcome.NotSent;
+            }
+
+            // Under the admitted state, before a path is chosen: a read of two copies holds the fill to its identity, also once the move has ended.
+            end = FillNotStored.Refusal(admission.State, stored?.Evidence, stored?.Batch ?? BatchFill.None) is { } reason
+                ? new FillEnd(WriteOutcome.NotSent, reason)
+                : await FillUnderAsync(admission, key, value, life, stored, cancellationToken).ConfigureAwait(false);
         }
+
+        if (end.NotStored is { } counted)
+        {
+            KeyMoveTelemetry.CountFillNotStored(_group, counted);
+            stored?.NotStored = counted;
+        }
+
+        if (stored is not null && (end.Exists || end.NotStored == FillNotStored.Overtaken))
+        {
+            // After the unit of the fill has ended, as this read may wait for the node to catch up with the move.
+            var (winner, expiration) = end.Exists
+                ? await ReadWinnerAsync(key, cancellationToken).ConfigureAwait(false)
+                : (await ReadAsync(key, cancellationToken).ConfigureAwait(false), null);
+            KeepWinner(stored, winner, expiration);
+        }
+
+        return end.Result;
     }
 
     public async ValueTask<FillResult<T>> TryFillAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
@@ -191,6 +193,23 @@ internal sealed partial class InstanceMoveClient<T>
     public async ValueTask<DateTimeOffset?> ExpireTimeAsync(string key, CancellationToken cancellationToken) =>
         await TimeToLiveAsync(key, cancellationToken).ConfigureAwait(false) is { } left ? _clock.GetUtcNow() + left : null;
 
+    // What a fill that lost left on the key, for the router to keep: a value or bytes no codec reads, and nothing when the key is gone again.
+    private static void KeepWinner(FillBox<T> stored, PathRead<T> winner, DateTimeOffset? expiration)
+    {
+        stored.Lost = true;
+        stored.Uncached = true;
+        stored.StoredExpiration = expiration;
+        switch (winner.Kind)
+        {
+            case ReadOutcome.Found:
+                stored.Stored = winner.Value;
+                break;
+            case ReadOutcome.Unreadable:
+                stored.Unreadable = true;
+                break;
+        }
+    }
+
     // Null when a concurrent write changed the key between the read and the write, so the swap is tried again.
     private async Task<SwapResult<T>?> SwapOnceAsync(PlainTarget target, T value, byte[] bytes, IEqualityComparer<T> comparer, long life)
     {
@@ -213,27 +232,51 @@ internal sealed partial class InstanceMoveClient<T>
             : null;
     }
 
-    // What a fill that lost left on the key, for the router to keep: a value or bytes no codec reads, and nothing when the key is gone again.
-    private async ValueTask KeepWinnerAsync(string key, FillBox<T>? stored, CancellationToken cancellationToken)
+    private async ValueTask<AddResult> CreateAsync(InstanceAdmission admission, string key, T value, long life, CancellationToken cancellationToken)
     {
-        if (stored is null)
+        if (_steps.PlainTargetOf(admission, key, cancellationToken) is not { } target)
         {
-            return;
+            return AddOutcome.NotSent;
         }
 
-        stored.Lost = true;
-        stored.Uncached = true;
-        var winner = await ReadWinnerAsync(key, cancellationToken).ConfigureAwait(false);
-        stored.StoredExpiration = winner.Expiration;
-        switch (winner.Read.Kind)
+        if (await _steps.ClearedAsync(admission, key, cancellationToken).ConfigureAwait(false) is { } ended)
         {
-            case ReadOutcome.Found:
-                stored.Stored = winner.Read.Value;
-                break;
-            case ReadOutcome.Unreadable:
-                stored.Unreadable = true;
-                break;
+            return ended.Outcome == WriteOutcome.Unknown ? AddResult.UnknownWithin(_settleWithin()) : AddOutcome.NotSent;
         }
+
+        try
+        {
+            return await target.Effects.PlainSetIfAbsentAsync(target.Data, _codec.Encode(value), life).ConfigureAwait(false) ? AddOutcome.Added : AddOutcome.Exists;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return _steps.Unsettled(ex, target.Side, key, admission).Outcome == WriteOutcome.NotSent ? AddOutcome.NotSent : AddResult.UnknownWithin(_settleWithin());
+        }
+    }
+
+    // The form of the state. Evidence that was not refused is of this state, so the state has two copies.
+    private async ValueTask<FillEnd> FillUnderAsync(InstanceAdmission admission, string key, T value, long life, FillBox<T>? stored, CancellationToken cancellationToken)
+    {
+        var state = admission.State;
+        if (stored?.Evidence is { } evidence)
+        {
+            var filled = await _runtime.Writer.FillCopiesAsync(new FillTarget(_group, _standardKey(key), _cache, state, evidence), _codec.Encode(value), null, life, cancellationToken).ConfigureAwait(false);
+            return new FillEnd(_steps.Typed(key, filled, admission), FillNotStored.ReasonOf(filled));
+        }
+
+        if (FillsOnSource(state))
+        {
+            var written = await _runtime.Writer.FillAsync(_group, _standardKey(key), _cache, state, _codec.Encode(value), life, cancellationToken).ConfigureAwait(false);
+            return new FillEnd(_steps.Typed(key, written, admission));
+        }
+
+        var created = await CreateAsync(admission, key, value, life, cancellationToken).ConfigureAwait(false);
+        return created.Outcome switch
+        {
+            AddOutcome.Added => new FillEnd(WriteOutcome.Committed),
+            AddOutcome.Unknown => new FillEnd(WriteResult.UnknownWithin(_settleWithin())),
+            _ => new FillEnd(WriteOutcome.NotSent, Exists: created.Outcome == AddOutcome.Exists),
+        };
     }
 
     // The value of the key on the side that holds the cache, with its expiration; Unavailable when it could not be read.
@@ -258,4 +301,7 @@ internal sealed partial class InstanceMoveClient<T>
             return (PathRead<T>.Of(ReadOutcome.Unavailable), null);
         }
     }
+
+    /// <summary>How a fill ended: a reason the move did not store it, or a value that a one-copy state found on the key.</summary>
+    private readonly record struct FillEnd(WriteResult Result, string? NotStored = null, bool Exists = false);
 }

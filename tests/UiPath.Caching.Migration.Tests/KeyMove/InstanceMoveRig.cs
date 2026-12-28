@@ -31,7 +31,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
             Witness = reads,
             Breaker = Breaker,
             Time = kit.Time,
-            Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), new ReplicaWaitHook(options.ReplicaWait ?? ((_, _, _) => Task.FromResult(true)))),
+            Writer = new InstanceWriter(effects, Breaker, TimeSpan.FromHours(1), new ReplicaWaitHook(options.ReplicaWait ?? ((_, _, _) => Task.FromResult(true)), options.ReplicaWaitFails)),
         };
         Client = new InstanceMoveClient<Item>(kit.Group, Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, Runtime, kit.Time, () => Settle);
         HashClient = new InstanceMoveHashClient<Item>(
@@ -54,7 +54,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
 
     public static async Task<InstanceMoveRig> OpenAsync(TwoServerFixture fixture, bool reverse = false, RigOptions? options = null)
     {
-        var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: true, DstScripts: true));
+        var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: options?.Scripts ?? true, DstScripts: options?.Scripts ?? true));
         try
         {
             var state = await kit.SeedAsync();
@@ -118,6 +118,8 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
 
     internal sealed record RigOptions
     {
+        public bool Scripts { get; init; } = true;
+
         public bool NoOrigin { get; init; }
 
         public bool Durable { get; init; }
@@ -131,6 +133,8 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         public IKeyMoveHashCodec<Item>? HashCodec { get; init; }
 
         public Func<RecordSide, RedisKey, CancellationToken, Task<bool>>? ReplicaWait { get; init; }
+
+        public Func<RecordSide, bool>? ReplicaWaitFails { get; init; }
 
         public Func<IDatabase, IDatabase> ReadsOnSrc { get; init; } = database => database;
 

@@ -616,7 +616,7 @@ The meter is `UiPath.Caching.Migration`.
 | `uipath.caching.router.mode_change` | Completed transitions. | `mode`, `reason` |
 | `uipath.caching.router.library_start_failed` | Failed library starts. | |
 | `uipath.caching.router.leave_timed_out` | Leaves of bypass that missed their deadline. | |
-| `uipath.caching.router.fill_dropped` | Factory values the store was closed to. | `cache`, `group`, `path`, `path_reason` |
+| `uipath.caching.router.fill_dropped` | Factory values the store was closed to. The ones an instance move did not store count [`uipath.caching.keymove.fill_not_stored`](key-move.md#counters-on-the-uipathcachingkeymove-meter). | `cache`, `group`, `path`, `path_reason` |
 | `uipath.caching.router.fill_undone` | Factory values removed again because a peer had removed the key. `result` is `undone`, `unknown`, `refused`, `superseded` (this node changed the key first), `failed` or `dropped` (too many waited). | `cache`, `group`, `result` |
 | `uipath.caching.router.client_fault` | Unexpected client errors answered as a miss or as a write of unknown outcome. | `cache`, `group`, `path`, `path_reason` |
 | `uipath.caching.router.cleanup_timed_out` | Cleanup steps that did not finish in their bound and were left running. | |

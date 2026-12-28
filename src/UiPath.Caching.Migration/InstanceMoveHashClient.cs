@@ -83,6 +83,8 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
             while (true)
             {
                 var snap = Unanswered;
+                StateRecord? under = null;
+                WitnessReadFailures? failures = null;
                 var view = _runtime.State(_group);
                 var behind = _refused.Holds(view);
                 if (!behind)
@@ -94,17 +96,16 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
                     }
                     else
                     {
-                        var state = _refused.ReadUnder(view, admission.State);
-                        var failures = FailuresFor(state);
-                        snap = await SnapAsync(logical, state, failures, cancellationToken).ConfigureAwait(false);
-                        behind = NoteRefused(state, failures);
+                        under = _refused.ReadUnder(view, admission.State);
+                        failures = FailuresFor(under);
+                        snap = await SnapAsync(logical, under, failures, cancellationToken).ConfigureAwait(false);
+                        behind = NoteRefused(under, failures);
                     }
                 }
 
                 if (caughtUp || snap.Kind != ReadOutcome.Unavailable || !behind)
                 {
-                    var read = HashReads<T>.Interpret(snap, _codec, authoritativeNull: true, fields);
-                    return fields is null ? read : read.Only(fields);
+                    return Answer(HashReads<T>.Interpret(snap, _codec, authoritativeNull: true, fields), fields, under, failures);
                 }
 
                 caughtUp = true;
@@ -154,6 +155,16 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
         state.State != KeyMoveStates.Off && (state.Direction == MoverPasses.Reverse || state.State is KeyMoveStates.Copying or KeyMoveStates.Copied);
 
     private static bool IsWrongType(RedisServerException exception) => exception.Message.Contains(WrongType, StringComparison.OrdinalIgnoreCase);
+
+    private static HashRead<T> Answer(HashRead<T> read, string[]? fields, StateRecord? under, WitnessReadFailures? failures)
+    {
+        if (read.Kind is ReadOutcome.Absent or ReadOutcome.Unreadable && failures is not null)
+        {
+            return read with { Evidence = failures.MissUnder(under!) };
+        }
+
+        return fields is null ? read : read.Only(fields);
+    }
 
     // A witness read, or a no-origin miss on the source of a moving state, notes a newer identity on the records; other reads need no note.
     private WitnessReadFailures? FailuresFor(StateRecord state) =>

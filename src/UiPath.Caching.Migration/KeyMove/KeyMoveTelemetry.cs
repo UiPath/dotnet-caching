@@ -18,6 +18,7 @@ internal static class KeyMoveTelemetry
     internal const string CheckedBusyInstrument = "uipath.caching.keymove.checked_busy";
     internal const string WitnessBusyInstrument = "uipath.caching.keymove.witness_busy";
     internal const string ContractBrokenInstrument = "uipath.caching.keymove.contract_broken";
+    internal const string FillNotStoredInstrument = "uipath.caching.keymove.fill_not_stored";
     internal const string WrittenAfterCopyingInstrument = "uipath.caching.keymove.written_after_copying";
     internal const string ReplicaUnconfirmedInstrument = "uipath.caching.keymove.replica_unconfirmed";
     internal const string ReplicaModeUnreadableInstrument = "uipath.caching.keymove.replica_mode_unreadable";
@@ -59,6 +60,7 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> CheckedBusy = KeyMoveMeter.CreateCounter<long>(CheckedBusyInstrument);
     private static readonly Counter<long> WitnessBusy = KeyMoveMeter.CreateCounter<long>(WitnessBusyInstrument);
     private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>(ContractBrokenInstrument);
+    private static readonly Counter<long> UnstoredFills = KeyMoveMeter.CreateCounter<long>(FillNotStoredInstrument);
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>(WrittenAfterCopyingInstrument);
     private static readonly Counter<long> ReplicaUnconfirmed = KeyMoveMeter.CreateCounter<long>(ReplicaUnconfirmedInstrument);
     private static readonly Counter<long> ReplicaModeUnreadable = KeyMoveMeter.CreateCounter<long>(ReplicaModeUnreadableInstrument);
@@ -107,6 +109,15 @@ internal static class KeyMoveTelemetry
         if (counter.Enabled)
         {
             counter.Add(1, new TagList { { "group", group }, { "side", SideCapabilities.Label(side) }, { "reason", reason } });
+        }
+    }
+
+    /// <summary>A generated value that an instance move returned to its caller and did not store.</summary>
+    public static void CountFillNotStored(string group, string reason)
+    {
+        if (UnstoredFills.Enabled)
+        {
+            UnstoredFills.Add(1, new TagList { { "group", group }, { "reason", reason } });
         }
     }
 

@@ -73,6 +73,10 @@ internal sealed partial class InstanceWitness
         return scripts(side).HoldsControlAsync(control, id).WaitAsync(cancellationToken);
     }
 
+    /// <summary>FILLC: the one conditional command that stores a generated value in a two-copy state, on the side its evidence names.</summary>
+    internal Task<long> FillCopiesAsync(string group, string logical, FillEvidence evidence, RedisValue value, InstanceHashEffect? hash, long lifetime, CheckedBump bump) =>
+        scripts(evidence.Side).FillCopiesAsync(placement.Names(evidence.Side).WitnessRecords(evidence.Side, group, logical), evidence, value, hash, lifetime, bump);
+
     /// <summary>The keys of a side's copy of a key, for the one-copy steps of a writer.</summary>
     internal CheckedMoveKeys Effect(string group, string logical, RecordSide side) => placement.Names(side).WitnessRecords(side, group, logical).Effect;
 

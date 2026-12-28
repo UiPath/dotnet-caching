@@ -29,6 +29,22 @@ internal static class InstanceWritePrograms
         return adopted.State == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
     }
 
+    /// <summary>The side a generated value goes to in a state whose reads compare two copies, which is where the state's writes put a value; null in every other state.</summary>
+    internal static RecordSide? FillSide(StateRecord adopted)
+    {
+        if (adopted.State == KeyMoveStates.Off)
+        {
+            return null;
+        }
+
+        if (adopted.Direction == MoverPasses.Reverse)
+        {
+            return adopted.State == KeyMoveStates.Preparing ? RecordSide.Dst : RecordSide.Src;
+        }
+
+        return adopted.State is KeyMoveStates.Copying or KeyMoveStates.Copied ? RecordSide.Dst : null;
+    }
+
     /// <summary>Whether the program writes both copies, with a witness after each effect.</summary>
     internal static bool Witnessed(InstanceWriteProgram program) => program is InstanceWriteProgram.SourceThenTarget or InstanceWriteProgram.TargetThenSource
         or InstanceWriteProgram.MarkedTarget or InstanceWriteProgram.MarkedSource or InstanceWriteProgram.Returning;

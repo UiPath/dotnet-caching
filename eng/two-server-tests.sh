@@ -18,7 +18,8 @@ for c in AdmissionRecordingClaimTests FormatMoveEnableTests GenerationReaderTest
 done
 for c in InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
          InstanceMoveClientOperationsTests InstanceMoveClientSourceTests InstanceMoveClientTests InstanceMoveEndToEndTests \
-         InstanceMoveEvidenceRedisTests InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
+         InstanceMoveEvidenceRedisTests InstanceMoveFillCompactionTests InstanceMoveFillCopiesTests InstanceMoveFillLoadTests InstanceMoveFillTests \
+         InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
          InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
          InstanceSetStateTests InstanceWholeMoveTests KeyMoveOtherServerSideTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")

@@ -92,7 +92,7 @@ internal sealed partial class RoutedCache<T>
         }
         else if (_stored is { } stored && !ReferenceEquals(announcement.Client, _source))
         {
-            // The older client stores as it always did.
+            // The older client stores as it always did. A fill that an instance move checked against the read is remembered too: a clear leaves no trace of a key it did not find.
             stored.Add(key, committed);
             stored.Hear(key, HeardOf(state).Since(announcement.Heard));
         }

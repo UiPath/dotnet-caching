@@ -168,6 +168,18 @@ internal sealed partial class InstanceWitness(
         return sourceRolled ? RedisValue.Null : src.Value;
     }
 
+    // Both samples cover each other here, unless a side is rolled. A copy that is there but hidden, as a stale source copy is, leaves no evidence.
+    private static void NoteMiss(WitnessReadFailures? told, StateRecord adopted, (WitnessSample Src, WitnessSample Dst) pair, bool rolled)
+    {
+        var (source, destination) = pair;
+        if (told is not null && !rolled && source.Value.IsNull && destination.Value.IsNull && InstanceWritePrograms.FillSide(adopted) is { } side)
+        {
+            told.Evidence = side == RecordSide.Src
+                ? FillEvidence.Of(adopted.Id, side, source, destination)
+                : FillEvidence.Of(adopted.Id, side, destination, source);
+        }
+    }
+
     private static string WitnessTokenPrefix(string id) => id + "/";
 
     private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
@@ -280,6 +292,7 @@ internal sealed partial class InstanceWitness(
             var retryDst = !destinationRolled && !destination.Covers(source);
             if (!retrySrc && !retryDst)
             {
+                NoteMiss(scope.Failures, adopted, (source, destination), sourceRolled || destinationRolled);
                 return SelectValue(source, destination, sourceRolled, destinationRolled, reverse);
             }
 
