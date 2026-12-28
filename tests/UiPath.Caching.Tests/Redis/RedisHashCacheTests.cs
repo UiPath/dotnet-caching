@@ -3149,6 +3149,65 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
+    public async Task A_scripted_merge_sends_its_life_and_its_fields_in_one_script_and_no_transaction()
+    {
+        _redisCacheOptions.ScriptedHashMerges = true;
+        RedisValue[] sent = [];
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Do<RedisValue[]>(values => sent = values), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(RedisResult.Create((RedisValue)1)));
+
+        var stored = await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeTrue();
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 1 && keys[0] == _redisKey), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
+        _database.DidNotReceive().CreateTransaction(Arg.Any<object>());
+        sent.Should().HaveCount(4);
+        ((long)sent[0]).Should().BeInRange(1, (long)TimeSpan.FromMinutes(5).TotalMilliseconds);
+        ((string?)sent[1]).Should().Be("0", "there is no metadata field to drop");
+        ((string?)sent[2]).Should().Be("a");
+        ((string?)sent[3]).Should().Be(JsonConvert.SerializeObject("1"));
+    }
+
+    [Fact]
+    public async Task A_scripted_merge_the_server_refuses_goes_as_the_transaction_and_so_does_the_next_one()
+    {
+        _redisCacheOptions.ScriptedHashMerges = true;
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'evalsha' command")));
+        var merge = new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace);
+
+        var first = await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, merge, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var second = await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["b"] = "2" }, merge, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        first.Should().BeTrue("the refused script ran nothing, so the same attempt sends the transaction");
+        second.Should().BeTrue();
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        _database.Received(2).CreateTransaction(Arg.Any<object>());
+    }
+
+    [Theory]
+    [InlineData("the server refused it before it ran", 2)]
+    [InlineData("the reply was lost", 1)]
+    [InlineData("the key holds another type", 1)]
+    public async Task A_scripted_merge_is_sent_again_only_when_it_never_ran(string failure, int sent)
+    {
+        _redisCacheOptions.ScriptedHashMerges = true;
+        UseBuiltInPipeline();
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(_ => failure switch
+        {
+            "the server refused it before it ran" => Task.FromException<RedisResult>(OutOfMemory()),
+            "the reply was lost" => Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)),
+            _ => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR Error running script (call to f_0123): @user_script:1: WRONGTYPE Operation against a key holding the wrong kind of value")),
+        });
+
+        var stored = await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeFalse();
+        await _database.Received(sent).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        _database.DidNotReceive().CreateTransaction(Arg.Any<object>());
+    }
+
+    [Fact]
     public async Task A_traced_merge_the_pipeline_gave_up_reads_the_type_of_the_key_once()
     {
         _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RefusingResiliencePipeline());
