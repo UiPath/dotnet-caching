@@ -50,7 +50,7 @@
          ships a net8.0 asset, so a net8.0 consumer still resolves a net8-targeted assembly rather
          than a downlevel one. Raised on purpose in #85 as the prerequisite for SE.Redis 3.0, and it
          still has to move with the family: 10.0.12 of any of them asks for 10.0.12 of this, and
-         StackExchange.Redis 3.4.29 asks for 10.0.13. -->
+         StackExchange.Redis 3.6.0 asks for 10.0.16. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="10.3.1" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
@@ -62,7 +62,7 @@
          The sample app host references this pin directly, so it wins over Aspire's version. -->
     <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="System.Net.Http" Version="4.3.4" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
     <PackageVersion Include="StyleCop.Analyzers" Version="1.2.0-beta.556" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <!-- Azure.Core and the coverage extension bring System.Text.Json 10.0.3 and 10.0.10 on net8.0; 10.0.16 fixes GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89. -->
@@ -70,8 +70,8 @@
     <PackageVersion Include="Microsoft.Azure.StackExchangeRedis" Version="3.3.1" />
     <PackageVersion Include="CloudNative.CloudEvents" Version="$(CloudEvents)" />
     <PackageVersion Include="CloudNative.CloudEvents.SystemTextJson" Version="$(CloudEvents)" />
-    <PackageVersion Include="Polly.Core" Version="8.8.0" />
-    <PackageVersion Include="Polly.Extensions" Version="8.8.0" />
+    <PackageVersion Include="Polly.Core" Version="8.9.1" />
+    <PackageVersion Include="Polly.Extensions" Version="8.9.1" />
     <PackageVersion Include="OpenTelemetry" Version="1.20.1" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.20.1" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.StackExchangeRedis" Version="1.18.0-beta.3" />
