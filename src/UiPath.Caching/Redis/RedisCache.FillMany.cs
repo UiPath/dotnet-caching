@@ -21,11 +21,6 @@ internal sealed partial class RedisCache
         return open;
     }
 
-    /// <summary>Whether the keys of a batch take the fill script. One key does, and so do keys under a fail-safe window: they outlive their frame, so a refill meets the expired frame and its SET NX would lose. Other keys go as SET NX, since a script per key costs the client and Redis more and a lost NX is rare.</summary>
-    private static bool FillsByScript<TFormat>(int storable, TFormat format)
-        where TFormat : struct, IValueFormat =>
-        storable == 1 || format.Frame.Window > TimeSpan.Zero;
-
     private static async ValueTask<FillRaw?[]?> FillSlotOnceAsync<TDeadline>(RedisCache self, RedisKey[] keys, RedisValue[] serialized, bool[] storable, int[] group, TDeadline deadline, FillFence fence, bool scripted, CancellationToken token)
         where TDeadline : struct, IWriteDeadline
     {
@@ -212,7 +207,6 @@ internal sealed partial class RedisCache
         var serialized = new RedisValue[entries.Length];
         var payloads = new SerializedPayload[entries.Length];
         var storable = new bool[entries.Length];
-        var stored = 0;
         var ok = false;
         NoteWritten(redisKeys);
         try
@@ -228,7 +222,6 @@ internal sealed partial class RedisCache
                 }
 
                 storable[i] = true;
-                stored++;
                 (serialized[i], payloads[i]) = isNull ? (RedisValue.EmptyString, default(SerializedPayload)) : SerializeValue(entries[i].Value, format);
                 _auditKeySize?.Invoke(Logged(entries[i].Key, redisKeys[i], typeof(T)), serialized[i]);
                 if (!NeverFramed<TFormat>())
@@ -241,7 +234,7 @@ internal sealed partial class RedisCache
             var groups = SlotGroups(redisKeys, _logger);
             var slots = await PerSlotAsync(
                 groups,
-                (Self: this, Keys: redisKeys, Serialized: serialized, Storable: storable, Deadline: deadline, Fence: fence, Scripted: FillsByScript(stored, format), Token: token),
+                (Self: this, Keys: redisKeys, Serialized: serialized, Storable: storable, Deadline: deadline, Fence: fence, Scripted: FillsByScript(format), Token: token),
                 static (s, group) => s.Self._atMostOnceWrite.ExecuteAsync(
                     static (x, token) => FillSlotOnceAsync(x.Self, x.Keys, x.Serialized, x.Storable, x.Group, x.Deadline, x.Fence, x.Scripted, token),
                     (s.Self, s.Keys, s.Serialized, s.Storable, Group: group, s.Deadline, s.Fence, s.Scripted),

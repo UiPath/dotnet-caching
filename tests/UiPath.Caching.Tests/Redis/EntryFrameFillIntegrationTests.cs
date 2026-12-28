@@ -162,6 +162,30 @@ public sealed class EntryFrameFillIntegrationTests(RedisContainerFixture fixture
         AssertTtl(ttl, Life, Window);
     }
 
+    // A fallback that kept the lifetime worked out for the script would store a value that is past its deadline.
+    [Fact]
+    public async Task A_fill_whose_script_was_refused_works_the_lifetime_out_again_before_the_fallback_write()
+    {
+        var node = await _rig.NodeAsync(o => o.ReadScriptsEnabled = true, user: static _ => "-@scripting");
+        var (id, key) = NewKey();
+        var refused = false;
+        _rig.OnCommand = command =>
+        {
+            if (command == "EVAL")
+            {
+                _rig.OnCommand = null;
+                refused = true;
+                _rig.Manual.Advance(Life + TimeSpan.FromSeconds(1));
+            }
+        };
+
+        var filled = await node.Cache.TryFillAsync(key, "new", Now + Life, Windowed, Ct);
+
+        refused.Should().BeTrue("a fill under a window sends the script first");
+        filled.Outcome.Should().Be(FillOutcome.Failed);
+        (await _rig.ReadRawAsync(id)).Bytes.Should().BeNull("the deadline had passed when the fallback write was due");
+    }
+
     // A fill that replaced every frame would overwrite a live value.
     [Fact]
     public async Task A_fill_leaves_a_fresh_frame_and_reports_its_logical_expiration()

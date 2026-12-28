@@ -361,24 +361,6 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
     }
 
     [Fact]
-    public async Task A_fill_whose_script_was_refused_works_the_lifetime_out_again_before_the_fallback_write()
-    {
-        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
-        var clock = new SkewedClock(_time);
-        var key = Unique();
-        await WithoutScriptsAsync(async logs =>
-        {
-            logs.OnRefused = () => clock.Skew += TimeSpan.FromMinutes(11);
-            var node = RedisOnly("a", true, clock, logs: logs);
-
-            (await node.TryFillAsync(key, "mine", clock.GetUtcNow().AddMinutes(10), Ct)).Outcome.Should().Be(FillOutcome.Failed);
-        });
-
-        (await Raw.KeyExistsAsync(await FindOrNullAsync(key) ?? "none")).Should().BeFalse("the deadline had passed when the fallback write was due");
-    }
-
-    [Fact]
     public async Task A_replacement_whose_script_was_refused_works_the_lifetime_out_again_before_the_fallback_transaction()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -737,13 +719,6 @@ public sealed class FillPrimitivesRedisIntegrationTests(RedisContainerFixture fi
             RestrictedConnection = null;
             await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "DELUSER", user);
         }
-    }
-
-    private async Task<RedisKey?> FindOrNullAsync(string key)
-    {
-        _ = Raw;
-        await Task.CompletedTask;
-        return RedisTestKeys.Keys(_raw!, $"*{key}*").Cast<RedisKey?>().FirstOrDefault();
     }
 
     private Task<RedisKey> FindAsync(string key)
