@@ -382,6 +382,23 @@ public sealed partial class SourceCapabilitiesTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => cache.GetOrAddAsync(entries, Generate, Ct).AsTask());
     }
 
+    // On a library route without a batch of its own, a failed generator fails the batch, whatever copy a read saw. A made value still replaces that copy.
+    [Fact]
+    public async Task A_routed_batch_serves_no_stale_copy_and_names_it_to_the_store()
+    {
+        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, sourceAdapter: new InPlaceSource { Clock = Clock }, sourcePolicy: StalePolicy(allowReads: true)));
+        var stale = new SourceStaleCandidate<Item>(new Item("old"), Clock.GetUtcNow().AddSeconds(-1), Clock.GetUtcNow().AddMinutes(1));
+        node.LibraryBackend.StaleRead = stale;
+        ICache<Item> cache = node.Cache;
+        KeyValuePair<CacheKey, int>[] entries = [new("k", 1)];
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cache.GetOrAddAsync(entries, static (_, _) => throw new InvalidOperationException("generator"), Ct).AsTask());
+        var loaded = await cache.GetOrAddAsync(entries, static (_, _) => Task.FromResult<KeyValuePair<int, Item?>[]>([new(1, new Item("made"))]), Ct);
+
+        loaded.Should().ContainSingle().Which.Value.Should().Be(new Item("made"));
+        node.LibraryBackend.LastFill!.ObservedStale.Should().BeSameAs(stale);
+    }
+
     [Fact]
     public async Task Batch_reread_keeps_a_refilled_local_entry_when_the_source_is_unavailable()
     {

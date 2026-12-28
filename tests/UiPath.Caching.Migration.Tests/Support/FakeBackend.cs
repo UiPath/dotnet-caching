@@ -3,7 +3,7 @@ namespace UiPath.Caching.Migration.Tests.Support;
 internal sealed record Item(string Name);
 
 /// <summary>One Redis, as both the source and the library path see it: a view over a shared store with scripted outcomes.</summary>
-internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProvider clock) : ISourceCache<Item>, IPathClient<Item>
+internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProvider clock) : ISourceCache<Item>, IPathClient<Item>, IOriginCap
 {
     private readonly List<string> _log = [];
     private int _reads;
@@ -80,6 +80,12 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     /// <summary>The batch write stores a null as a value, as a library with null caching on does.</summary>
     public bool StoresNull { get; set; }
 
+    /// <summary>When set, a read of an absent key carries this copy whose logical life has ended.</summary>
+    public SourceStaleCandidate<Item>? StaleRead { get; set; }
+
+    /// <summary>The box the last fill was given.</summary>
+    public FillBox<Item>? LastFill { get; private set; }
+
     /// <summary>The expiry the last batch get-or-add was given.</summary>
     public CacheExpiry LastBatchExpiry { get; set; }
 
@@ -102,7 +108,8 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
         }
     }
 
-    public bool KeepsStoredOnFill => true;
+    /// <summary>How many origin loads asked for a slot, and how many hold one.</summary>
+    public (int Taken, int Held) OriginSlots { get; private set; }
 
     public bool NoOrigin { get; set; }
 
@@ -121,7 +128,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
         if (kind != ReadOutcome.Found || item is null)
         {
-            return PathRead<Item>.Of(kind == ReadOutcome.Found ? ReadOutcome.Absent : kind);
+            return PathRead<Item>.Of(kind == ReadOutcome.Found ? ReadOutcome.Absent : kind) with { Stale = StaleRead };
         }
 
         DateTimeOffset? expiration = null;
@@ -162,7 +169,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
         lock (store)
         {
-            return store.TryAdd(key, value) ? AddOutcome.Added : AddOutcome.Exists;
+            return !NullKeys.Contains(key) && store.TryAdd(key, value) ? AddOutcome.Added : AddOutcome.Exists;
         }
     }
 
@@ -227,6 +234,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     public async ValueTask<WriteResult> FillAsync(string key, Item value, DateTimeOffset? deadline, FillBox<Item>? stored, CancellationToken cancellationToken)
     {
         FillCalls++;
+        LastFill = stored;
         if (FillLosesToNull)
         {
             if (stored is not null)
@@ -345,6 +353,16 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
         }
     }
 
+    public bool TryEnterOrigin(out bool counted)
+    {
+        OriginSlots = (OriginSlots.Taken + 1, OriginSlots.Held + 1);
+        return counted = true;
+    }
+
+    public Task<bool> WaitOriginAsync(TimeSpan bound, CancellationToken cancellationToken) => Task.FromResult(false);
+
+    public void ExitOrigin() => OriginSlots = (OriginSlots.Taken, OriginSlots.Held - 1);
+
     /// <summary>The late commit of a write that reported unknown and did not land.</summary>
     public void Land(string key, Item? value)
     {
@@ -399,6 +417,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     {
         lock (store)
         {
+            NullKeys.Remove(key);
             store[key] = value;
         }
     }

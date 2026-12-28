@@ -97,41 +97,6 @@ internal sealed partial class RoutedCache<T>
         return keyed;
     }
 
-    // All reads start before the first await. As with WhenAll, finish all reads and give faults precedence over cancellation.
-    [AsyncMethodBuilder(typeof(Pooled<>))]
-    private static async ValueTask<List<int>?> CollectRoutedReadsAsync<TState>(KeyValuePair<string, TState>[] keyed, ValueTask<T?>[] reads, KeyValuePair<TState, T?>[] result)
-    {
-        List<int>? missing = null;
-        ExceptionDispatchInfo? canceled = null;
-        ExceptionDispatchInfo? failure = null;
-        for (var i = 0; i < keyed.Length; i++)
-        {
-            try
-            {
-                var value = await reads[i].ConfigureAwait(false);
-                if (value is null)
-                {
-                    (missing ??= []).Add(i);
-                }
-                else
-                {
-                    result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, value);
-                }
-            }
-            catch (OperationCanceledException ex)
-            {
-                canceled ??= ExceptionDispatchInfo.Capture(ex);
-            }
-            catch (Exception ex)
-            {
-                failure ??= ExceptionDispatchInfo.Capture(ex);
-            }
-        }
-
-        (failure ?? canceled)?.Throw();
-        return missing;
-    }
-
     private static string KeyOf(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentException("A cache key is required.", nameof(cacheKey)) : cacheKey.Name;
 
     private static bool AllTrue(bool[] results) => results.All(r => r);
@@ -611,7 +576,7 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    // One generator call for the keys that missed; each made value is stored by a single get-or-add fill.
+    // One generator call for the keys that missed.
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddManyAsync<TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken token)
         where TState : notnull
@@ -633,59 +598,146 @@ internal sealed partial class RoutedCache<T>
             return plain;
         }
 
-        // Asked on both sides of the reads, as the move may enter or leave a state between them.
-        var twoCopies = _library.TwoCopies;
-        var (result, missing) = await ReadRoutedBatchAsync(keyed, token).ConfigureAwait(false);
-        if (missing is null)
+        return await LoadRoutedBatchAsync(keyed, generator, expiry, token).ConfigureAwait(false);
+    }
+
+    // One call from before the first read to after the last store. Each key is held from before its own read, so a change of it while the generator runs refuses its store, as for a key alone.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<KeyValuePair<TState, T?>[]> LoadRoutedBatchAsync<TState>(KeyValuePair<string, TState>[] keyed, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken token)
+        where TState : notnull
+    {
+        foreach (var (key, _) in keyed)
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        }
+
+        using var admission = Admit(out var route);
+        var result = new KeyValuePair<TState, T?>[keyed.Length];
+        var reads = ArrayPool<RoutedRead>.Shared.Rent(keyed.Length);
+        try
+        {
+            StartRoutedReads(keyed, reads, result, route, token);
+            if (await CollectRoutedReadsAsync(keyed, reads, result, route).ConfigureAwait(false) is not { } missing)
+            {
+                return result;
+            }
+
+            foreach (var _ in missing)
+            {
+                RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
+            }
+
+            KeyValuePair<TState, T?>[] made;
+            using (await OriginAdmission.EnterAsync(Client(route), _core, _registration.Name, _registration.Group, token).ConfigureAwait(false))
+            {
+                made = await generator([.. missing.Select(miss => keyed[miss.Index].Value)], token).ConfigureAwait(false);
+            }
+
+            await StoreRoutedBatchAsync(keyed, reads, missing, made, result, expiry, token).ConfigureAwait(false);
             return result;
         }
-
-        twoCopies |= _library.TwoCopies;
-        KeyValuePair<TState, T?>[] made;
-        using (await EnterBatchOriginAsync(token).ConfigureAwait(false))
+        finally
         {
-            made = await generator([.. missing.Select(i => keyed[i].Value)], token).ConfigureAwait(false);
+            for (var i = 0; i < keyed.Length; i++)
+            {
+                if (reads[i].Key is { State: { } state, Key: var key })
+                {
+                    _keys.Release(key, state);
+                }
+            }
+
+            Array.Clear(reads, 0, keyed.Length);
+            ArrayPool<RoutedRead>.Shared.Return(reads);
+        }
+    }
+
+    private void StartRoutedReads<TState>(KeyValuePair<string, TState>[] keyed, RoutedRead[] reads, KeyValuePair<TState, T?>[] result, Route route, CancellationToken token)
+    {
+        for (var i = 0; i < keyed.Length; i++)
+        {
+            var key = keyed[i].Key;
+            var local = new LocalKey(_registration.Name, key);
+            if (TryLocal(local, route, out var hit))
+            {
+                result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, hit);
+                continue;
+            }
+
+            var state = _keys.Acquire(key);
+            var generation = state.Generation;
+            var mark = _core.Tier.Capture(local, _epoch);
+            var loaded = new LoadedKey(key, local, state, mark, new FillGuard(generation, mark.Epoch, _library.QuietRun));
+
+            // The point form reads a hit of a tierless cache with one command. It changes nothing else about the read.
+#pragma warning disable CA2012 // Every read starts here and is awaited exactly once by CollectRoutedReadsAsync.
+            reads[i] = new RoutedRead(loaded, ReadAsync(key, local, route, mark, pointRead: true, token));
+#pragma warning restore CA2012
+        }
+    }
+
+    // All reads start before the first await. As with WhenAll, finish all reads and give faults precedence over cancellation.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<List<(int Index, Loaded Existing)>?> CollectRoutedReadsAsync<TState>(KeyValuePair<string, TState>[] keyed, RoutedRead[] reads, KeyValuePair<TState, T?>[] result, Route route)
+    {
+        List<(int Index, Loaded Existing)>? missing = null;
+        ExceptionDispatchInfo? canceled = null;
+        ExceptionDispatchInfo? failure = null;
+        for (var i = 0; i < keyed.Length; i++)
+        {
+            if (reads[i].Key.State is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                var existing = await reads[i].Pending.ConfigureAwait(false);
+                if (existing.Found)
+                {
+                    result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, existing.Value);
+                }
+                else
+                {
+                    RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
+                    (missing ??= []).Add((i, existing));
+                }
+            }
+            catch (OperationCanceledException ex)
+            {
+                canceled ??= ExceptionDispatchInfo.Capture(ex);
+            }
+            catch (Exception ex)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(ex);
+            }
         }
 
+        (failure ?? canceled)?.Throw();
+        return missing;
+    }
+
+    // One store after another. A key that is there twice is stored once, with the first value made for it, and both places answer with the end of that store.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask StoreRoutedBatchAsync<TState>(KeyValuePair<string, TState>[] keyed, RoutedRead[] reads, List<(int Index, Loaded Existing)> missing, KeyValuePair<TState, T?>[] made, KeyValuePair<TState, T?>[] result, CacheExpiry expiry, CancellationToken token)
+        where TState : notnull
+    {
         var byState = new Dictionary<TState, T?>();
         foreach (var pair in made)
         {
             byState[pair.Key] = pair.Value;
         }
 
-        foreach (var i in missing)
+        var stored = new Dictionary<string, T?>(StringComparer.Ordinal);
+        foreach (var (i, existing) in missing)
         {
-            byState.TryGetValue(keyed[i].Value, out var value);
-            var batch = twoCopies || _library.TwoCopies ? BatchFill.TwoCopies : BatchFill.OneCopy;
-            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, batch, token).ConfigureAwait(false);
-            result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, stored);
-        }
-
-        return result;
-    }
-
-    [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<(KeyValuePair<TState, T?>[] Result, List<int>? Missing)> ReadRoutedBatchAsync<TState>(KeyValuePair<string, TState>[] keyed, CancellationToken token)
-    {
-        var result = new KeyValuePair<TState, T?>[keyed.Length];
-        var reads = ArrayPool<ValueTask<T?>>.Shared.Rent(keyed.Length);
-        try
-        {
-            for (var i = 0; i < keyed.Length; i++)
+            var (key, state) = keyed[i];
+            if (!stored.TryGetValue(key, out var value) && byState.TryGetValue(state, out value) && value is not null)
             {
-#pragma warning disable CA2012 // Every read starts here and is awaited exactly once by CollectRoutedReadsAsync.
-                reads[i] = TryGetCoreAsync(keyed[i].Key, allowStale: false, token);
-#pragma warning restore CA2012
+                value = await StoreLoadedAsync(reads[i].Key, value, expiry, existing, token).ConfigureAwait(false);
+                stored.Add(key, value);
             }
 
-            var missing = await CollectRoutedReadsAsync(keyed, reads, result).ConfigureAwait(false);
-            return (result, missing);
-        }
-        finally
-        {
-            Array.Clear(reads, 0, keyed.Length);
-            ArrayPool<ValueTask<T?>>.Shared.Return(reads);
+            result[i] = new KeyValuePair<TState, T?>(state, value);
         }
     }
 

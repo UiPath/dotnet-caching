@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
+using StackExchange.Redis.Profiling;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Negotiation;
@@ -148,6 +149,29 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
         (await cache.GetAsync("k", Ct)).Should().Equal(907);
         router.Core.Cutovers!.Scope.Should().Be(ScopeTokens.For(_app));
+    }
+
+    // A group with write formats loads its batches in the router. With no local tier a hit needs no expiration, so it is one GET.
+    [Fact]
+    public async Task A_batch_get_or_add_of_stored_keys_sends_one_get_for_each()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var clock = new ManualTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var node = NewNode("batch", () => true, () => "messagepack", clock: clock);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        var cache = Cache(node);
+        await UseSwitchedFormatAsync(router, clock);
+        KeyValuePair<CacheKey, int>[] entries = [new("a", 1), new("b", 2)];
+        static Task<KeyValuePair<int, List<long>?>[]> Factory(int[] states, CancellationToken token) =>
+            Task.FromResult(Array.ConvertAll(states, static state => new KeyValuePair<int, List<long>?>(state, [state])));
+        await cache.GetOrAddAsync(entries, Factory, Ct);
+        var sent = new ProfilingSession();
+        ((IRedisConnector)router.Core.StartedParts!.Connection).Database.Multiplexer.RegisterProfiler(() => sent);
+
+        var stored = await cache.GetOrAddAsync(entries, static (_, _) => throw new InvalidOperationException("Both keys are stored."), Ct);
+
+        stored.Select(static pair => pair.Value!.Single()).Should().Equal(1, 2);
+        sent.FinishProfiling().Select(static command => command.Command).Should().Equal("GET", "GET");
     }
 
     [Fact]

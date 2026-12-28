@@ -29,7 +29,7 @@ public sealed class ModeTests : RouterTestBase
     {
         var node = NewNode(bypass: TestFlag.On);
         node.SourceBackend.ReadOverride = ReadOutcome.Unreadable;
-        node.SourceBackend.WriteOutcome = WriteOutcome.NotSent;
+        node.SourceBackend.CreateOverride = AddOutcome.NotSent;
 
         var value = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
@@ -438,7 +438,7 @@ public sealed class ModeTests : RouterTestBase
         node.Router.Mode.Should().Be(RouterMode.BypassLibrary);
         node.Router.ModeReason.Should().Be(RouterModeReason.LibraryUnavailable);
         node.SourceBackend.Reads.Should().Be(1);
-        node.SourceBackend.Writes.Should().Be(1);
+        node.SourceBackend.Creates.Should().Be(1);
         node.LibraryBackend.Reads.Should().Be(0);
         attempts.Should().Be(1);
         meters.Count(RouterTelemetry.RouterMiss, "path_reason", "library_unavailable").Should().Be(1);

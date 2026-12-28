@@ -3,9 +3,12 @@ namespace UiPath.Caching.Migration;
 /// <summary>Per-key state of one cache on one node: a lock that serializes writes to the key, and a generation that every settled mutation, peer eviction and final pending eviction advances. An entry lives only while a mutation or a load holds it.</summary>
 internal sealed class KeyGates
 {
+    // A batch holds a state for each key it reads. This many are kept for the next one, so its hits allocate none.
+    private const int MaxSpares = 128;
+
     private readonly Lock _gate = new();
     private readonly Dictionary<string, KeyState> _states = [with(StringComparer.Ordinal)];
-    private KeyState? _spare;
+    private readonly Stack<KeyState> _spares = new();
 
     public int Count
     {
@@ -24,8 +27,7 @@ internal sealed class KeyGates
         {
             if (!_states.TryGetValue(key, out var state))
             {
-                state = _spare ?? new KeyState();
-                _spare = null;
+                state = _spares.TryPop(out var spare) ? spare : new KeyState();
                 _states[key] = state;
             }
 
@@ -41,10 +43,10 @@ internal sealed class KeyGates
             if (--state.Users == 0)
             {
                 _states.Remove(key);
-                if (_spare is null)
+                if (_spares.Count < MaxSpares)
                 {
                     // The last user released both its reference and the semaphore.
-                    _spare = state;
+                    _spares.Push(state);
                 }
                 else
                 {

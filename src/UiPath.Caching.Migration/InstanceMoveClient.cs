@@ -44,11 +44,6 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public bool NoFallback => Moving;
 
-    // A read of a pending state runs under the state it leaves, or under its own committed form once the controls hold it.
-    public bool TwoCopies => _runtime.State(_group) is { } state && (ReadsBothCopies(state) || (InstanceAdmission.ReadState(state) is { } read && ReadsBothCopies(read)));
-
-    public bool KeepsStoredOnFill => true;
-
     public bool NoOrigin => _cache.NoOrigin;
 
     internal InstanceMoveCacheRequirements Requirements => _cache;

@@ -16,8 +16,6 @@ internal sealed class FillBox<T>
     /// <summary>What the read before the generator saw, when it compared the two copies of an instance move; null for a read of one copy.</summary>
     public FillEvidence? Evidence { get; init; }
 
-    public BatchFill Batch { get; init; }
-
     /// <summary>Why an instance move did not store the value, a <see cref="FillNotStored"/> reason; null for any other end.</summary>
     public string? NotStored { get; set; }
 

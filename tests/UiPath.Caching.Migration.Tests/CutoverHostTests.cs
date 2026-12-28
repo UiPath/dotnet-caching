@@ -45,7 +45,7 @@ public sealed class CutoverHostTests
         var value = await provider.GetRequiredService<IRouter>().Get<Item>("items").GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), Ct);
 
         value.Should().Be(new Item("made"));
-        source.Writes.Should().Be(1);
+        source.Creates.Should().Be(1);
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 

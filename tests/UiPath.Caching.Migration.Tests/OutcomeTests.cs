@@ -45,7 +45,7 @@ public sealed class OutcomeTests : RouterTestBase
         var value = await node.Cache.GetOrAddAsync("k", _ => Made("made"), default, Ct);
 
         value.Should().Be(new Item("made"));
-        node.SourceBackend.Writes.Should().Be(1, "the library never sent the write");
+        node.SourceBackend.Creates.Should().Be(1, "the library never sent the write");
         Store["k"].Should().Be(new Item("made"));
     }
 

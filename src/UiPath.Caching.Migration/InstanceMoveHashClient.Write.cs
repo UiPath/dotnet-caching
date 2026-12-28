@@ -113,7 +113,7 @@ internal sealed partial class InstanceMoveHashClient<T>
                 }
 
                 // Under the admitted state, before a path is chosen: a read of two copies holds the fill to its identity, also once the move has ended.
-                notStored = FillNotStored.Refusal(admission.State, stored?.Evidence, BatchFill.None);
+                notStored = FillNotStored.Refusal(admission.State, stored?.Evidence);
                 (result, notStored) = notStored is null
                     ? await FillUnderAsync(admission, key, new InstanceHashEffect(InstanceHashOp.Replace, Pairs(entries)), life, stored, cancellationToken).ConfigureAwait(false)
                     : (WriteOutcome.NotSent, notStored);

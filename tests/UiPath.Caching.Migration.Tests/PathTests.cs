@@ -40,7 +40,7 @@ public sealed class PathTests : RouterTestBase
         await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
         node.SourceBackend.Reads.Should().Be(1);
-        node.SourceBackend.Writes.Should().Be(1);
+        node.SourceBackend.Creates.Should().Be(1);
         node.LibraryBackend.Reads.Should().Be(0);
         meters.Count(RouterTelemetry.RouterMiss, "path_reason", "predicate_error").Should().Be(1);
         meters.Count(RouterTelemetry.RouterMiss, "path", "source").Should().Be(1);

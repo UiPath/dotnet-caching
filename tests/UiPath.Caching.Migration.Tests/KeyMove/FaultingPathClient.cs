@@ -14,8 +14,6 @@ internal sealed class FaultingPathClient(ClientFault fault, bool noOrigin = fals
 
     public bool NoFallback => true;
 
-    public bool KeepsStoredOnFill => true;
-
     public bool Moving => true;
 
     public bool NoOrigin => noOrigin;

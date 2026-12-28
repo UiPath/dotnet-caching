@@ -97,7 +97,7 @@ public sealed class CutoverTests : RouterTestBase
         var value = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
         value.Should().Be(new Item("made"));
-        node.SourceBackend.Writes.Should().Be(1);
+        node.SourceBackend.Creates.Should().Be(1);
     }
 
     [Fact]

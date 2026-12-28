@@ -641,7 +641,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<LoadResult> LoadAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, BatchFill batch, CancellationToken cancellationToken)
+    private async ValueTask<LoadResult> LoadAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         var state = _keys.Acquire(key);
         try
@@ -657,7 +657,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
-            using var origin = batch != BatchFill.None ? default : await OriginAdmission.EnterAsync(Client(existing.Write), _core, _registration.Name, _registration.Group, cancellationToken).ConfigureAwait(false);
+            using var origin = await OriginAdmission.EnterAsync(Client(existing.Write), _core, _registration.Name, _registration.Group, cancellationToken).ConfigureAwait(false);
             T? value;
             var storage = GeneratedStorage.Both;
             var guard = new FillGuard(generation, mark.Epoch, readIn);
@@ -696,7 +696,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                 return default;
             }
 
-            return new(await StoreLoadedAsync(new LoadedKey(key, local, state, mark, guard, batch), value, expiry, existing, cancellationToken).ConfigureAwait(false));
+            return new(await StoreLoadedAsync(new LoadedKey(key, local, state, mark, guard), value, expiry, existing, cancellationToken).ConfigureAwait(false));
         }
         finally
         {
@@ -716,9 +716,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         }
 
         // The key's lock and the write fence protect the fill guard through the send.
-        var box = _library.KeepsStoredOnFill || _inPlaceSource is not null ? new FillBox<T> { ObservedStale = existing.Stale, ReadIn = loaded.Guard.ReadIn, Evidence = existing.Evidence, Batch = loaded.Batch } : null;
+        var box = new FillBox<T> { ObservedStale = existing.Stale, ReadIn = loaded.Guard.ReadIn, Evidence = existing.Evidence };
         var sent = await FillAsync(loaded.Key, value, expiry, route, loaded.Guard, box, cancellationToken).ConfigureAwait(false);
-        if (_inPlaceSource is not null && box is { GuardRejected: true })
+        if (_inPlaceSource is not null && box.GuardRejected)
         {
             return (await ReadGuardedSourceFillAsync(loaded.Key, loaded.Local, value, loaded.State, cancellationToken).ConfigureAwait(false)).Read.Value;
         }
@@ -728,14 +728,13 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             return winner;
         }
 
-        return sent == WriteOutcome.NotSent && box is { Outdated: false } ? KeepUnstored(loaded, route, value, expiry) : value;
+        return sent == WriteOutcome.NotSent && !box.Outdated ? KeepUnstored(loaded, route, value, expiry) : value;
     }
 
     // While the keys move, a value the store did not take is kept in the local tier under the read's mark and up to the local cap, so the next call does not run the factory again. A cache with no origin keeps none: its value lives in the store alone. One that is not subscribed keeps none: no peer event would evict the copy.
-    // A batch marks its read after its generator, so while two copies were or are read its value can be older than a removal and is kept nowhere.
     private T KeepUnstored(LoadedKey loaded, Route route, T value, CacheExpiry expiry)
     {
-        if (route.Tier && _library is { Moving: true, NoOrigin: false } && IsSubscribed && !BatchOverTwoCopies(loaded.Batch) && Deadline(expiry) is var deadline && (deadline is not { } at || at > _core.Clock.GetUtcNow()))
+        if (route.Tier && _library is { Moving: true, NoOrigin: false } && IsSubscribed && Deadline(expiry) is var deadline && (deadline is not { } at || at > _core.Clock.GetUtcNow()))
         {
             KeepStored(loaded.Local, loaded.Mark, value, deadline);
         }
@@ -743,24 +742,10 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return value;
     }
 
-    private bool BatchOverTwoCopies(BatchFill batch) => batch == BatchFill.TwoCopies || (batch == BatchFill.OneCopy && _library.TwoCopies);
-
-    // The cap is chosen when the client is built: a cache whose client has none takes no admission and allocates nothing here.
-    private ValueTask<OriginHold> EnterBatchOriginAsync(CancellationToken cancellationToken)
-    {
-        if (_library is not IOriginCap)
-        {
-            return new ValueTask<OriginHold>(default(OriginHold));
-        }
-
-        using var admission = Admit(out var route);
-        return OriginAdmission.EnterAsync(Client(route), _core, _registration.Name, _registration.Group, cancellationToken);
-    }
-
-    private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T>? fill, out T? winner)
+    private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T> fill, out T? winner)
     {
         winner = null;
-        if (fill is not { Lost: true })
+        if (!fill.Lost)
         {
             return false;
         }
@@ -770,8 +755,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             return fill.CachedNull;
         }
 
-        // Keep the winner only under the original fill mark, and never one that may have come out of a windowed frame.
-        if ((tier || _inPlaceSource is null) && !fill.Uncached)
+        // Keep the winner only under the original fill mark, and never one that may have come out of a windowed frame. As a hit, it is not kept while the local tier is closed to the call.
+        if (tier && !fill.Uncached)
         {
             KeepStored(local, mark, stored, fill.StoredExpiration);
         }
@@ -855,7 +840,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         }
 
         // The library just failed, so what the factory makes goes to the source first; the library stays the fallback when the source refuses to send.
-        return new Loaded(null, firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead) : route, Stale: second.Stale, Evidence: first.Evidence);
+        return new Loaded(null, firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead, Tier: route.Tier) : route, Stale: second.Stale, Evidence: first.Evidence);
     }
 
     private void CountFirstReadFailure(ReadOutcome outcome, Route route)
@@ -935,7 +920,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         var deadline = Deadline(expiry);
         if (deadline is { } at && at <= _core.Clock.GetUtcNow())
         {
-            // A fill under key move never deletes: a value that is already dead is not stored.
+            // A fill never deletes: a value that is already dead is not stored.
             if (fill is not null)
             {
                 if (guard is { } expected)
@@ -1458,9 +1443,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     private readonly record struct FillGuard(long Generation, long Epoch, string? ReadIn = null);
 
-    private readonly record struct LoadedKey(string Key, LocalKey Local, KeyState State, FillMark Mark, FillGuard Guard, BatchFill Batch);
+    private readonly record struct LoadedKey(string Key, LocalKey Local, KeyState State, FillMark Mark, FillGuard Guard);
 
     private readonly record struct Loaded(T? Value, Route Write, bool Found = false, SourceStaleCandidate<T>? Stale = null, DateTimeOffset? Expiration = null, bool NoAnswer = false, FillEvidence? Evidence = null);
+
+    /// <summary>One key of a batch that the local tier did not answer, held from before its read; the default is one it did.</summary>
+    private readonly record struct RoutedRead(LoadedKey Key, ValueTask<Loaded> Pending);
 
     /// <summary>The topic a direct cache of the value type uses, and this cache's subscription to it.</summary>
     private sealed record DirectPeerTopic(TopicKey Key, ITopic<ICacheEvent> Handle, IDisposable Subscription);

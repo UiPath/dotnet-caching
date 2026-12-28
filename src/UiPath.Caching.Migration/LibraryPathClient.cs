@@ -31,8 +31,6 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
 
     public ILibraryBatch<T>? PlainBatch { get => Cache is { } cache ? field ??= new LibraryBatch<T>(cache, redisKey, writePolicy, readPolicy) : null; }
 
-    public bool KeepsStoredOnFill => Cache is not null;
-
     public ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken) =>
         ReadCoreAsync(key, SnapshotReadForm.ValueAndTtl, cancellationToken);
 
