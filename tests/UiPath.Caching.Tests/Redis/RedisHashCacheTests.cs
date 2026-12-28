@@ -685,6 +685,29 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.DidNotReceive().CreateTransaction();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RemoveFields_waits_for_a_single_HDEL_and_accepts_zero_deletions(bool succeeds)
+    {
+        var reply = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _database.HashDeleteAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster).Returns(reply.Task);
+
+        var removal = Sut.RemoveFieldsAsync<string>(_cacheKey, ["a"], testContextAccessor.Current.CancellationToken);
+        removal.IsCompleted.Should().BeFalse();
+        if (succeeds)
+        {
+            reply.SetResult(0);
+        }
+        else
+        {
+            reply.SetException(new RedisException("down"));
+        }
+
+        (await removal).Should().Be(succeeds);
+        await _database.Received(1).HashDeleteAsync(_redisKey, Arg.Is<RedisValue[]>(fields => fields.Length == 2 && fields[0] == "a" && fields[1] == KnownFieldNames.VersionKey), CommandFlags.DemandMaster);
+    }
+
     [Fact]
     public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields_with_the_write_count_in_each()
     {
