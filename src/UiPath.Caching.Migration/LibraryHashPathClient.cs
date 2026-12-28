@@ -19,8 +19,6 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
 
     public Func<WriteLease>? WritePolicy { get; init; }
 
-    public bool KeepsStoredOnFill => true;
-
     public async ValueTask<HashRead<T>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
         if (!connection.IsConnected)

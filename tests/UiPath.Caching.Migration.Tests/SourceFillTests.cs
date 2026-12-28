@@ -238,6 +238,83 @@ public sealed class SourceFillTests : RouterTestBase
         await leave;
     }
 
+    // The source may also answer the read of a cancelled call, here with a row that is replaced for any other call.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_call_cancelled_while_it_reads_the_winner_ends_cancelled_with_no_write(bool throws)
+    {
+        var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task<Item?> Make(CancellationToken token)
+        {
+            Put("k", New);
+            node.SourceBackend.ReadOverride = throws ? null : ReadOutcome.Unreadable;
+            node.SourceBackend.AfterRead = async () =>
+            {
+                await cts.CancelAsync();
+                if (throws)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                }
+            };
+            return Task.FromResult<Item?>(Old);
+        }
+
+        var call = async () => await node.Cache.GetOrAddAsync("k", Make, default, cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeyCount.Should().Be(0, "the create wrote nothing");
+        Stored("k").Should().Be(New);
+    }
+
+    [Fact]
+    public async Task A_caller_that_shares_the_load_of_a_cancelled_one_gets_the_winner()
+    {
+        var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<Item?> Make(CancellationToken token)
+        {
+            entered.SetResult();
+            await gate.Task;
+            Put("k", New);
+            node.SourceBackend.AfterRead = async () =>
+            {
+                node.SourceBackend.AfterRead = null;
+                await cts.CancelAsync();
+                cts.Token.ThrowIfCancellationRequested();
+            };
+            return Old;
+        }
+
+        var leader = node.Cache.GetOrAddAsync("k", Make, default, cts.Token).AsTask();
+        await entered.Task;
+        var follower = node.Cache.GetOrAddAsync("k", Make, default, Ct).AsTask();
+        gate.SetResult();
+
+        await leader.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
+        (await follower).Should().Be(New);
+    }
+
+    [Fact]
+    public async Task A_call_cancelled_during_the_create_leaves_the_key_pending()
+    {
+        var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        node.SourceBackend.InFlight = async token =>
+        {
+            await cts.CancelAsync();
+            token.ThrowIfCancellationRequested();
+        };
+
+        var call = async () => await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(Old), default, cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeyCount.Should().Be(1);
+    }
+
     private static TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static bool OfKey(string entry) => entry.EndsWith(":k", StringComparison.Ordinal);

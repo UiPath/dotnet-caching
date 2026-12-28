@@ -54,13 +54,22 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     /// <summary>Runs inside each delete of a hash or of fields, with the caller's token, before the delete applies.</summary>
     public Func<CancellationToken, Task>? InFlight { get; set; }
 
+    /// <summary>What a create answers instead of looking at the store, when set; nothing is stored.</summary>
+    public AddResult? CreateOverride { get; set; }
+
+    /// <summary>Thrown by a create only.</summary>
+    public Exception? CreateFailure { get; set; }
+
+    public int Creates { get; private set; }
+
     public Action? OnGap { get; set; }
 
     public Action? OnKeyChanged { get; set; }
 
     public Action? BeforeClear { get; set; }
 
-    public bool KeepsStoredOnFill => true;
+    /// <summary>A fill is not sent, whatever the store holds.</summary>
+    public bool RefusesFill { get; set; }
 
     public int Reads { get; private set; }
 
@@ -232,6 +241,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     public async ValueTask<WriteResult> FillAsync(string key, IDictionary<string, Item?> fields, HashWriteOptions options, HashFillBox<Item>? stored, CancellationToken cancellationToken)
     {
         Fills++;
+        if (RefusesFill)
+        {
+            return WriteOutcome.NotSent;
+        }
+
         if (Lookup(key) is { } existing)
         {
             if (stored is not null)
@@ -266,6 +280,45 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
     ValueTask<WriteResult> ISourceHashCache<Item>.SetAsync(string key, IDictionary<string, Item?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken) =>
         SetAsync(key, fields, new HashWriteOptions(mode, expiry.Deadline), cancellationToken);
+
+    public async ValueTask<AddResult> TryAddAsync(string key, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
+    {
+        Creates++;
+        ThrowIfFailing();
+        if (CreateFailure is { } failure)
+        {
+            throw failure;
+        }
+
+        var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, expiry.Deadline);
+        LastOptions = options;
+        Note($"create:{key}");
+        if (BeforeWrite is { } gate)
+        {
+            await gate().ConfigureAwait(false);
+        }
+
+        await Task.Yield();
+        lock (store)
+        {
+            if (CreateOverride is { } scripted)
+            {
+                return scripted;
+            }
+
+            if (Lookup(key) is not null)
+            {
+                return AddResult.FromOutcome(AddOutcome.Exists);
+            }
+
+            return Apply(WriteOutcome, () => Put(key, fields, options)) switch
+            {
+                WriteOutcome.Committed => AddResult.FromOutcome(AddOutcome.Added),
+                WriteOutcome.NotSent => AddResult.FromOutcome(AddOutcome.NotSent),
+                _ => new AddResult(AddOutcome.Unknown, SettleWithin),
+            };
+        }
+    }
 
     ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
     {

@@ -10,9 +10,6 @@ internal interface IHashPathClient<T>
     /// <summary>The client has no other client to fall back on while its rules apply: its failures are the call's answer.</summary>
     bool NoFallback => false;
 
-    /// <summary>The client keeps the hash a lost fill leaves behind in the box.</summary>
-    bool KeepsStoredOnFill => false;
-
     /// <summary>The keys that have an attempt still outstanding: waiting, running, or superseded while it ran.</summary>
     IReadOnlyCollection<string> InFlightKeys => [];
 

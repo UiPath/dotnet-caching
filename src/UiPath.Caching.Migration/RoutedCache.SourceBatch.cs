@@ -562,7 +562,7 @@ internal sealed partial class RoutedCache<T>
             return await ReadGuardedSourceFillAsync(key, local, value, state, token, countLocalHit: false).ConfigureAwait(false);
         }
 
-        var read = TryKeepFillWinner(local, mark, route.Tier, fill, out var winner)
+        var read = TryKeepFillWinner(local, mark, route.Tier, fill, token, out var winner)
             ? new PathRead<T>(ReadOutcome.Found, winner, fill.StoredExpiration)
             : new PathRead<T>(ReadOutcome.Found, value, null);
         return new SourceBatchRead(read, guard);

@@ -206,6 +206,22 @@ internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cac
         return WriteOutcome.Committed;
     }
 
+    // The whole hash and its expiry are written in one script, only when the key is absent.
+    public async ValueTask<AddResult> TryAddAsync(string key, IDictionary<string, List<long>?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
+    {
+        const string script = """
+            if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+            for i = 2, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
+            if ARGV[1] ~= '-1' then redis.call('PEXPIREAT', KEYS[1], ARGV[1]) end
+            return 1
+            """;
+        called?.Invoke();
+        var at = expiry.Deadline is { } deadline && deadline != DateTimeOffset.MaxValue ? deadline.ToUnixTimeMilliseconds() : -1;
+        var pairs = fields.SelectMany(f => new RedisValue[] { f.Key, f.Value is null ? RedisValue.EmptyString : InPlaceEnvelope.Write(f.Value) });
+        var reply = await redis.GetDatabase().ScriptEvaluateAsync(script, [RedisKey(key)], [at, .. pairs]).ConfigureAwait(false);
+        return AddResult.FromOutcome((long)reply == 1 ? AddOutcome.Added : AddOutcome.Exists);
+    }
+
     // The guard is the value in the older client's own format, compared byte for byte with the stored field in one script. A merge keeps the lifetime unless a deadline is given, and a deadline of MaxValue takes the expiry off.
     public async ValueTask<WriteResult> SetFieldsIfFieldEqualsAsync(string key, string guardField, List<long>? guardValue, IDictionary<string, List<long>?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
     {

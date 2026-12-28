@@ -723,7 +723,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             return (await ReadGuardedSourceFillAsync(loaded.Key, loaded.Local, value, loaded.State, cancellationToken).ConfigureAwait(false)).Read.Value;
         }
 
-        if (TryKeepFillWinner(loaded.Local, loaded.Mark, route.Tier, box, out var winner))
+        if (TryKeepFillWinner(loaded.Local, loaded.Mark, route.Tier, box, cancellationToken, out var winner))
         {
             return winner;
         }
@@ -742,7 +742,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return value;
     }
 
-    private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T> fill, out T? winner)
+    private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T> fill, CancellationToken cancellationToken, out T? winner)
     {
         winner = null;
         if (!fill.Lost)
@@ -752,6 +752,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
         if (fill.Stored is not { } stored)
         {
+            if (!fill.CachedNull)
+            {
+                // Cancelled before it saw the winner: the callers that share this load read again, and none of them gets the value that lost.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             return fill.CachedNull;
         }
 

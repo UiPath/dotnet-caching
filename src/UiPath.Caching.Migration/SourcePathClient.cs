@@ -99,6 +99,20 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
         _ => new WriteResult(WriteOutcome.Unknown, result.SettleWithin),
     };
 
+    // Nothing was written after a create that found the key. A call cancelled by the end of this read has no winner and sends nothing more, and the router ends it as cancelled.
+    private static async ValueTask<TRead> ReadWinnerAsync<TRead>(ValueTask<TRead> read, TRead unanswered, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var winner = await read.ConfigureAwait(false);
+            return cancellationToken.IsCancellationRequested ? unanswered : winner;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return unanswered;
+        }
+    }
+
     private static void KeepWinner(FillBox<T>? stored, PathRead<T> winner)
     {
         if (stored is null)
@@ -166,7 +180,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
             return FillResult(result);
         }
 
-        var held = await ReadSourceAsync(key, cancellationToken).ConfigureAwait(false);
+        var held = await ReadWinnerAsync(ReadSourceAsync(key, cancellationToken), SourceRead<T>.Unavailable, cancellationToken).ConfigureAwait(false);
         if (held.Kind == ReadOutcome.Unreadable || (held is { Kind: ReadOutcome.Found, Value: null } && !cacheNulls))
         {
             // Every read of such a row is a miss, so one that stays would run the generator on every call.
@@ -182,7 +196,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
         var result = await TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == AddOutcome.Exists && stored is not null)
         {
-            KeepWinner(stored, await ReadAsync(key, cancellationToken).ConfigureAwait(false));
+            KeepWinner(stored, await ReadWinnerAsync(ReadAsync(key, cancellationToken), PathRead<T>.Of(ReadOutcome.Unavailable), cancellationToken).ConfigureAwait(false));
         }
 
         return FillResult(result);

@@ -37,8 +37,6 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     public bool NoFallback => Moving;
 
-    public bool KeepsStoredOnFill => true;
-
     public IReadOnlyCollection<string> InFlightKeys => _retries.GetOutstandingKeys();
 
     public string? QuietRun => KeyMovePlanning.QuietRun(_p.Plane.RulesFor(_p.Group), _p.CacheId);

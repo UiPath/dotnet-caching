@@ -11,6 +11,11 @@ public interface ISourceHashCache<T>
     /// <param name="expiry">An absolute deadline from the router; <see cref="DateTimeOffset.MaxValue"/> means to store the hash without an expiry, including on a merge.</param>
     ValueTask<WriteResult> SetAsync(string key, IDictionary<string, T?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken);
 
+    /// <summary>Writes the whole hash and its expiry in one atomic step, only when the key is absent.</summary>
+    /// <remarks>A get-or-add fill uses it, so a newer hash that another client wrote while the generator ran is kept.</remarks>
+    /// <param name="expiry">An absolute deadline from the router; <see cref="DateTimeOffset.MaxValue"/> means to store the hash without an expiry.</param>
+    ValueTask<AddResult> TryAddAsync(string key, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken cancellationToken);
+
     ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken);
 
     /// <summary>Merges <paramref name="fields"/> into the hash only while <paramref name="guardField"/> holds <paramref name="guardValue"/>, in one atomic step on the source.</summary>

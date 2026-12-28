@@ -1077,6 +1077,55 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         Bus.Published.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_call_cancelled_while_it_reads_the_in_place_winner_ends_cancelled_with_no_write(bool batch)
+    {
+        var source = new InPlaceSource();
+        var node = await OpenAsync(source, useLibrary: false);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Item Make()
+        {
+            source.Put("key", new Item("other"));
+            source.AfterPointRead = () =>
+            {
+                cts.Cancel();
+                cts.Token.ThrowIfCancellationRequested();
+            };
+            return new Item("made");
+        }
+
+        KeyValuePair<CacheKey, int>[] entries = [new("key", 1)];
+        Func<Task> call = batch
+            ? async () => await node.Router.Get<Item>(CacheName).GetOrAddAsync(entries, (_, _) => Task.FromResult<KeyValuePair<int, Item?>[]>([new(1, Make())]), cts.Token)
+            : async () => await node.Cache.GetOrAddAsync("key", _ => Task.FromResult<Item?>(Make()), default, cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeyCount.Should().Be(0, "the create wrote nothing");
+        source.Rows["foreign/key"].Read.Value.Should().Be(new Item("other"));
+    }
+
+    [Fact]
+    public async Task A_call_cancelled_during_the_in_place_create_leaves_the_key_pending()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var source = new InPlaceSource
+        {
+            BeforeCreate = async _ =>
+            {
+                await cts.CancelAsync();
+                cts.Token.ThrowIfCancellationRequested();
+            },
+        };
+        var node = await OpenAsync(source, useLibrary: false);
+
+        var call = async () => await node.Cache.GetOrAddAsync("key", _ => Task.FromResult<Item?>(new Item("made")), default, cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeyCount.Should().Be(1);
+    }
+
     private async Task<TestNode> OpenAsync(InPlaceSource source, bool useLibrary = true, IChannelBridge? bridge = null, TimeSpan? sourceTimeout = null, TimeSpan? clearScanTimeout = null, TimeSpan? localCap = null, int bridgeMaxPending = BridgeHost.DefaultMaxPending, CachePolicy? sourcePolicy = null)
     {
         source.Clock = Clock;

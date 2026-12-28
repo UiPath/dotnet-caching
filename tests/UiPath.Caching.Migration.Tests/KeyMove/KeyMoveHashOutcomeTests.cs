@@ -45,7 +45,6 @@ public sealed class KeyMoveHashOutcomeTests(RedisFixture fixture)
 
         path.Moving.Should().BeTrue();
         path.NoFallback.Should().BeTrue();
-        path.KeepsStoredOnFill.Should().BeTrue();
         path.SettleWithin.Should().Be(TimeSpan.FromSeconds(30));
         path.InFlightKeys.Should().BeEmpty();
         kit.Client.Hints.Set("k", kit.Kit.Id, MoveSide.InPlace);
@@ -346,7 +345,6 @@ public sealed class KeyMoveHashOutcomeTests(RedisFixture fixture)
         var path = (IHashPathClient<Item>)kit.Plain;
 
         path.NoFallback.Should().BeFalse();
-        path.KeepsStoredOnFill.Should().BeFalse();
         path.Moving.Should().BeFalse();
         path.InFlightKeys.Should().BeEmpty();
         path.SettledAsync("k").Should().BeSameAs(PathClientTasks.NoPendingRetry);

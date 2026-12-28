@@ -227,7 +227,7 @@ internal sealed partial class RoutedCache<T>
                 return (await ReadGuardedSourceFillAsync(read.Key.Key, read.Key, value, state, _core.StopToken).ConfigureAwait(false)).Read.Value;
             }
 
-            return TryKeepFillWinner(read.Key, read.Mark, read.Write.Tier, fill, out var winner) ? winner : value;
+            return TryKeepFillWinner(read.Key, read.Mark, read.Write.Tier, fill, _core.StopToken, out var winner) ? winner : value;
         }
         finally
         {

@@ -14,8 +14,6 @@ internal sealed class FaultingHashClient(ClientFault fault) : IHashPathClient<It
 
     public bool NoFallback => true;
 
-    public bool KeepsStoredOnFill => true;
-
     public bool Moving => true;
 
     public ValueTask<HashRead<Item>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken)
