@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
+using StackExchange.Redis.Profiling;
 using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -102,6 +103,39 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         library = false;
         (await cache.GetAsync(CacheKey.Verbatim("Mixed:Key 2"), Ct)).Should().Equal(value, "the source reads what the library wrote");
         _redis!.GetServer(_redis.GetEndPoints()[0]).Keys(pattern: $"n:{_cacheName},c:*").Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_removed_while_a_library_batch_loads_is_left_out_of_its_one_store(bool topics)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        var node = NewNode("a", () => true, TimeSpan.Zero, extra: new() { ["Caching:BroadcastEnabled"] = topics ? "true" : "false" });
+        await RouterTestBase.WaitForLibraryAsync(node.GetRequiredService<IRouter>(), Ct);
+        (((Router)node.GetRequiredService<IRouter>()).Library!.Topics is NullTopicProvider).Should().Be(!topics);
+        var cache = Cache(node);
+        await cache.GetAsync("warm", Ct);
+        var sent = new ProfilingSession();
+        var active = new AsyncLocal<ProfilingSession?> { Value = sent };
+        ((IRedisConnector)((Router)node.GetRequiredService<IRouter>()).Core.StartedParts!.Connection).Database.Multiplexer.RegisterProfiler(() => active.Value);
+        KeyValuePair<CacheKey, int>[] entries = [new("a", 1), new("b", 2)];
+
+        var loaded = await cache.GetOrAddAsync<int>(
+            entries,
+            async (states, token) =>
+            {
+                active.Value = null;
+                await cache.RemoveAsync("a", token);
+                return [.. states.Select(static state => new KeyValuePair<int, List<long>?>(state, [state]))];
+            },
+            Ct);
+
+        active.Value = null;
+        (await Db.KeyExistsAsync(RedisKeyOf("a"))).Should().BeFalse();
+        (await Db.KeyExistsAsync(RedisKeyOf("b"))).Should().BeTrue();
+        loaded.Should().BeEquivalentTo(new KeyValuePair<int, List<long>?>[] { new(1, [1]), new(2, [2]) }, options => options.WithStrictOrdering());
+        sent.FinishProfiling().Should().HaveCount(2, "the batch sends one read and one store");
     }
 
     [Fact]
