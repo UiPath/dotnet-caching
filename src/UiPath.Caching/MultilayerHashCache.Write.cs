@@ -48,7 +48,7 @@ internal sealed partial class MultilayerHashCache
             return await Layered<T>().InternalSetAsync(cacheEntryOptions, values, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
-        if (policy.BackgroundDistributedWrite == true && _background.TryReserve())
+        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name))
         {
             return SetInBackground(cacheEntryOptions, values, policy);
         }
@@ -220,7 +220,7 @@ internal sealed partial class MultilayerHashCache
         }
         else
         {
-            if (policy.BackgroundDistributedWrite == true && _background.TryReserve())
+            if (policy.BackgroundDistributedWrite == true && _background.TryReserve(options.CacheKey.Name))
             {
                 return SetInBackground(options, values, policy);
             }
@@ -257,9 +257,9 @@ internal sealed partial class MultilayerHashCache
         }
     }
 
-    /// <summary>The local keep of written fields, in the key's local turn: a whole hash a peer may have replaced since its write began is dropped instead. Fields are merged either way, over a held hash that the peer's change updated, marked or dropped.</summary>
+    /// <summary>The local keep of written fields, in the key's local turn: a whole hash a peer may have replaced since its write began is dropped instead. Fields are merged either way, over a held hash that the peer's change updated, marked or dropped, unless they took no version, which leaves open whether they are newer than an update. Both are dropped beside an overlapping write of this node, unless their versions tell which is newer.</summary>
     private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, CachePolicy policy) =>
-        !options.Partial && keeper.Overheard(options.CacheKey.Name) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, policy: policy);
+        ((!options.Partial || (_versioned is not null && options.Version == 0)) && keeper.Overheard(options.CacheKey.Name)) || keeper.Overlapped(options.CacheKey.Name, options.Version) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, policy: policy);
 
     private bool MemorySet<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, bool keepWhenAbsent = false, CachePolicy? policy = null, bool read = true)
     {

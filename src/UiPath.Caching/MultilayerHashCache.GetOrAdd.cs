@@ -298,7 +298,7 @@ internal sealed partial class MultilayerHashCache
                     // Written or removed since the generator started, so this hash may be older than what it left: neither stored nor kept.
                     _background.FillSuperseded();
                 }
-                else if (!innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && _background.TryReserve())
+                else if (!innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && _background.TryReserve(cacheEntryOptions.CacheKey.Name))
                 {
                     // A peer that takes the distributed lock next must find the value.
                     FillInBackground(store, ret ?? Empty<T>(), policy, fill);

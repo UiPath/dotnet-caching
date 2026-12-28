@@ -22,6 +22,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private readonly Lock _gate = new();
     // Exact per key where a stripe's count is shared.
     private readonly FillWatches _fills = new();
+    // Null without a shared tier: the local copy is the only one, and no answer can come late.
+    private readonly AwaitedWrites? _awaited;
     private readonly TelemetryTags<string> _refusedSuperseded = [new(TagCache, cacheName), new(TagReason, "superseded")];
     private readonly TelemetryTags<string> _refusedChanged = [new(TagCache, cacheName), new(TagReason, "changed")];
     private readonly TelemetryTags<string> _refusedInFlight = [new(TagCache, cacheName), new(TagReason, "in_flight")];
@@ -49,12 +51,27 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private TaskCompletionSource? _idle;
     private Task? _drain;
 
+    /// <summary>What a write of <see cref="RunAppending"/> writes.</summary>
+    internal enum Appended
+    {
+        Whole,
+        Part,
+        Fill,
+    }
+
     private interface IJob
     {
         ValueTask RunAsync(CancellationToken token);
 
         /// <summary>The job will never run: another took its place, or the cache closed first.</summary>
         void Dropped();
+    }
+
+    /// <summary>Whether a tier shared with other nodes sits below, so that awaited writes of one key that overlap are told apart from the others.</summary>
+    public bool SharedTier
+    {
+        get => _awaited is not null;
+        init => _awaited = value ? new AwaitedWrites() : null;
     }
 
     /// <summary>Whether writes are ordered per key: from the first background write, or <see cref="Activate"/>.</summary>
@@ -120,7 +137,10 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
-    /// <summary>As <see cref="TryReserve()"/>, and true past the limit while a queued write of the key can take the new one in place, which gives the place back; if it no longer can when the write runs, <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> returns null. <paramref name="publishes"/>: the write sends the event.</summary>
+    /// <summary>As <see cref="TryReserve()"/>, and false while a write of the key is in flight that began before writes were ordered: which of the two lands last is not known.</summary>
+    public bool TryReserve(string key) => TryReserve() && ReleaseUnlessOrdered(key);
+
+    /// <summary>As <see cref="TryReserve(string)"/>, and true past the limit while a queued write of the key can take the new one in place, which gives the place back; if it no longer can when the write runs, <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> returns null. <paramref name="publishes"/>: the write sends the event.</summary>
     public bool TryReserve(string key, bool publishes)
     {
         lock (_gate)
@@ -132,8 +152,9 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
             ActivateLocked();
             _inFlight++;
-            return true;
         }
+
+        return ReleaseUnlessOrdered(key);
     }
 
     public void Release()
@@ -146,16 +167,16 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>Makes a reserved write's local write and starts its inner one; returns what <paramref name="local"/> returned. The write holds the whole value of the key, so a newer one may take its place while it waits. Null, and nothing done, when its place was reserved past the limit and the queued write it was to replace can no longer take it: the caller writes in the foreground, as after a refused reservation.</summary>
     public bool? Run<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work) =>
-        RunCore(key, state, local, work, true, true, null, null);
+        RunCore(key, state, local, work, new Issue(true, true, false), null, null);
 
     /// <summary>As <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> for a write that sends no event: it never takes the place of one that does.</summary>
     public bool? RunWithoutEvent<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Action<TState>? dropped = null) =>
-        RunCore(key, state, local, work, true, false, dropped, null);
+        RunCore(key, state, local, work, new Issue(true, false, false), dropped, null);
 
     /// <summary>As <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> for a write that is only part of the key's value, which every write of the key must reach the inner tier.</summary>
-    public bool RunAppending<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Func<TState, bool> overtaken, Action<TState>? dropped = null, bool fill = false) =>
+    public bool RunAppending<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Func<TState, bool> overtaken, Action<TState>? dropped = null, Appended appended = Appended.Whole) =>
         // Its place is never reserved past the limit, so it is never refused; a fill is no change of the key.
-        RunCore(key, state, local, work, false, !fill, dropped, overtaken) ?? false;
+        RunCore(key, state, local, work, new Issue(false, appended != Appended.Fill, appended == Appended.Part), dropped, overtaken) ?? false;
 
     /// <summary>Starts watching the key for changes by anything but a fill; the token it returns is what <see cref="FillIntact"/> takes.</summary>
     public long BeginFill(string key, bool timed = false, bool independentTiming = false, TopicKey topic = default) =>
@@ -178,6 +199,9 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>Changes that were not heard, or an invalidation of every key: every fill in progress is superseded.</summary>
     public void NoteChangeAll() => _fills.ChangedAll();
+
+    /// <summary>A write of the key that takes no turn has landed, or may have: an awaited one in flight is then not kept.</summary>
+    public void Overlap(string key) => _awaited?.Overlap(key);
 
     /// <summary>What a peer did to the key; told after <see cref="Heard"/>. The mark comes first: a fill looks for it once its store is remembered, so one of the two finds the other.</summary>
     public void HeardChange(string key, PeerChangeKinds change)
@@ -229,15 +253,15 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>Counts a fill refused because the key changed while its generator ran.</summary>
     public void FillSuperseded() => FillRefused(_refusedSuperseded);
 
-    /// <summary>Places an awaited write of the key after the background writes issued before it; a fill's own write is not a change of the key.</summary>
-    public Turn Enter(string key, bool fill = false)
+    /// <summary>Places an awaited write of the key after the background writes issued before it; a fill's own write is not a change of the key. <paramref name="keeps"/> is false for a write that keeps nothing locally.</summary>
+    public Turn Enter(string key, bool fill = false, bool keeps = true)
     {
         if (!fill)
         {
             NoteChange(key);
         }
 
-        if (!_active)
+        if (!TakesPlace(key, keeps))
         {
             return EnterUnordered(key, null);
         }
@@ -253,29 +277,23 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         return new Turn(this, key, mine, previous ?? Task.CompletedTask, began);
     }
 
-    public Turn Enter(IEnumerable<string> keys, bool fill = false)
+    public Turn Enter(IEnumerable<string> keys, bool fill = false, bool keeps = true)
     {
-        if (!_active)
+        var noting = !fill && _fills.Any;
+        if (_awaited is null && !_counting && !noting)
         {
-            var noting = !fill && _fills.Any;
-            if (!_counting && !noting)
-            {
-                return default;
-            }
-
-            var unordered = keys as string[] ?? [.. keys];
-            if (noting)
-            {
-                NoteChanges(unordered);
-            }
-
-            return _counting ? EnterUnordered(null, unordered) : default;
+            return default;
         }
 
         var all = keys as string[] ?? [.. keys];
-        if (!fill && _fills.Any)
+        if (noting)
         {
             NoteChanges(all);
+        }
+
+        if (!TakesPlaces(ref all, keeps))
+        {
+            return EnterUnordered(null, all);
         }
 
         var began = Began();
@@ -304,10 +322,10 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>For a write that keeps nothing locally, a removal or a refresh.</summary>
     public ValueTask<TResult> WriteAsync<TState, TResult>(string key, TState state, Action<TState>? before, Func<TState, ValueTask<TResult>> write, CancellationToken token) =>
-        WriteInTurnAsync(Enter(key), state, before, write, token);
+        WriteInTurnAsync(Enter(key, keeps: false), state, before, write, token);
 
     public ValueTask<TResult> WriteAsync<TState, TResult>(IEnumerable<string> keys, TState state, Action<TState>? before, Func<TState, ValueTask<TResult>> write, CancellationToken token) =>
-        WriteInTurnAsync(Enter(keys), state, before, write, token);
+        WriteInTurnAsync(Enter(keys, keeps: false), state, before, write, token);
 
     /// <summary>As <see cref="WriteAsync{TState, TWritten, TResult}(string, TState, Action{TState}?, Func{TState, Keeper, ValueTask{TWritten}}, Func{TState, TWritten, Keeper, TResult}, CancellationToken)"/> for a fill, which is not a change of the key a fill in progress watches for.</summary>
     public ValueTask<TResult> FillAsync<TState, TWritten, TResult>(string key, TState state, Func<TState, Keeper, ValueTask<TWritten>> write, Func<TState, TWritten, Keeper, TResult> keep, CancellationToken token) =>
@@ -535,11 +553,6 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>Tells the key's writes in flight which version this one took: a write of the key that returns after it, with a lower version, took its place in the hash earlier.</summary>
     internal void RecordReturned(string key, long version)
     {
-        if (version == 0)
-        {
-            return;
-        }
-
         lock (_gate)
         {
             if (!_tails.TryGetValue(key, out var tail))
@@ -578,7 +591,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private static bool Replaceable(Tail tail, bool publishes) => tail.Background is { Taken: false, Coalesce: true } queued && (publishes || !queued.Publishes) && tail.Awaited is not { Count: > 0 };
 
     // Under _gate: makes the element the tail's last and returns what it waits for.
-    private static Task? Chain(string key, Tail tail, Queued mine)
+    private static Task? Chain(string key, Tail tail, Queued mine, bool part)
     {
         Task? previous;
         if (tail.Awaited is { Count: > 0 } awaited)
@@ -593,6 +606,15 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         else
         {
             previous = tail.Background?.Task;
+        }
+
+        if (part)
+        {
+            mine.Lacked = tail.Background?.Lacked;
+            if (tail.Awaited is { Count: > 0 } lacked)
+            {
+                (mine.Lacked ??= []).AddRange(lacked);
+            }
         }
 
         tail.Background = mine;
@@ -725,6 +747,63 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
+    // False, and the place given back, while the key has a write in flight outside the order. One that enters from here on finds the order started.
+    private bool ReleaseUnlessOrdered(string key)
+    {
+        if (_awaited?.AnyUnordered(key) != true)
+        {
+            return true;
+        }
+
+        Release();
+        return false;
+    }
+
+    // Whether the write has a place in the order; it is among the key's writes in flight from here to its leave.
+    private bool TakesPlace(string key, bool keeps)
+    {
+        if (_awaited is null)
+        {
+            return _active;
+        }
+
+        Track();
+        var ordered = _active;
+        _awaited.Enter(key, ordered, keeps);
+
+        // Looked at again: the first background write starts the order, then looks for writes outside it.
+        if (ordered || !_active)
+        {
+            return ordered;
+        }
+
+        _awaited.Order(key);
+        return true;
+    }
+
+    private bool TakesPlaces(ref string[] keys, bool keeps)
+    {
+        if (_awaited is null)
+        {
+            return _active;
+        }
+
+        Track();
+        var ordered = _active;
+        keys = _awaited.Enter(keys, ordered, keeps);
+        if (ordered || !_active)
+        {
+            return ordered;
+        }
+
+        foreach (var key in keys)
+        {
+            _awaited.Order(key);
+        }
+
+        return true;
+    }
+
     /// <summary>A write outside the order, while only changes are counted: its stripes read as written until it ends, and its keep and its end move their counts.</summary>
     private Turn EnterUnordered(string? key, string[]? keys)
     {
@@ -773,6 +852,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
 
         Interlocked.Decrement(ref _writing[stripe]);
+        _awaited?.Leave(key, ordered: false);
     }
 
     private void NoteChanges(string[] keys)
@@ -1014,9 +1094,10 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
-    private bool? RunCore<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, bool coalesce, bool publishes, Action<TState>? dropped, Func<TState, bool>? overtaken)
+    private bool? RunCore<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Issue issue, Action<TState>? dropped, Func<TState, bool>? overtaken)
     {
         // A write that sends no event is a fill.
+        var (coalesce, publishes, part) = issue;
         if (publishes)
         {
             NoteChange(key);
@@ -1057,7 +1138,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             else
             {
                 mine = new Queued(new Job<TState>(state, work, dropped), coalesce, publishes);
-                previous = Chain(key, tail, mine);
+                previous = Chain(key, tail, mine, part);
             }
 
             started = tail;
@@ -1159,6 +1240,14 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
+    private bool LackedBy(string key, Awaited mine)
+    {
+        lock (_gate)
+        {
+            return _tails.TryGetValue(key, out var tail) && tail.Background?.Lacked?.Contains(mine) == true;
+        }
+    }
+
     private void Leave(string? key, string[]? keys, Awaited mine)
     {
         if (key is not null)
@@ -1188,12 +1277,30 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             }
         }
 
+        if (key is not null)
+        {
+            _awaited?.Leave(key, ordered: true);
+        }
+        else
+        {
+            foreach (var each in keys!)
+            {
+                _awaited?.Leave(each, ordered: true);
+            }
+        }
+
         mine.TrySetResult();
     }
 
     private void LeaveLocked(string key, Awaited mine)
     {
-        if (_tails.TryGetValue(key, out var tail) && tail.Awaited?.Remove(mine) == true)
+        if (!_tails.TryGetValue(key, out var tail))
+        {
+            return;
+        }
+
+        tail.Background?.Lacked?.Remove(mine);
+        if (tail.Awaited?.Remove(mine) == true)
         {
             RemoveIfDoneLocked(key, tail);
         }
@@ -1282,14 +1389,34 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return mine is null ? owner.Apply(of, state, set) : owner.KeepLocal(mine, of, state, set, whenSuperseded, version);
         }
 
-        public void Returned(string of, long version)
+        /// <summary>Whether another write of the key overlapped this one, which took <paramref name="version"/> or none, so that it may be the older of the two. Asked inside <see cref="Local"/>.</summary>
+        public bool Overlapped(string of, long version = 0) => owner?._awaited?.Overlapped(of, version) == true;
+
+        /// <summary>Whether what the key holds is built by a background write of a part of it, issued after this write and without it. Asked inside <see cref="Local"/>.</summary>
+        public bool Lacked(string of) => mine is not null && owner?.LackedBy(of, mine) == true;
+
+        /// <summary>Tells the version the write took, 0 for none or an outcome that is not known. True when it took none and overlapped another write: a copy that one kept meanwhile may be older than this write.</summary>
+        public bool Returned(string of, long version)
         {
+            if (version == 0)
+            {
+                return owner?._awaited?.Unversioned(of) == true;
+            }
+
             if (mine is not null)
             {
                 owner?.RecordReturned(of, version);
             }
+
+            return false;
         }
     }
+
+    /// <param name="Coalesce">Whether a newer write of the key may take its place while it waits.</param>
+    /// <param name="Publishes">Whether it sends the event.</param>
+    /// <param name="Part">Whether it writes only a part of the key's value.</param>
+    private readonly record struct Issue(bool Coalesce, bool Publishes, bool Part);
+
     internal sealed class Awaited() : TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     {
         // Under _gate.
@@ -1314,6 +1441,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         public int Applying;
         public TaskCompletionSource? Hold;
         public bool Taken;
+        // The awaited writes before it whose value is not in what it kept: it wrote only a part of the key, and no whole background write came between. It ends after them.
+        public List<Awaited>? Lacked;
     }
 
     private sealed class Tail

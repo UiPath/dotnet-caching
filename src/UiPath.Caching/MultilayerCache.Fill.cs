@@ -188,7 +188,7 @@ internal sealed partial class MultilayerCache
 
         var name = options.CacheKey.Name;
         var mark = MarkInnerRead(name, options.TopicKey);
-        ChangeResult<T> changed;
+        ChangeResult<T> changed = default;
         var stored = StoredFill(name);
         var guarded = new ThrowRecordingComparer<T>(comparer);
         try
@@ -198,7 +198,14 @@ internal sealed partial class MultilayerCache
         catch (Exception ex) when (guarded.Thrown is null && !(ex is OperationCanceledException && token.IsCancellationRequested))
         {
             LogInnerCacheFillError(ex, Logged(options, typeof(T)));
-            changed = default;
+        }
+        finally
+        {
+            // Before the keep below, which a write in flight refuses: that write is answered later, and would keep the value this one replaced.
+            if (changed.Outcome != ChangeOutcome.Unchanged)
+            {
+                _background.Overlap(name);
+            }
         }
 
         FillReplaced(name, stored, changed.Outcome is ChangeOutcome.Filled or ChangeOutcome.Replaced);

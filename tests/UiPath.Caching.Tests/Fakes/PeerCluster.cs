@@ -23,6 +23,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>Takes each event as its node publishes it, before any delivery.</summary>
     public Action<Node, ICacheEvent>? Carry { get; set; }
 
+    /// <summary>Whether each node has no broadcast, so it hears nothing and is told of nothing; read when the node is built.</summary>
+    public bool NoBroadcast { get; set; }
+
     /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
     public bool StoresAgain { get; set; }
 
@@ -319,7 +322,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             provider.Enabled.Returns(true);
             provider.Create(Arg.Any<TopicKey>()).Returns(Topic);
             var topics = Substitute.For<ITopicFactory>();
-            topics.Get(Arg.Any<string?>()).Returns(provider);
+            topics.Get(Arg.Any<string?>()).Returns(cluster.NoBroadcast ? NullTopicProvider.Instance : provider);
             Cache = RunTables.Track(new MultilayerHashCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullHashCache.Instance,

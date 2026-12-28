@@ -60,6 +60,11 @@ internal sealed partial class MultilayerHashCache
         Track(merged, held is not ILocalEntry { IsTracked: false });
         InheritRead(held, merged);
         LinkBuilt(held, merged);
+        foreach (var write in ahead)
+        {
+            write.Updated = true;
+        }
+
         return _localMemorySetter.Set(options, merged, typeof(T), remaining, state.Refresh);
     }
 
@@ -197,6 +202,18 @@ internal sealed partial class MultilayerHashCache
         MarkDropped(name);
         _memoryCache.Remove(name);
         return true;
+    }
+
+    /// <summary>As <see cref="DropSuperseded(string)"/>, for an awaited write that has landed. Without versions only a merge built without the write lacks it.</summary>
+    private bool DropSuperseded(string name, BackgroundWrites.Keeper keeper) => _versioned is null && keeper.Lacked(name) ? DropOverheard(name) : DropSuperseded(name);
+
+    /// <summary>Tells which version an awaited write took, 0 for none or an outcome that is not known. A copy that a write overlapping it has kept meanwhile then goes: it may be the older of the two.</summary>
+    private void Returned(BackgroundWrites.Keeper keeper, string name, long version)
+    {
+        if (_versioned is not null && keeper.Returned(name, version))
+        {
+            keeper.Local(name, (Cache: this, Name: name), static s => s.Cache.DropOverheard(s.Name));
+        }
     }
 
     /// <summary>Marks the copy this node is about to drop, so a peer's update that read it before it went does not put it back with its fields merged in.</summary>

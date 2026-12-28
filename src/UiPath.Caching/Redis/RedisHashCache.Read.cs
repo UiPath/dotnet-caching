@@ -162,15 +162,7 @@ internal sealed partial class RedisHashCache
     /// <summary>Whether the last read of this key, or of one that shares its mark, met a hash above the limit.</summary>
     private ref bool LargeHashMark(RedisKey redisKey) => ref _largeHashes[redisKey.GetHashCode() & (LargeHashMarks - 1)];
 
-    private void NoteSize(RedisKey redisKey, int fields)
-    {
-        ref var mark = ref LargeHashMark(redisKey);
-        var large = fields > _pagedReadLimit;
-        if (mark != large)
-        {
-            mark = large;
-        }
-    }
+    private void NoteSize(RedisKey redisKey, int fields) => LargeHashMark(redisKey) = fields > _pagedReadLimit;
 
     private async ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParsePagedReplyAsync(RedisKey redisKey, RedisResult[] parts)
     {

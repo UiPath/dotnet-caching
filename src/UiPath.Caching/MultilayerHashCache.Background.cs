@@ -27,7 +27,8 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             (Cache: this, Options: options, Value: values, Policy: policy, Local: local),
             static s => s.Cache.KeepBackground(s.Options, s.Value, s.Policy, s.Local),
             static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAsync(s.Options, s.Value, s.Policy, s.Local, token), static s => s.Cache.PromoteDetached(s.Options, s.Policy, s.Local), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options, s.Local.Counted), token),
-            static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name));
+            static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name),
+            appended: options.Partial ? BackgroundWrites.Appended.Part : BackgroundWrites.Appended.Whole);
     }
 
     /// <summary>A merge builds it under the merge lock from the hash held here, or leaves none.</summary>
@@ -80,7 +81,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedAsync(s.Options, s.Value, s.Policy, s.Local, s.Fill, token), static s => s.Cache.PromoteDetached(s.Options, s.Policy, s.Local), publish: null, token),
             static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill),
-            fill: true);
+            BackgroundWrites.Appended.Fill);
     }
 
     private ICacheEntry<IDictionary<string, T?>> NewEntry<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values)
@@ -147,10 +148,18 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether the held copy has the fields of a write that took no version over an update of a peer: the write may be the older of the two.</summary>
+    private bool HoldsUpdated<T>(string name, LocalEntry<T> local) =>
+        local is { Counted.Version: 0, Pending: { Updated: true } write }
+        && _memoryCache.TryGetValue(name, out object? held) && held is not null
+        && (!HashVersions.TryGet(held, out var version) || Array.IndexOf(version.Own, write) >= 0);
+
     private void PromoteDetached<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local)
     {
-        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, local.Entry, local.Commit), static s =>
-            s.Entry is not null && s.Cache.Promoted(s.Options.CacheKey.Name, s.Entry, s.Entry, s.Cache.PromoteLocal(s.Options, s.Entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Commit)));
+        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, Local: local), static s =>
+            s.Cache.HoldsUpdated(s.Options.CacheKey.Name, s.Local)
+                ? s.Cache.DropOverheard(s.Options.CacheKey.Name)
+                : s.Local.Entry is { } entry && s.Cache.Promoted(s.Options.CacheKey.Name, entry, entry, s.Cache.PromoteLocal(s.Options, entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Local.Commit)));
     }
 
     // The entry is still the held one, and a peer's update waits, for as long as the lock is held.

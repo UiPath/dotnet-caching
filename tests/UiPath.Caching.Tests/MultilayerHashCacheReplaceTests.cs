@@ -149,20 +149,23 @@ public class MultilayerHashCacheReplaceTests
         entry.Metadata.Should().BeEquivalentTo(new Dictionary<string, string?> { ["m"] = "x" });
     }
 
-    [Fact]
-    public async Task Two_merges_of_one_hash_at_once_keep_both_sets_of_fields_locally()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Two_merges_of_one_hash_at_once_lose_neither_set_of_fields(bool versioned)
     {
-        using var h = new Rig();
+        using var c = new PeerCluster();
+        var node = c.Add("a", peerFieldUpdates: versioned);
         for (var round = 0; round < 300; round++)
         {
             var key = $"k{round}";
-            await h.Cache.SetAsync<string>(key, Fields(("base", "0")), Awaited, Ct);
+            await node.Cache.SetAsync<string>(key, Fields(("base", "0")), Awaited, Ct);
             using var start = new Barrier(2);
-            var first = Task.Run(async () => { start.SignalAndWait(Ct); await h.Cache.SetAsync<string>(key, Fields(("a", "1")), Merge, Awaited, Ct); }, Ct);
-            var second = Task.Run(async () => { start.SignalAndWait(Ct); await h.Cache.SetAsync<string>(key, Fields(("b", "2")), Merge, Awaited, Ct); }, Ct);
+            var first = Task.Run(async () => { start.SignalAndWait(Ct); await node.Cache.SetAsync<string>(key, Fields(("a", "1")), Merge, Awaited, Ct); }, Ct);
+            var second = Task.Run(async () => { start.SignalAndWait(Ct); await node.Cache.SetAsync<string>(key, Fields(("b", "2")), Merge, Awaited, Ct); }, Ct);
             await Task.WhenAll(first, second);
 
-            (await h.Cache.GetAsync<string>(key, Awaited, Ct)).Keys.Should().BeEquivalentTo(["base", "a", "b"], "round {0}", round);
+            (await node.Cache.GetAsync<string>(key, Awaited, Ct)).Keys.Should().BeEquivalentTo(["base", "a", "b"], "round {0}", round);
         }
     }
 

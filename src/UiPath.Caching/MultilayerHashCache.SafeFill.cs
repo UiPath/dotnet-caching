@@ -72,10 +72,6 @@ internal sealed partial class MultilayerHashCache
 
             sent = true;
             counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, options.Token).ConfigureAwait(false);
-            if (_versioned is not null)
-            {
-                keeper.Returned(options.CacheKey.Name, counted.Written ? counted.Version : 0);
-            }
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
@@ -85,6 +81,12 @@ internal sealed partial class MultilayerHashCache
         {
             if (sent)
             {
+                // A fill that found the key left the hash as it was.
+                if (!counted.Existed)
+                {
+                    Returned(keeper, options.CacheKey.Name, counted.Written ? counted.Version : 0);
+                }
+
                 FillStored<T>(options, counted, fill);
             }
         }
@@ -125,18 +127,24 @@ internal sealed partial class MultilayerHashCache
         options.Version = version;
         keeper.Local(
             options.CacheKey.Name,
-            (Cache: this, Options: options, Values: values, Max: max, Policy: policy, Fill: fill, keeper.Unheard),
+            (Cache: this, Options: options, Values: values, Max: max, Policy: policy, Fill: fill, Keeper: keeper),
             static s =>
             {
-                if (s.Unheard || !s.Cache._background.FillIntact(s.Options.CacheKey.Name, s.Fill))
+                if (s.Keeper.Unheard || !s.Cache._background.FillIntact(s.Options.CacheKey.Name, s.Fill))
                 {
                     s.Cache._background.FillSuperseded();
                     return false;
                 }
 
+                if (s.Keeper.Overlapped(s.Options.CacheKey.Name, s.Options.Version))
+                {
+                    s.Cache._background.FillSuperseded();
+                    return s.Cache.DropOverheard(s.Options.CacheKey.Name);
+                }
+
                 return s.Cache.MemorySet(s.Options, s.Values, s.Max, policy: s.Policy, read: true);
             },
-            static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name),
+            static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name, s.Keeper),
             options.Version);
     }
 

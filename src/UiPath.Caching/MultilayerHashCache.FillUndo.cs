@@ -20,13 +20,15 @@ internal sealed partial class MultilayerHashCache
             removed = await _background.FillAsync(
                 due.Key,
                 (Cache: this, Options: options, Due: due),
-                static async (s, _) =>
+                static async (s, keeper) =>
                 {
                     if (!s.Cache.TakeFill(s.Due))
                     {
                         return (bool?)null;
                     }
 
+                    // A removal takes no version.
+                    keeper.Returned(s.Due.Key, 0);
                     s.Cache._background.NoteChange(s.Due.Key);
                     s.Cache.RemoveLocal(s.Due.Key);
                     var removed = await s.Cache.UndoInnerAsync<T>(s.Options).ConfigureAwait(false);
