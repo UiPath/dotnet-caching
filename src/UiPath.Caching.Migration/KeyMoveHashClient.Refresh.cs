@@ -254,6 +254,8 @@ internal sealed partial class KeyMoveHashClient<T>
                 case HashPromotionStatus.Complete:
                     return Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false), unit);
             }
+
+            await WaitForMoverAsync(promoted.Status, attempt, cancellationToken).ConfigureAwait(false);
         }
 
         return await IsMovedBackAsync(key, cancellationToken).ConfigureAwait(false)

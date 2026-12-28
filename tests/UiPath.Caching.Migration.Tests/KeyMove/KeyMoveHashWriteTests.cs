@@ -11,6 +11,8 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 
     private static readonly Dictionary<string, string> Original = new() { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
 
+    private static readonly TimeSpan MoverWait = new KeyMoveOptions().SourceDeletePoll;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -454,6 +456,72 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
 
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["z"] = "0", ["d"] = "4" });
         kit.Kit.Schedule.Steps.Should().Contain(SchedulePointStep.ProbeSource).And.NotContain(SchedulePointStep.Capture);
+    }
+
+    [Fact]
+    public async Task A_merge_that_meets_a_mover_between_its_publish_and_its_delete_waits_and_commits()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var signals = new SignalingTimeProvider(clock);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: signals, sourceDeletePoll: MoverWait);
+        using var meter = new MeterCollector(kit.Kit.Cid);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), Original);
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Kit.Schedule.Hook = (step, _) => step == SchedulePointStep.CompareDelete && published.TrySetResult() ? delete.Task : Task.CompletedTask;
+
+        var moving = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct).AsTask();
+        await published.Task.WaitAsync(Ct);
+        var merging = kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct).AsTask();
+        try
+        {
+            await signals.WaitForTimerWhileRunningAsync(MoverWait, merging, Ct);
+        }
+        finally
+        {
+            delete.SetResult();
+        }
+
+        (await moving).SkipReason.Should().BeNull();
+        clock.Advance(MoverWait);
+
+        (await merging).Outcome.Should().Be(WriteOutcome.Committed);
+        meter.Count(RouterTelemetry.KeyMoveMergeBlocked, "reason", "changing").Should().Be(0);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string>(Original) { ["d"] = "4" });
+    }
+
+    [Fact]
+    public async Task A_merge_whose_promotion_lost_to_another_fence_token_tries_again_without_a_wait()
+    {
+        var signals = new SignalingTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, options: new KeyMoveOptions { MaxFenceRetries = 0 }, clock: signals, sourceDeletePoll: MoverWait);
+        using var meter = new MeterCollector(kit.Kit.Cid);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), Original);
+        var moved = false;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.Publish && !moved)
+            {
+                moved = true;
+                await kit.Db.StringSetAsync(kit.Kit.Names.ForwardFence(kit.N("k")), "another-token", TimeSpan.FromMinutes(1));
+            }
+        };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var waited = signals.WaitForTimerAsync(MoverWait, stop.Token);
+
+        var merging = kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), Merge(), Ct).AsTask();
+        var first = await Task.WhenAny(merging, waited);
+        await stop.CancelAsync();
+
+        first.Should().BeSameAs(merging, "only a hash the mover is still deleting is waited for");
+        (await merging).Outcome.Should().Be(WriteOutcome.Committed);
+        meter.Count(RouterTelemetry.KeyMoveFenceRefused).Should().Be(1);
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string>(Original) { ["d"] = "4" });
     }
 
     [Fact]
