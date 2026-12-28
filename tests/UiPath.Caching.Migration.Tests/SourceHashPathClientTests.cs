@@ -140,5 +140,262 @@ public sealed class SourceHashPathClientTests : RouterTestBase
         }
     }
 
+    [Theory]
+    [InlineData("source")]
+    [InlineData("bypass")]
+    [InlineData("fallback")]
+    public async Task A_hash_written_to_the_source_while_the_generator_runs_stays_and_is_returned(string way)
+    {
+        await using var node = Node(way);
+
+        var result = await node.Surface.GetOrAddAsync("k", _ => WriteNewerThenMake("k"), Ct);
+
+        result.Keys.Should().Equal("newer");
+        _store["k"].Fields.Keys.Should().Equal("newer");
+        node.Source.Creates.Should().Be(1);
+        node.Source.Reads.Should().Be(2, "the miss and the read of the winner");
+        node.Source.Writes.Should().Be(0);
+        node.Library.Writes.Should().Be(0, "a lost fill goes to no other client");
+        node.Library.Fills.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_miss_on_the_source_is_one_read_and_one_create()
+    {
+        await using var node = Node("source");
+
+        (await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Hash("made")), Ct)).Keys.Should().Equal("made");
+
+        node.Source.Reads.Should().Be(1);
+        node.Source.Creates.Should().Be(1);
+        node.Source.Writes.Should().Be(0, "nothing is replaced");
+        node.Source.LastOptions!.Value.Deadline.Should().Be(DateTimeOffset.MaxValue, "a hash with no expiry stays without one");
+    }
+
+    [Fact]
+    public async Task A_create_the_source_did_not_send_falls_back_to_the_library()
+    {
+        await using var node = Node("source");
+        node.Source.CreateOverride = AddOutcome.NotSent;
+
+        (await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Hash("made")), Ct)).Keys.Should().Equal("made");
+
+        node.Library.Fills.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task An_empty_row_on_the_source_is_replaced_so_the_generator_does_not_run_on_every_call()
+    {
+        await using var node = Node("source");
+        _store["k"] = new StoredHash();
+        var runs = 0;
+        Task<IDictionary<string, Item?>> Generate(CancellationToken token)
+        {
+            runs++;
+            return Task.FromResult<IDictionary<string, Item?>>(Hash("made"));
+        }
+
+        await node.Surface.GetOrAddAsync("k", Generate, Ct);
+        (await node.Surface.GetOrAddAsync("k", Generate, Ct)).Keys.Should().Equal("made");
+
+        runs.Should().Be(1);
+        _store["k"].Fields.Keys.Should().Equal("made");
+    }
+
+    [Fact]
+    public async Task A_fill_the_library_refused_keeps_the_newer_hash_the_source_holds()
+    {
+        await using var node = Node("library");
+        node.Library.RefusesFill = true;
+        node.Library.ReadOverride = ReadOutcome.Absent;
+
+        var result = await node.Surface.GetOrAddAsync("k", _ => WriteNewerThenMake("k"), Ct);
+
+        result.Keys.Should().Equal("newer");
+        _store["k"].Fields.Keys.Should().Equal("newer");
+        node.Library.Fills.Should().Be(1);
+        node.Source.Creates.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_deadline_that_has_passed_is_not_sent()
+    {
+        await using var node = Node("source");
+
+        await node.Surface.GetOrAddAsync("k", _ => MakeLate(), Clock.GetUtcNow().AddMinutes(1), Ct);
+
+        node.Source.Creates.Should().Be(0);
+        node.Source.Writes.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(AddOutcome.Added, WriteOutcome.Committed)]
+    [InlineData(AddOutcome.NotSent, WriteOutcome.NotSent)]
+    [InlineData(AddOutcome.Unknown, WriteOutcome.Unknown)]
+    public async Task A_fill_answers_as_its_create_did(AddOutcome created, WriteOutcome expected)
+    {
+        var source = Source();
+        var settle = TimeSpan.FromSeconds(7);
+        source.CreateOverride = new AddResult(created, created == AddOutcome.Unknown ? settle : null);
+
+        var result = await Fill(source, new HashFillBox<Item>());
+
+        result.Outcome.Should().Be(expected);
+        result.SettleWithin.Should().Be(created == AddOutcome.Unknown ? settle : null);
+        source.Writes.Should().Be(0);
+        source.Reads.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_fill_that_lost_to_an_unreadable_hash_replaces_it()
+    {
+        var source = Source();
+        _store["k"] = new StoredHash { Fields = Hash("old") };
+        source.ReadOverride = ReadOutcome.Unreadable;
+        var box = new HashFillBox<Item>();
+
+        (await Fill(source, box)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        _store["k"].Fields.Keys.Should().Equal("made");
+        box.Lost.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(ReadOutcome.Absent)]
+    [InlineData(ReadOutcome.Unavailable)]
+    public async Task A_fill_that_lost_to_a_hash_it_cannot_read_back_stores_nothing_and_has_no_winner(ReadOutcome read)
+    {
+        var source = Source();
+        source.CreateOverride = AddOutcome.Exists;
+        source.ReadOverride = read;
+        var box = new HashFillBox<Item>();
+
+        (await Fill(source, box)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        box.Lost.Should().BeTrue();
+        box.Stored.Should().BeNull();
+        source.Writes.Should().Be(0);
+        source.Reads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_create_that_throws_is_unknown_and_a_cancelled_one_throws()
+    {
+        var source = Source();
+        source.CreateFailure = new TimeoutException("Create timed out.");
+        (await Fill(source, null)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        source.CreateFailure = new OperationCanceledException(cts.Token);
+        var cancelled = async () => await new SourceHashPathClient<Item>(source, CacheName, Clock).FillAsync("k", Hash("made"), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), null, cts.Token);
+
+        await cancelled.Should().ThrowAsync<OperationCanceledException>();
+        source.Writes.Should().Be(0);
+    }
+
+    // The source may also answer the read of a cancelled call, here with a row that is replaced for any other call.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_call_cancelled_while_it_reads_the_winner_ends_cancelled_with_no_write(bool throws)
+    {
+        await using var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        Task<IDictionary<string, Item?>> Make(CancellationToken token)
+        {
+            node.Source.ReadOverride = throws ? null : ReadOutcome.Unreadable;
+            node.Source.AfterRead = async () =>
+            {
+                await cts.CancelAsync();
+                if (throws)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                }
+            };
+            return WriteNewerThenMake("k");
+        }
+
+        var call = async () => await node.Surface.GetOrAddAsync("k", Make, cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeys().Should().BeEmpty("the create wrote nothing");
+        _store["k"].Fields.Keys.Should().Equal("newer");
+    }
+
+    [Fact]
+    public async Task A_caller_that_shares_the_load_of_a_cancelled_one_gets_the_winner()
+    {
+        await using var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<IDictionary<string, Item?>> Make(CancellationToken token)
+        {
+            entered.SetResult();
+            await gate.Task;
+            node.Source.AfterRead = async () =>
+            {
+                node.Source.AfterRead = null;
+                await cts.CancelAsync();
+                cts.Token.ThrowIfCancellationRequested();
+            };
+            return await WriteNewerThenMake("k");
+        }
+
+        var leader = node.Surface.GetOrAddAsync("k", Make, cts.Token).AsTask();
+        await entered.Task;
+        var follower = node.Surface.GetOrAddAsync("k", Make, Ct).AsTask();
+        gate.SetResult();
+
+        await leader.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
+        (await follower).Keys.Should().Equal("newer");
+    }
+
+    [Fact]
+    public async Task A_call_cancelled_during_the_create_leaves_the_key_pending()
+    {
+        await using var node = Node("source");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        node.Source.BeforeWrite = async () =>
+        {
+            await cts.CancelAsync();
+            cts.Token.ThrowIfCancellationRequested();
+        };
+
+        var call = async () => await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Hash("made")), cts.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+        node.Cache.PendingKeys().Should().ContainSingle();
+    }
+
+    private static Dictionary<string, Item?> Hash(string field) => new() { [field] = new Item(field) };
+
+    private Task<IDictionary<string, Item?>> MakeLate()
+    {
+        Clock.Advance(TimeSpan.FromMinutes(2));
+        return Task.FromResult<IDictionary<string, Item?>>(Hash("made"));
+    }
+
+    private Task<IDictionary<string, Item?>> WriteNewerThenMake(string key)
+    {
+        _store[key] = new StoredHash { Fields = Hash("newer") };
+        return Task.FromResult<IDictionary<string, Item?>>(Hash("made"));
+    }
+
+    private ValueTask<WriteResult> Fill(FakeHashBackend source, HashFillBox<Item>? box) =>
+        new SourceHashPathClient<Item>(source, CacheName, Clock).FillAsync("k", Hash("made"), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), box, Ct);
+
+    private HashTestNode Node(string way)
+    {
+        var node = HashTestNode.Create(Clock, CacheName, useLibrary: _ => way is "fallback" or "library", bypass: way == "bypass" ? TestFlag.On : null, store: _store);
+        if (way == "fallback")
+        {
+            node.Library.ReadOverride = ReadOutcome.Unavailable;
+        }
+
+        return node;
+    }
+
     private FakeHashBackend Source() => new(_store, Clock);
 }

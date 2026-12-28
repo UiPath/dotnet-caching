@@ -47,6 +47,34 @@ public sealed class InPlaceHashSourceConditionalTests(RedisFixture fixture) : IA
     }
 
     [Fact]
+    public async Task Of_two_creates_at_the_same_time_one_wins_and_the_expiry_is_set_with_the_fields()
+    {
+        var source = new InPlaceHashSource(_redis!, _cacheName);
+        var deadline = CacheExpiry.At(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+        var results = await Task.WhenAll(
+            source.TryAddAsync("k", Fields(("A", 1)), deadline, Ct).AsTask(),
+            source.TryAddAsync("k", Fields(("B", 2)), deadline, Ct).AsTask());
+
+        results.Select(r => r.Outcome).Should().BeEquivalentTo([AddOutcome.Added, AddOutcome.Exists]);
+        (await source.GetAsync("k", null, Ct)).Value.Should().ContainSingle();
+        (await _redis!.GetDatabase().KeyTimeToLiveAsync(source.RedisKey("k"))).Should().BeGreaterThan(TimeSpan.FromMinutes(5));
+        (await source.TryAddAsync("forever", Fields(("A", 1)), CacheExpiry.At(DateTimeOffset.MaxValue), Ct)).Outcome.Should().Be(AddOutcome.Added);
+        (await _redis!.GetDatabase().KeyTimeToLiveAsync(source.RedisKey("forever"))).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_create_stores_a_hash_with_thousands_of_fields()
+    {
+        var source = new InPlaceHashSource(_redis!, _cacheName);
+        var fields = Fields([.. Enumerable.Range(0, 10_000).Select(i => ($"f{i}", i))]);
+
+        (await source.TryAddAsync("k", fields, CacheExpiry.At(DateTimeOffset.MaxValue), Ct)).Outcome.Should().Be(AddOutcome.Added);
+
+        (await _redis!.GetDatabase().HashLengthAsync(source.RedisKey("k"))).Should().Be(10_000);
+    }
+
+    [Fact]
     public async Task A_merge_with_no_fields_changes_only_the_lifetime_after_the_guard()
     {
         var source = new InPlaceHashSource(_redis!, _cacheName);

@@ -19,9 +19,9 @@ internal sealed partial class RoutedHashCache<T>
 
     private static Dictionary<string, T?> Copy(IDictionary<string, T?> hash) => new(hash, StringComparer.Ordinal);
 
-    private static IDictionary<string, T?>? Winner(HashFillBox<T>? box)
+    private static IDictionary<string, T?>? Winner(HashFillBox<T> box)
     {
-        if (box is not { Lost: true })
+        if (!box.Lost)
         {
             return null;
         }
@@ -109,7 +109,7 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             HashFields.ValidateForWrite(made);
-            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable, ReadIn = readIn, Evidence = existing.Read.Evidence } : null;
+            var box = new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable, ReadIn = readIn, Evidence = existing.Read.Evidence };
             try
             {
                 await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);
@@ -122,7 +122,18 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             // A fill that lost leaves the stored hash, which is the one the call returns.
-            return Winner(box) ?? made;
+            if (Winner(box) is { } winner)
+            {
+                return winner;
+            }
+
+            if (box.Lost)
+            {
+                // Cancelled before it saw the winner: the callers that share this load read again, and none of them gets the hash that lost.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return made;
         }
         finally
         {
@@ -130,7 +141,7 @@ internal sealed partial class RoutedHashCache<T>
         }
     }
 
-    private ValueTask<WriteOutcome> FillAsync(string key, IDictionary<string, T?> made, CacheExpiry expiry, Route route, (long Generation, long Epoch) mark, HashFillBox<T>? box, CancellationToken cancellationToken)
+    private ValueTask<WriteOutcome> FillAsync(string key, IDictionary<string, T?> made, CacheExpiry expiry, Route route, (long Generation, long Epoch) mark, HashFillBox<T> box, CancellationToken cancellationToken)
     {
         var deadline = Deadline(expiry);
 
@@ -141,6 +152,6 @@ internal sealed partial class RoutedHashCache<T>
         }
 
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, deadline);
-        return MutateAsync(key, route, (client, token) => client.FillAsync(key, made, options, box, token), current => current.Generation == mark.Generation && _epoch.Value == mark.Epoch, cancellationToken, box is null ? null : () => box.Final);
+        return MutateAsync(key, route, (client, token) => client.FillAsync(key, made, options, box, token), current => current.Generation == mark.Generation && _epoch.Value == mark.Epoch, cancellationToken, () => box.Final);
     }
 }

@@ -335,7 +335,6 @@ public sealed class LibraryHashPathClientTests : RouterTestBase
     {
         var client = Client();
 
-        client.KeepsStoredOnFill.Should().BeTrue();
         client.SettleWithin.Should().Be(Settle);
     }
 

@@ -51,8 +51,6 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
 
     public bool NoFallback => Moving;
 
-    public bool KeepsStoredOnFill => true;
-
     internal InstanceMoveCacheRequirements Requirements => _cache;
 
     // A source the breaker does not admit answers a read as a miss, so the loads that run in its place are capped as the string client caps them.

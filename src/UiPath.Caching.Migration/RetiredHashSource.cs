@@ -10,6 +10,8 @@ internal sealed class RetiredHashSource<T> : ISourceHashCache<T>
 
     public ValueTask<WriteResult> SetAsync(string key, IDictionary<string, T?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken) => new(WriteOutcome.NotSent);
 
+    public ValueTask<AddResult> TryAddAsync(string key, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken cancellationToken) => new(AddOutcome.NotSent);
+
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => new(WriteOutcome.NotSent);
 
     public ValueTask<WriteResult> SetFieldsIfFieldEqualsAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken cancellationToken) => new(WriteOutcome.NotSent);

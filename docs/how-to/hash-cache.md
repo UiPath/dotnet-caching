@@ -210,6 +210,10 @@ answer, with `WriteResult.ConditionNotMet` set: the router returns `ConditionNot
 library did not send falls back to the source, as a `SetAsync` does; one that neither client sent is `Unavailable`. Other versions of a
 versioned hash cache are not touched.
 
+The adapter also implements `TryAddAsync`, which writes the whole hash and its expiry in one atomic step, only when the key is absent.
+A `GetOrAddAsync` fill on the source path uses it, so a hash that another client wrote while the generator ran stays, and the caller
+gets it. An unreadable or empty hash is replaced with `SetAsync`.
+
 While a group moves, the conditional writes follow the state of the move:
 
 | State | Conditional write |
