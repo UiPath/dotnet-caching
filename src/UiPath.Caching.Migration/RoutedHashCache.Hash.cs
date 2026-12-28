@@ -40,6 +40,8 @@ internal sealed partial class RoutedHashCache<T>
 
     ValueTask<bool> IHashCache<T>.RemoveAsync(CacheKey cacheKey, CancellationToken token) => RemovedAsync(KeyOf(cacheKey), token);
 
+    ValueTask<SnapshotRead<IDictionary<string, T?>>> ISpanKeyHashCache<T>.TryGetAsync(CacheKey cacheKey, CancellationToken token) => SnapshotAsync(KeyOf(cacheKey), token);
+
     ValueTask<bool> ISpanKeyHashCache<T>.RemoveFieldsAsync(CacheKey cacheKey, string[] fields, CancellationToken token) => FieldsRemovedAsync(KeyOf(cacheKey), fields, token);
 
     ValueTask<ConditionalWriteResult> ISpanKeyHashCache<T>.SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token) =>
@@ -101,6 +103,19 @@ internal sealed partial class RoutedHashCache<T>
 
     private static IDictionary<string, T?> WholeHash(HashRead<T> read) => read.Kind == ReadOutcome.Found && read.Fields is { } found ? found : Empty();
 
+    private static ICacheEntry<IDictionary<string, T?>> EntryOf(HashRead<T> read)
+    {
+        if (read.Kind == ReadOutcome.Found && read.Fields is { } found)
+        {
+            return Entries.Create(found, read.Expiration ?? DateTimeOffset.MaxValue, read.Metadata);
+        }
+
+        // A hash cached empty is there, with nothing in it.
+        return read.Stops
+            ? Entries.Create<IDictionary<string, T?>>(Empty(), read.Expiration ?? DateTimeOffset.MaxValue, read.Metadata)
+            : Entries.Create<IDictionary<string, T?>>(Empty(), DateTimeOffset.MinValue);
+    }
+
     // Every field asked for is answered, a missing one as null, whether the hash is there or not; a read that failed answers none.
     private static Dictionary<string, T?> Selected(HashRead<T> read, string[] fields)
     {
@@ -157,23 +172,23 @@ internal sealed partial class RoutedHashCache<T>
         return _registration.DefaultExpiry is { } life ? CacheExpiry.After(life) : CacheExpiry.At(DateTimeOffset.MaxValue);
     }
 
-    private async ValueTask<HashRead<T>> ReadSurfaceAsync(string key, string[]? fields, CancellationToken token)
+    private async ValueTask<Loaded> ReadSurfaceAsync(string key, string[]? fields, CancellationToken token)
     {
         using var admission = Admit(out var route);
         try
         {
-            return (await ReadAsync(key, fields, route, token).ConfigureAwait(false)).Read;
+            return await ReadAsync(key, fields, route, token).ConfigureAwait(false);
         }
         catch (CacheUnavailableException)
         {
-            return HashRead<T>.Of(ReadOutcome.Unavailable);
+            return WithoutAnswer(route);
         }
     }
 
     private async ValueTask<T?> ItemAsync(string key, string field, CancellationToken token)
     {
         HashFields.ValidateFieldForRead(field);
-        var read = await ReadSurfaceAsync(key, [field], token).ConfigureAwait(false);
+        var read = (await ReadSurfaceAsync(key, [field], token).ConfigureAwait(false)).Read;
         return read.Fields is { } fields && fields.TryGetValue(field, out var value) ? value : null;
     }
 
@@ -190,27 +205,27 @@ internal sealed partial class RoutedHashCache<T>
             HashFields.ValidateFieldsForRead(fields);
         }
 
-        var read = await ReadSurfaceAsync(key, fields, token).ConfigureAwait(false);
+        var read = (await ReadSurfaceAsync(key, fields, token).ConfigureAwait(false)).Read;
         return fields is null ? WholeHash(read) : Selected(read, fields);
     }
 
-    private async ValueTask<ICacheEntry<IDictionary<string, T?>>> EntryAsync(string key, CancellationToken token)
-    {
-        var read = await ReadSurfaceAsync(key, null, token).ConfigureAwait(false);
-        if (read.Kind == ReadOutcome.Found && read.Fields is { } found)
-        {
-            return Entries.Create(found, read.Expiration ?? DateTimeOffset.MaxValue, read.Metadata);
-        }
+    private async ValueTask<ICacheEntry<IDictionary<string, T?>>> EntryAsync(string key, CancellationToken token) =>
+        EntryOf((await ReadSurfaceAsync(key, null, token).ConfigureAwait(false)).Read);
 
-        // A hash cached empty is there, with nothing in it.
-        return read.Stops
-            ? Entries.Create<IDictionary<string, T?>>(Empty(), read.Expiration ?? DateTimeOffset.MaxValue, read.Metadata)
-            : Entries.Create<IDictionary<string, T?>>(Empty(), DateTimeOffset.MinValue);
+    private async ValueTask<SnapshotRead<IDictionary<string, T?>>> SnapshotAsync(string key, CancellationToken token)
+    {
+        var loaded = await ReadSurfaceAsync(key, null, token).ConfigureAwait(false);
+        return loaded.Unread switch
+        {
+            ReadOutcome.Unavailable => new(SnapshotOutcome.Failed, null),
+            ReadOutcome.Unreadable => new(SnapshotOutcome.Unreadable, null),
+            _ => EntryOf(loaded.Read) is { Found: true } entry ? new(SnapshotOutcome.Found, entry) : new(SnapshotOutcome.Absent, null),
+        };
     }
 
     private async ValueTask<IDictionary<string, string?>?> MetadataAsync(string key, CancellationToken token)
     {
-        var read = await ReadSurfaceAsync(key, null, token).ConfigureAwait(false);
+        var read = (await ReadSurfaceAsync(key, null, token).ConfigureAwait(false)).Read;
         return read.Kind == ReadOutcome.Found ? read.Metadata : null;
     }
 

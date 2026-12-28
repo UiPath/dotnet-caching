@@ -43,4 +43,6 @@ internal sealed partial class RedisHashCache
     }
 
     private ICacheEntry<IDictionary<string, T?>> Default<T>() => _cacheEntryFactory.Create(Empty<T?>(), DateTimeOffset.MinValue);
+
+    private UnansweredEntry<IDictionary<string, T?>> Unanswered<T>() => new(Default<T>());
 }

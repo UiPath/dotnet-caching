@@ -1157,6 +1157,30 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
         _memoryCache.Received(1).Remove(_innerCacheKey.Name);
     }
 
+    [Theory]
+    [InlineData(true, SnapshotOutcome.Found)]
+    [InlineData(false, SnapshotOutcome.Failed)]
+    public async Task TryGet_while_disconnected_answers_from_the_local_copy_only_when_the_cache_uses_it(bool usesLocal, SnapshotOutcome expected)
+    {
+        var fields = _fixture.Create<IDictionary<string, string?>>();
+        _options.UseLocalOnlyWhenDisconnected = usesLocal;
+        _options.ConnectionMonitorEnabled = true;
+        _topicProvider.IsConnected.Returns(false);
+        _memoryCache.TryGetValue(Arg.Any<object>(), out Arg.Any<object?>())
+            .Returns(x =>
+            {
+                x[1] = new TestCacheEntry<IDictionary<string, string?>> { Value = fields };
+                return true;
+            });
+
+        IHashCache sut = Sut;
+        var read = await sut.TryGetAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken);
+
+        read.Outcome.Should().Be(expected);
+        read.Entry?.Value.Should().BeEquivalentTo(fields);
+        _memoryCache.Received(usesLocal ? 0 : 1).Remove(_innerCacheKey.Name);
+    }
+
     [Fact]
     public async Task Set_uses_local_only_when_disconnected_and_UseLocalOnlyWhenDisconnected_is_true()
     {

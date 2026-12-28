@@ -267,6 +267,7 @@ Namespace: `UiPath.Caching`
 | `GetItemAsync` | `(key, field)` | One field. |
 | `GetAsync` | `(key)`, `(key, fields[])` | All fields, or a subset, as an `IDictionary<string, T?>`. |
 | `GetCacheEntryAsync` | `(key)` | The fields with their `ICacheEntry`: expiration and metadata from one read. |
+| `TryGetAsync` | `(key)` | The same read as a `SnapshotRead`: the entry when the hash was found, otherwise whether it is absent, unreadable or the read failed. Sealed. |
 | `GetOrAddAsync` | `(key, generator[, expiration])` | Cache-aside for a whole hash. The generator returns the dictionary. |
 | `GetOrAddAsync<TState>` | `(key, state, generator[, expiration])` | The same with a caller state. |
 | `SetAsync` | `(key, values[, expiration])`, `(key, values, options)` | Write fields. `options` is a `HashCacheEntryOptions` with expiration, `Metadata` and `SetOption`. |

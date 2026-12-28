@@ -348,7 +348,7 @@ internal sealed partial class RedisHashCache
     {
         if (!IsConnected)
         {
-            return atomic ? throw new InvalidOperationException("The cache is not connected") : Default<T>();
+            return atomic ? throw new InvalidOperationException("The cache is not connected") : Unanswered<T>();
         }
 
         ICacheEntry<IDictionary<string, T?>>? ret = null;
@@ -374,7 +374,7 @@ internal sealed partial class RedisHashCache
             TrackRead(operation, ret?.Found == true, redisKey);
         }
 
-        return ret ?? Default<T>();
+        return ret ?? Unanswered<T>();
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -396,7 +396,7 @@ internal sealed partial class RedisHashCache
         if (!committed && !read.Ran && !atomic)
         {
             // The pipeline gave the call up, as an open breaker does: a miss, with no failure to throw and log for each one.
-            return Default<T>();
+            return Unanswered<T>();
         }
 
         if (!committed || !read.TryGet(out var entries, out var expiration))

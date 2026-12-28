@@ -199,6 +199,9 @@ public class HashCache<T> : IHashCache<T>, ISpanKeyHashCache<T>
             : GetCacheEntryAsync(new CacheKey(cacheKey), token);
     }
 
+    public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync(CacheKey cacheKey, CancellationToken token = default) =>
+        _cache.TryGetAsync<T>(GetCacheKey(cacheKey), Policy, token);
+
     public ValueTask<bool> SetAsync(CacheKey cacheKey, IDictionary<string, T?> values, CancellationToken token = default) =>
         _cache.SetAsync(GetCacheKey(cacheKey), values, policy: Policy, token: token);
 

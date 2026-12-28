@@ -18,6 +18,9 @@ public static class HashCacheExtensions
         public ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryAsync<T>(CacheKey cacheKey, CancellationToken token = default)
             => cache.GetCacheEntryAsync<T>(cacheKey, null, token);
 
+        public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CancellationToken token = default)
+            => cache.TryGetAsync<T>(cacheKey, null, token);
+
         public ValueTask<IDictionary<string, T?>> GetOrAddAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, CancellationToken token = default)
             => cache.GetOrAddAsync<T>(cacheKey, generator, (CachePolicy?)null, token);
 
