@@ -14,10 +14,11 @@ public static class AutoFixtureCreator
         var fixture = new Fixture()
             .Customize(customization);
         // A random limit above zero needs a write stamp, so the cache would refuse to build.
-        // Pipelined merges stay off, as by default: a generated value would also shift the values the options after it get.
+        // Pipelined and scripted merges stay off, as by default: a generated value would also shift the values the options after it get.
         fixture.Customize<RedisCacheOptions>(composer => composer
             .With(options => options.DisconnectedWriteReplayLimit, 0)
-            .With(options => options.PipelinedHashMerges, false));
+            .With(options => options.PipelinedHashMerges, false)
+            .With(options => options.ScriptedHashMerges, false));
         fixture.Customizations.Add(new CollectionPropertyOmitter());
         fixture.Customizations.Add(new MultilayerCacheOptionsCustomization());
         fixture.Customizations.Add(new TelemetryProviderCustomization());

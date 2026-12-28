@@ -4,6 +4,21 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    // The arguments of MergeScript before its field and value pairs.
+    private const int MergeScriptFixedArguments = 2;
+
+    // KEYS 1 hash. ARGV 1 life in milliseconds, or '' for a hash that does not expire, 2 '1' when the metadata field goes too, then field and value pairs.
+    // What the transaction of a merge queues, in its order: the fields, the tag and count fields off, the expiry or none.
+    private const string MergeScript = $"""
+        for i = 3, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
+        if ARGV[2] == '1' then redis.call('HDEL', KEYS[1], '{KnownFieldNames.TagsKey}', '{KnownFieldNames.VersionKey}', '{KnownFieldNames.MetadataKey}')
+        else redis.call('HDEL', KEYS[1], '{KnownFieldNames.TagsKey}', '{KnownFieldNames.VersionKey}') end
+        if ARGV[1] == '' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+        return 1
+        """;
+
+    private bool _mergeScriptRefused;
+
     private static void Release(SerializedPayload[] payloads)
     {
         foreach (var payload in payloads)
@@ -402,11 +417,50 @@ internal sealed partial class RedisHashCache
             return new ValueTask<bool>(false);
         }
 
+        if (_scriptedMerges && write.IsUnconditionalMerge && !Volatile.Read(ref _mergeScriptRefused))
+        {
+            return MergeByScriptAsync(write, expires, left, token);
+        }
+
         if (_pipelinedMerges && expires && write.IsPlainMerge)
         {
             return MergeInPipelineAsync(write.Key, write.Entries, left, token);
         }
 
+        return WriteInOneTransactionAsync(write, expires, left, token);
+    }
+
+    /// <summary>The fields, the reserved fields a merge ends and the expiry as one script (<c>ScriptedHashMerges</c>): what the transaction of the merge applies, as atomic, in one command in place of five. A server that refuses the script for good sends this attempt, and every later merge, as the transaction; the fields a script wrote before a command of it was refused are the same ones.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> MergeByScriptAsync(HashWrite write, bool expires, TimeSpan left, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var entries = write.Entries;
+        var arguments = new RedisValue[MergeScriptFixedArguments + (entries.Length * 2)];
+        arguments[0] = expires ? RedisUtils.ScriptMilliseconds(left) : RedisValue.EmptyString;
+        arguments[1] = write.DropMetadata ? 1 : 0;
+        for (var i = 0; i < entries.Length; i++)
+        {
+            arguments[MergeScriptFixedArguments + (i * 2)] = entries[i].Name;
+            arguments[MergeScriptFixedArguments + (i * 2) + 1] = entries[i].Value;
+        }
+
+        try
+        {
+            await Database.ScriptEvaluateAsync(MergeScript, [write.Key], arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (RedisUtils.RefusesScript(ex))
+        {
+            Volatile.Write(ref _mergeScriptRefused, true);
+            LogMergeScriptRefused(ex);
+        }
+
+        return await WriteInOneTransactionAsync(write, expires, left, token).ConfigureAwait(false);
+    }
+
+    private ValueTask<bool> WriteInOneTransactionAsync(HashWrite write, bool expires, TimeSpan left, CancellationToken token)
+    {
         var transaction = Database.CreateTransaction();
         AddHashWriteConditions(transaction, write.Key, write.Report, write.Held);
         (write.NoTag, write.Hash) = write.Report?.WatchWinner(transaction, write.Key) ?? default;
@@ -548,8 +602,11 @@ internal sealed partial class RedisHashCache
 
         public RedisType? Held { get; private set; }
 
-        /// <summary>A merge that asks the server for nothing but the write: no count, no trace, no type held and no metadata to drop.</summary>
-        public bool IsPlainMerge => SetOption == HashCacheSetOption.HashReplace && Report is null && Trace is null && Held is null && !DropMetadata;
+        /// <summary>A merge that asks the server for nothing but the write: no count, no trace and no type held.</summary>
+        public bool IsUnconditionalMerge => SetOption == HashCacheSetOption.HashReplace && Report is null && Trace is null && Held is null;
+
+        /// <summary>An <see cref="IsUnconditionalMerge"/> with no metadata to drop.</summary>
+        public bool IsPlainMerge => IsUnconditionalMerge && !DropMetadata;
 
         public ConditionResult? NoTag { get; set; }
 

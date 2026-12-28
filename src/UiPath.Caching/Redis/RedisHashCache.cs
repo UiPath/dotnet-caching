@@ -49,6 +49,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private readonly bool _auditLargeValues;
     private readonly int _fieldBatchSize;
     private readonly bool _pipelinedMerges;
+    private readonly bool _scriptedMerges;
     private readonly long _pagedReadLimit;
     private readonly RedisValue[] _pagedReadLimitArg;
 
@@ -88,6 +89,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         CachesNulls = redisCacheOptions.CacheNullValues;
         _fieldBatchSize = Math.Max(1, redisCacheOptions.HashFieldBatchSize);
         _pipelinedMerges = redisCacheOptions.PipelinedHashMerges;
+        _scriptedMerges = redisCacheOptions.ScriptedHashMerges;
         _pagedReadLimit = (long)_fieldBatchSize * PagedReadFactor;
         _pagedReadLimitArg = [_pagedReadLimit];
         _auditLargeValues = _cacheOptions.AuditEnabled && _cacheOptions.LargeValueThreshold > 0;
@@ -328,6 +330,9 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The server refused the script that rewrites hash fields; rewrites now use a transaction per field")]
     private partial void LogRewriteScriptRefused(Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The server refused the script that merges hash fields; merges now use a transaction")]
+    private partial void LogMergeScriptRefused(Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "RedisHashCache exception.")]
     private partial void LogRedisHashCacheException(Exception ex);

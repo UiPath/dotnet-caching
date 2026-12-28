@@ -240,6 +240,24 @@ A replacing write (`KeyReplace`, the default) fills a staging key and renames it
 
 A read of the whole hash goes by `HSCAN` pages once the hash holds more than ten times `HashFieldBatchSize` fields (on Redis 7 and later with read scripts). A node learns the size from its first read of the hash, which is one `HGETALL`; from then on it reads that hash by pages. Its pages are not one snapshot. Keep a hash within a size that suits its readers, because every read of it moves every field.
 
+## Scripted merges
+
+A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` and `_version_` fields and the expiry, five commands for one field.
+
+`Caching:Redis:ScriptedHashMerges` (off by default) sends the same merge as one script, which Redis runs as one step, so the hash never has the fields without the expiry:
+
+```json
+"Caching": { "Redis": { "ScriptedHashMerges": true } }
+```
+
+It applies to a merge that needs nothing from the server but the write, with or without an expiration. A write with `KeyReplace`, a write of more than `HashFieldBatchSize` fields, a fill, a counted write of a layered cache with `PeerFieldUpdates` and a write the router traces keep the transaction.
+
+Before you turn it on:
+
+- The connection's user needs `EVAL` and `EVALSHA` (ACL category `@scripting`) with `HSET`, `HDEL`, `PEXPIRE` and `PERSIST`. A server that refuses the script gets that write, and every later one, as the transaction, and the cache logs one warning.
+- A merge into a key that holds another type fails and changes nothing. The transaction answers `true` there and gives that key the expiry of the write.
+- It works on Redis 6.0 and later, in a cluster too: the script names its one key.
+
 ## Pipelined merges
 
 A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` field and the expiry, five commands for one field. A cache that adds single fields often, such as a set that grows one member at a time, pays that for every member.

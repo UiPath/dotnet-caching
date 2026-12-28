@@ -56,6 +56,14 @@ public class RedisCacheOptions : ICacheOptions
     /// </remarks>
     public bool PipelinedHashMerges { get; set; }
 
+    /// <summary>Off by default. On, a <see cref="HashCacheSetOption.HashReplace"/> write goes to Redis as one script in place of a transaction of five commands: the fields, the <c>_tags_</c> and <c>_version_</c> fields off and the expiration, applied together or not at all, as the transaction applies them.</summary>
+    /// <remarks>
+    /// The connection's user then needs <c>EVAL</c> and <c>EVALSHA</c> with <c>HSET</c>, <c>HDEL</c>, <c>PEXPIRE</c> and <c>PERSIST</c>. A server that refuses the script sends that write and every later one as the transaction, with one warning.
+    /// A merge into a key that holds another type fails and changes nothing; the transaction answers true there and gives that key the expiration of the write.
+    /// It applies to a write on the Redis hash cache that needs no answer from the server beyond success, with or without an expiration and whatever its number of fields up to <see cref="HashFieldBatchSize"/>. A write with <see cref="HashCacheSetOption.KeyReplace"/>, a fill, a counted write of a layered cache with <c>PeerFieldUpdates</c> and a write the router traces keep the transaction. With <see cref="PipelinedHashMerges"/> also on, the script is sent.
+    /// </remarks>
+    public bool ScriptedHashMerges { get; set; }
+
     /// <summary>Delete a value whose format header no registered serializer owns, once it is counted as unreadable; on by default. Off, the read is still a counted miss and the key is left in place until a write replaces it, as a <c>GetOrAdd</c> does after its generator runs.</summary>
     /// <remarks>
     /// Off, <c>TryAddAsync</c> returns false and <c>ContainsAsync</c> returns true for such a key until it expires or a <c>Set</c> or <c>GetOrAdd</c> replaces it.

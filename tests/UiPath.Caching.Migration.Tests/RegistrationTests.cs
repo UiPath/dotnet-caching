@@ -19,7 +19,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Redis.AwaitRefresh=false", "Redis.CacheKeyStrategy=none", "Redis.CacheNullValues=false", "Redis.ConnectionMonitorEnabled=none",
         "Redis.DefaultExpiration=01:00:00", "Redis.DisconnectedWriteReplayLimit=0", "Redis.Enabled=true", "Redis.EntryFactory=none", "Redis.EntryMetadataEnabled=false", "Redis.FormatNegotiation=FormatNegotiationOptions", "Redis.FrameClock=Server",
         "Redis.HashFieldBatchSize=1000", "Redis.KeyFormat=none", "Redis.KeyPrefix=", "Redis.KeyReadTelemetryEnabled=false", "Redis.MasterReadWindow=00:00:01",
-        "Redis.PipelinedHashMerges=false", "Redis.ReadFrom=Master", "Redis.ReadScriptsEnabled=true", "Redis.RedisKeyStrategyFactory=none", "Redis.RemoveTombstone=none", "Redis.RemoveUnreadable=true", "Redis.WriteStamp=false",
+        "Redis.PipelinedHashMerges=false", "Redis.ReadFrom=Master", "Redis.ReadScriptsEnabled=true", "Redis.RedisKeyStrategyFactory=none", "Redis.RemoveTombstone=none", "Redis.RemoveUnreadable=true", "Redis.ScriptedHashMerges=false", "Redis.WriteStamp=false",
         "Redis.FormatNegotiation.AdvertiseInterval=00:00:15", "Redis.FormatNegotiation.AssumeAllNodesCanRead=false", "Redis.FormatNegotiation.LivenessWindow=00:02:00",
         "Redis.FormatNegotiation.MaxViewAge=00:02:00", "Redis.FormatNegotiation.Mode=Auto", "Redis.FormatNegotiation.UpgradeHold=01:00:00",
         "Redis.FormatNegotiation.ViewInterval=00:00:15",

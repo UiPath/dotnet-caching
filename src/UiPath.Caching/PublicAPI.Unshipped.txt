@@ -30,6 +30,8 @@ UiPath.Caching.Redis.RedisCacheOptions.FormatNegotiation.get -> UiPath.Caching.R
 UiPath.Caching.Redis.RedisCacheOptions.FormatNegotiation.set -> void
 UiPath.Caching.Redis.RedisCacheOptions.PipelinedHashMerges.get -> bool
 UiPath.Caching.Redis.RedisCacheOptions.PipelinedHashMerges.set -> void
+UiPath.Caching.Redis.RedisCacheOptions.ScriptedHashMerges.get -> bool
+UiPath.Caching.Redis.RedisCacheOptions.ScriptedHashMerges.set -> void
 UiPath.Caching.Redis.RedisConnectionOptions.AsyncTimeout.get -> System.TimeSpan?
 UiPath.Caching.Redis.RedisConnectionOptions.AsyncTimeout.set -> void
 UiPath.Caching.Redis.RedisConnectionOptions.ConnectTimeout.get -> System.TimeSpan?
