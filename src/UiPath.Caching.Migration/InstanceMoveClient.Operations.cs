@@ -54,7 +54,7 @@ internal sealed partial class InstanceMoveClient<T>
             }
 
             // Under the admitted state, before a path is chosen: a read of two copies holds the fill to its identity, also once the move has ended.
-            end = FillNotStored.Refusal(admission.State, stored?.Evidence, stored?.Batch ?? BatchFill.None) is { } reason
+            end = FillNotStored.Refusal(admission.State, stored?.Evidence) is { } reason
                 ? new FillEnd(WriteOutcome.NotSent, reason)
                 : await FillUnderAsync(admission, key, value, life, stored, cancellationToken).ConfigureAwait(false);
         }

@@ -17,7 +17,7 @@ public sealed class SourceBridgeContractTests : RouterTestBase
         var first = await node.Cache.GetOrAddAsync(Key, _ => Task.FromResult<Item?>(generated), cancellationToken: Ct);
         first.Should().Be(cacheNulls ? null : generated);
         node.IsLocal(Key).Should().Be(cacheNulls);
-        node.SourceBackend.Reads.Should().Be(1);
+        node.SourceBackend.Reads.Should().Be(cacheNulls ? 1 : 2, "a fill that finds the key reads what it holds");
         node.SourceBackend.Writes.Should().Be(cacheNulls ? 0 : 1);
         node.LibraryBackend.Log.Should().BeEmpty();
     }

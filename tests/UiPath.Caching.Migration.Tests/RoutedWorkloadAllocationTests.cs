@@ -76,6 +76,45 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
         static Task<KeyValuePair<int, Item?>[]> Generator(int[] keys, CancellationToken token) => throw new InvalidOperationException("The batch was seeded.");
     }
 
+    // The budgets are what a batch cost before it held a state for each of its keys.
+    [Theory]
+    [InlineData(true, 4, 328)]
+    [InlineData(true, 100, 6472)]
+    [InlineData(false, 4, 360)]
+    [InlineData(false, 100, 7272)]
+    public async Task RoutedBatchHit(bool local, int keys, int budget)
+    {
+        var (node, entries) = await SeededAsync(keys, local);
+        ICache<Item> cache = node.Cache;
+
+        var bytes = await AllocatedPerCallAsync(ReadAsync, Value);
+        bytes.Should().BeLessThanOrEqualTo(budget);
+
+        async ValueTask<Item?> ReadAsync() => (await cache.GetOrAddAsync(entries, Unasked, Ct))[^1].Value;
+    }
+
+    // Reads that wait for the server: more keys than the cache keeps states for, and still under the cost from before.
+    [Fact]
+    public async Task RoutedBatchHitOfReadsUnderWay()
+    {
+        const int calls = 100;
+        var (node, entries) = await SeededAsync(keys: 300, local: false);
+        ICache<Item> cache = node.Cache;
+        long bytes = 0;
+        for (var index = 0; index < 3 * calls; index++)
+        {
+            var answers = new TaskCompletionSource();
+            node.LibraryBackend.AfterRead = () => answers.Task;
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            var operation = cache.GetOrAddAsync(entries, Unasked, Ct);
+            answers.SetResult();
+            await operation;
+            bytes += index < 2 * calls ? 0 : GC.GetTotalAllocatedBytes(precise: true) - before;
+        }
+
+        (bytes / calls).Should().BeLessThanOrEqualTo(320_000);
+    }
+
     // The doubles complete inline. Warm up before measuring so collection growth and JIT allocation stay outside the sample.
     private static async Task<long> AllocatedPerCallAsync<T>(Func<ValueTask<T>> call, T expected)
     {
@@ -101,6 +140,22 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         last.Should().Be(expected);
         return (allocated + calls - 1) / calls;
+    }
+
+    private static Task<KeyValuePair<int, Item?>[]> Unasked(int[] states, CancellationToken token) => throw new InvalidOperationException("The batch was seeded.");
+
+    // A cache whose batches take the route without the library's own batch, with every key stored.
+    private async Task<(TestNode Node, KeyValuePair<CacheKey, int>[] Entries)> SeededAsync(int keys, bool local)
+    {
+        var node = NewNode(localCap: local ? TimeSpan.FromMinutes(1) : TimeSpan.Zero);
+        node.LibraryBackend.Changes = null;
+        KeyValuePair<CacheKey, int>[] entries = [.. Enumerable.Range(0, keys).Select(static i => new KeyValuePair<CacheKey, int>("k" + i, i))];
+        foreach (var entry in entries)
+        {
+            await node.Cache.SetAsync(entry.Key.Name, Value, default, Ct);
+        }
+
+        return (node, entries);
     }
 
     private TestNode NewCache(bool library)

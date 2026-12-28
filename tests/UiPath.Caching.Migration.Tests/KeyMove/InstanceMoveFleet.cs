@@ -444,6 +444,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Assert.Fail($"No {kind} mover step in {steps} at {at?.State} {at?.Direction} durable={at?.Durable} move={at?.MoveId}: {string.Join(",", seen.TakeLast(5))} {Diagnostics()}");
     }
 
+    /// <summary>One upkeep pass of the leader, which closes the claim of a swept move. The leader's own loop runs beside it.</summary>
+    public Task StepUpkeepAsync() => LeaderNode.StepUpkeepAsync(Group, Ct);
+
     /// <summary>Steps the leader's driver and mover until the sweep marker is stored. The mover's own loop runs beside them and can store it too.</summary>
     public async Task StepUntilSweptAsync(int steps = 60)
     {

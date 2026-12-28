@@ -226,15 +226,17 @@ public sealed class InstanceWholeMoveTests(TwoServerFixture fixture)
 
     // A done move ends once its sweep is confirmed, which closes the claim and removes the replica modes.
     // The claim can close before the leader's confirmation, so the pending sweep of the leader is checked on its own.
-    // The claim closes on the upkeep tick, every sixty seconds of the clock, so the bound is some tens of steps.
+    // The mover and the upkeep are stepped here: their own loops can stay behind the clock on a busy machine.
     private static async Task SweepConfirmedAsync(InstanceMoveFleet fleet)
     {
+        await fleet.StepUntilSweptAsync();
         using var meters = new ProgressReader("group", InstanceMoveFleet.Group);
         bool SweepPending() => meters.Observe().Any(measured => measured.Name == KeyMoveTelemetry.SweepPendingInstrument);
         var steps = 0;
         do
         {
             await StepsAsync(fleet, 1);
+            await fleet.StepUpkeepAsync();
         }
         while (++steps < 40 && (SweepPending() || await fleet.ReplicaModeAsync(RecordSide.Dst) is not null));
 

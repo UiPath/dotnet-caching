@@ -10,7 +10,7 @@ public interface ISourceCache<T>
     ValueTask<WriteResult> SetAsync(string key, T value, CacheExpiry expiry, CancellationToken cancellationToken);
 
     /// <summary>Atomically writes the value and expiry if the key is absent.</summary>
-    /// <remarks>An in-place source must also treat a logically expired row as absent and replace it atomically, even while the row is still physically present. A still-valid row is protected even if its value is unreadable.</remarks>
+    /// <remarks>A get-or-add stores the value its generator made with this method, so a source that does not support it stores none. An in-place source must also treat a logically expired row as absent and replace it atomically, even while the row is still physically present. A still-valid row is protected even if its value is unreadable.</remarks>
     /// <param name="expiry">A deadline, or <see cref="CacheExpiry.Default"/> for no expiry.</param>
     ValueTask<AddResult> TryAddAsync(string key, T value, CacheExpiry expiry, CancellationToken cancellationToken);
 

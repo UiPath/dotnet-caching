@@ -12,18 +12,10 @@ internal static class FillNotStored
     /// <summary>The key changed after the read.</summary>
     internal const string Overtaken = "overtaken";
 
-    /// <summary>A batch reads each key again after its generator, so that read proves nothing about the time before it.</summary>
-    internal const string Batch = "batch";
-
     /// <summary>The reason that keeps a fill from being sent under <paramref name="state"/>, which is the admitted one; null when it may go.</summary>
-    internal static string? Refusal(StateRecord state, FillEvidence? evidence, BatchFill batch)
+    internal static string? Refusal(StateRecord state, FillEvidence? evidence)
     {
         var side = InstanceWritePrograms.FillSide(state);
-        if (batch == BatchFill.TwoCopies || (batch == BatchFill.OneCopy && side is not null))
-        {
-            return Batch;
-        }
-
         if (side != evidence?.Side || (evidence is not null && evidence.Id != state.Id))
         {
             return StageChanged;

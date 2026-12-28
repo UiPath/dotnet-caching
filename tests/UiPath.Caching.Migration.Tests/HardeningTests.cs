@@ -204,7 +204,7 @@ public sealed class HardeningTests : RouterTestBase
         var value = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
         value.Should().Be(new Item("made"));
-        node.SourceBackend.Writes.Should().Be(1);
+        node.SourceBackend.Creates.Should().Be(1);
         node.LibraryBackend.Writes.Should().Be(0, "the library just failed");
     }
 
@@ -213,11 +213,11 @@ public sealed class HardeningTests : RouterTestBase
     {
         var node = NewNode();
         node.LibraryBackend.ReadOverride = ReadOutcome.Unavailable;
-        node.SourceBackend.WriteOutcome = WriteOutcome.NotSent;
+        node.SourceBackend.CreateOverride = AddOutcome.NotSent;
 
         await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
 
-        node.SourceBackend.Writes.Should().Be(1);
+        node.SourceBackend.Creates.Should().Be(1);
         node.LibraryBackend.Writes.Should().Be(1);
     }
 

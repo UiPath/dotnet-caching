@@ -17,7 +17,6 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
     private const string Overtaken = "overtaken";
     private const string StageChanged = "stage_changed";
     private const string NoEvidence = "no_evidence";
-    private const string Batch = "batch";
     private const int Cap = 60;
 
     public static TheoryData<string, bool, bool> TwoCopies => Stages();
@@ -36,13 +35,32 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         }
     }
 
-    public static TheoryData<string, bool, int> EveryStage()
+    // The states whose reads compare two copies, for a call for one key and for one for many.
+    public static TheoryData<string, bool, bool> StringForms
     {
-        var rows = new TheoryData<string, bool, int>();
+        get
+        {
+            var rows = new TheoryData<string, bool, bool>();
+            foreach (var row in Stages(withHash: false))
+            {
+                rows.Add(row.Data.Item1, row.Data.Item2, false);
+                rows.Add(row.Data.Item1, row.Data.Item2, true);
+            }
+
+            return rows;
+        }
+    }
+
+    public static TheoryData<string, bool, int, bool> EveryStage()
+    {
+        var rows = new TheoryData<string, bool, int, bool>();
         foreach (var row in InstanceMoveClientTests.Stages)
         {
-            rows.Add(row.Data.Item1, row.Data.Item2, 0);
-            rows.Add(row.Data.Item1, row.Data.Item2, Cap);
+            foreach (var batch in new[] { false, true })
+            {
+                rows.Add(row.Data.Item1, row.Data.Item2, 0, batch);
+                rows.Add(row.Data.Item1, row.Data.Item2, Cap, batch);
+            }
         }
 
         return rows;
@@ -50,7 +68,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
 
     [Theory]
     [MemberData(nameof(EveryStage))]
-    public async Task Five_calls_run_the_generator_once(string stage, bool reverse, int cap)
+    public async Task Five_calls_run_the_generator_once(string stage, bool reverse, int cap, bool batch)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
         await rig.UseAsync(stage, reverse);
@@ -59,7 +77,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
 
         for (var i = 0; i < 5; i++)
         {
-            (await node.Cache.GetOrAddAsync(Key, _ => Made("v" + ++runs), cancellationToken: Ct)).Should().Be(new Item("v1"));
+            (await CallAsync(node, batch, () => "v" + ++runs)).Should().Be(new Item("v1"));
         }
 
         runs.Should().Be(1);
@@ -87,15 +105,15 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
 
     // The other node's removal is acknowledged while this node's generator runs, and no event tells this node of it.
     [Theory]
-    [MemberData(nameof(StringStages))]
-    public async Task A_removal_while_the_generator_ran_leaves_no_copy_of_the_older_value_anywhere(string stage, bool reverse)
+    [MemberData(nameof(StringForms))]
+    public async Task A_removal_while_the_generator_ran_leaves_no_copy_of_the_older_value_anywhere(string stage, bool reverse, bool batch)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
         await rig.UseAsync(stage, reverse);
         var node = Node(rig, Cap);
         using var counted = Counting(rig);
 
-        (await node.Cache.GetOrAddAsync(Key, During("older", () => new InstanceFillKey(rig, hash: false).RemoveAsync()), cancellationToken: Ct)).Should().Be(new Item("older"));
+        (await CallAsync(node, batch, "older", () => new InstanceFillKey(rig, hash: false).RemoveAsync())).Should().Be(new Item("older"));
 
         (await HeldAsync(rig)).Should().BeNull();
         (await node.Cache.TryGetAsync(Key, Ct)).Should().BeNull("the older value is kept in no tier");
@@ -127,11 +145,39 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         else
         {
             var node = Node(rig, Cap);
-            (await node.Cache.GetOrAddAsync(Key, During("older", () => key.SetAsync(Newer)), cancellationToken: Ct)).Should().Be(new Item(Newer));
+            (await CallAsync(node, batch: false, "older", () => key.SetAsync(Newer))).Should().Be(new Item(Newer));
             node.Source.Should().BeEmpty();
         }
 
         (await key.ReadAsync()).Should().Be(Newer);
+    }
+
+    [Theory]
+    [MemberData(nameof(StringStages))]
+    public async Task Each_key_of_a_batch_is_held_to_its_own_read(string stage, bool reverse)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        await rig.UseAsync(stage, reverse);
+        var (removed, written, quiet, twice) = (new InstanceFillKey(rig, hash: false, "removed"), new InstanceFillKey(rig, hash: false, "written"), new InstanceFillKey(rig, hash: false, "quiet"), new InstanceFillKey(rig, hash: false, "twice"));
+        var node = Node(rig, Cap);
+        using var counted = Counting(rig);
+
+        var made = await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            [KeyValuePair.Create(new CacheKey("removed"), "1"), KeyValuePair.Create(new CacheKey("written"), "2"), KeyValuePair.Create(new CacheKey("quiet"), "3"), KeyValuePair.Create(new CacheKey("twice"), "4"), KeyValuePair.Create(new CacheKey("twice"), "5")],
+            async (states, _) =>
+            {
+                await removed.RemoveAsync();
+                await written.SetAsync(Newer);
+                return [.. states.Select(state => KeyValuePair.Create(state, (Item?)new Item("v" + state)))];
+            },
+            Ct);
+
+        made.Select(pair => pair.Value!.Name).Should().Equal("v1", Newer, "v3", "v4", "v4");
+        (await removed.ReadAsync()).Should().BeNull();
+        (await written.ReadAsync()).Should().Be(Newer);
+        (await quiet.ReadAsync()).Should().Be("v3");
+        (await twice.ReadAsync()).Should().Be("v4");
+        Reasons(counted).Should().Equal(Overtaken, Overtaken);
     }
 
     // The fill has no other client to go to: the source client would store the value with no check, once the move is over.
@@ -142,7 +188,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
     [InlineData(KeyMoveStates.Preparing, false, KeyMoveStates.Copying, true)]
     public async Task A_state_that_changed_while_the_generator_ran_leaves_the_value_with_the_caller_alone(string stage, bool reverse, string next, bool newIdentity)
     {
-        foreach (var hash in new[] { false, true })
+        foreach (var (hash, batch) in new[] { (false, false), (false, true), (true, false) })
         {
             await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
             var state = await rig.UseAsync(stage, reverse);
@@ -159,8 +205,8 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
             else
             {
                 var node = Node(rig, Cap);
-                (await node.Cache.GetOrAddAsync(Key, _ => { Move(); return Made("v"); }, cancellationToken: Ct)).Should().Be(new Item("v"));
-                (await node.Cache.GetOrAddAsync(Key, _ => { runs++; return Made("w"); }, cancellationToken: Ct)).Should().Be(new Item("w"), "the first value is kept in no tier");
+                (await CallAsync(node, batch, () => { Move(); return "v"; })).Should().Be(new Item("v"));
+                (await CallAsync(node, batch, () => { runs++; return "w"; })).Should().Be(new Item("w"), "the first value is kept in no tier");
                 runs.Should().Be(1);
                 source = node.Source.Keys;
             }
@@ -172,8 +218,10 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         }
     }
 
-    [Fact]
-    public async Task A_value_made_after_a_read_with_no_evidence_is_kept_on_the_node_up_to_its_cap()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_value_made_after_a_read_with_no_evidence_is_kept_on_the_node_up_to_its_cap(bool batch)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture);
         await rig.UseAsync(KeyMoveStates.Copying);
@@ -185,54 +233,50 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
 
         for (var i = 0; i < 3; i++)
         {
-            (await node.Cache.GetOrAddAsync(Key, _ => Made("v" + ++runs), cancellationToken: Ct)).Should().Be(new Item("v1"));
+            (await CallAsync(node, batch, () => "v" + ++runs)).Should().Be(new Item("v1"));
         }
 
         Reasons(counted).Should().Equal(NoEvidence);
         (await HeldAsync(rig)).Should().BeNull();
     }
 
+    // What the node did itself, or heard of a peer, stops the store before any command.
     [Theory]
-    [MemberData(nameof(StringStages))]
-    public async Task A_batch_stores_nothing_and_keeps_nothing_while_there_are_two_copies(string stage, bool reverse)
+    [MemberData(nameof(StringForms))]
+    public async Task A_removal_or_clear_the_node_knows_of_refuses_the_older_value(string stage, bool reverse, bool batch)
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
-        await rig.UseAsync(stage, reverse);
-        var node = Node(rig, Cap);
-        using var counted = Counting(rig);
+        foreach (var (own, clear) in new[] { (true, false), (true, true), (false, false), (false, true) })
+        {
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+            await rig.UseAsync(stage, reverse);
+            var runtime = InstanceMoveClearRedisTests.ScanningRuntime(rig);
+            var (node, peer) = (Node(rig, Cap, runtime), Node(rig, cap: 0, runtime));
+            var changing = own ? node : peer;
+            using var counted = Counting(rig);
 
-        (await BatchAsync(node, "v1")).Should().Be(new Item("v1"));
-        (await BatchAsync(node, "v2")).Should().Be(new Item("v2"), "the first value is kept in no tier");
+            (await CallAsync(node, batch, "older", async () =>
+            {
+                if (clear)
+                {
+                    await changing.Cache.ClearAsync(Ct);
+                }
+                else
+                {
+                    await changing.Cache.RemoveAsync(Key, Ct);
+                }
+            })).Should().Be(new Item("older"));
 
-        Reasons(counted).Should().Equal(Batch, Batch);
-        (await HeldAsync(rig)).Should().BeNull();
-        node.Source.Should().BeEmpty();
-    }
-
-    // The read before the generator ran with two copies, so the read after it, in the state with one, cannot stand for it.
-    [Theory]
-    [InlineData(KeyMoveStates.Copied, InstanceMoveRig.DoneSwept, false)]
-    [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Copying, false)]
-    [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Preparing, true)]
-    [InlineData(InstanceMoveRig.DoneSwept, InstanceMoveRig.DoneSwept, true)]
-    public async Task A_batch_is_stored_only_when_both_its_reads_ran_with_one_copy(string stage, string next, bool stored)
-    {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
-        var state = await rig.UseAsync(stage);
-        var node = Node(rig, Cap);
-        using var counted = Counting(rig);
-
-        (await BatchAsync(node, "v1", () => rig.Runtime.Current = InstanceMoveRig.At(state, next))).Should().Be(new Item("v1"));
-
-        (await HeldAsync(rig)).Should().Be(stored ? "v1" : null);
-        Reasons(counted).Should().Equal(stored ? [] : [Batch]);
-        node.Source.Should().BeEmpty();
+            (await HeldAsync(rig)).Should().BeNull();
+            (await node.Cache.TryGetAsync(Key, Ct)).Should().BeNull();
+            Reasons(counted).Should().BeEmpty("the store was never sent");
+            node.Cache.HeldKeys.Should().Be(0);
+        }
     }
 
     // A clear deletes the keys it finds, so it leaves no trace of one that is absent. Its event takes the older value back.
     [Theory]
-    [MemberData(nameof(StringStages))]
-    public async Task A_clear_by_a_peer_while_the_generator_ran_takes_the_older_value_back_once_it_is_heard(string stage, bool reverse)
+    [MemberData(nameof(StringForms))]
+    public async Task A_clear_by_a_peer_while_the_generator_ran_takes_the_older_value_back_once_it_is_heard(string stage, bool reverse, bool batch)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
         await rig.UseAsync(stage, reverse);
@@ -240,7 +284,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         var late = new ConcurrentQueue<Action>();
         Bus.Carry = (_, _, deliver) => late.Enqueue(deliver);
 
-        (await node.Cache.GetOrAddAsync(Key, During("older", () => peer.Cache.ClearAsync(Ct).AsTask()), cancellationToken: Ct)).Should().Be(new Item("older"));
+        (await CallAsync(node, batch, "older", () => peer.Cache.ClearAsync(Ct).AsTask())).Should().Be(new Item("older"));
         (await HeldAsync(rig)).Should().Be("older", "nothing on the servers tells the fill of the clear");
 
         Deliver(late);
@@ -251,8 +295,8 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
     }
 
     [Theory]
-    [MemberData(nameof(StringStages))]
-    public async Task A_clear_that_is_heard_while_the_value_is_on_its_way_takes_it_back(string stage, bool reverse)
+    [MemberData(nameof(StringForms))]
+    public async Task A_clear_that_is_heard_while_the_value_is_on_its_way_takes_it_back(string stage, bool reverse, bool batch)
     {
         var late = new ConcurrentQueue<Action>();
         IDatabase OnTheWay(IDatabase database) => DatabaseHooks.BeforeFirst(database, () =>
@@ -266,7 +310,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         var (node, peer) = (Node(rig, Cap), Node(rig, cap: 0, InstanceMoveClearRedisTests.ScanningRuntime(rig)));
         Bus.Carry = (_, _, deliver) => late.Enqueue(deliver);
 
-        await node.Cache.GetOrAddAsync(Key, During("older", () => peer.Cache.ClearAsync(Ct).AsTask()), cancellationToken: Ct);
+        await CallAsync(node, batch, "older", () => peer.Cache.ClearAsync(Ct).AsTask());
         await node.Core.DrainAsync().WaitAsync(Ct);
 
         (await HeldAsync(rig)).Should().BeNull();
@@ -277,47 +321,39 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
     [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
     public async Task A_stored_value_is_remembered_for_the_undo_in_every_state(string stage, bool reverse)
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
-        await rig.UseAsync(stage, reverse);
-        var node = Node(rig, cap: 0);
+        foreach (var batch in new[] { false, true })
+        {
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+            await rig.UseAsync(stage, reverse);
+            var node = Node(rig, cap: 0);
 
-        await node.Cache.GetOrAddAsync(Key, _ => Made("v"), cancellationToken: Ct);
+            await CallAsync(node, batch, "v");
 
-        (await HeldAsync(rig)).Should().Be("v");
-        node.Cache.StoredFills!.Any.Should().BeTrue();
+            (await HeldAsync(rig)).Should().Be("v");
+            node.Cache.StoredFills!.Any.Should().BeTrue();
+        }
     }
 
-    // The mark of a batch value is taken after its generator, so no local copy of it can be held to what came before.
+    // A pending state has an identity of its own, so a read under the state it leaves cannot stand for a store under it.
     [Theory]
-    [MemberData(nameof(StringStages))]
-    public async Task A_batch_value_whose_second_read_or_fill_got_no_answer_is_kept_in_no_tier(string stage, bool reverse)
+    [MemberData(nameof(StringForms))]
+    public async Task A_state_that_went_pending_while_the_generator_ran_leaves_the_value_with_the_caller_alone(string stage, bool reverse, bool batch)
     {
-        foreach (var admitted in new[] { false, true })
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        var state = await rig.UseAsync(stage, reverse);
+        var node = Node(rig, Cap);
+        using var counted = Counting(rig);
+
+        (await CallAsync(node, batch, () =>
         {
-            var down = false;
-            IDatabase Reads(IDatabase database) => DatabaseHooks.Counting(database, () =>
-            {
-                if (down)
-                {
-                    throw DatabaseHooks.Down();
-                }
-            });
-            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse, new InstanceMoveRig.RigOptions { ReadsOnSrc = Reads, ReadsOnDst = Reads });
-            var state = await rig.UseAsync(stage, reverse);
-            var node = Node(rig, Cap);
+            rig.Runtime.Current = Pending(state, state);
+            return "v1";
+        })).Should().Be(new Item("v1"));
+        rig.Runtime.Current = state;
 
-            (await BatchAsync(node, "v1", () =>
-            {
-                // The pending form of the next state is read as the one it leaves, and admits no write.
-                down = admitted;
-                rig.Runtime.Current = admitted ? state : Pending(state, state);
-            })).Should().Be(new Item("v1"));
-            down = false;
-            rig.Runtime.Current = state;
-
-            (await BatchAsync(node, "v2")).Should().Be(new Item("v2"), "the first value is kept in no tier");
-            (await HeldAsync(rig)).Should().BeNull();
-        }
+        Reasons(counted).Should().Equal(StageChanged);
+        (await HeldAsync(rig)).Should().BeNull();
+        (await CallAsync(node, batch, "v2")).Should().Be(new Item("v2"), "the first value is kept in no tier");
     }
 
     // Once the controls hold the identity of a pending state, its reads run under the state it becomes and not under the one it leaves.
@@ -325,38 +361,113 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
     [InlineData(KeyMoveStates.Switching, KeyMoveStates.Copying, false)]
     [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Copying, false)]
     [InlineData(KeyMoveStates.Copied, KeyMoveStates.Preparing, true)]
-    public async Task A_batch_that_read_a_pending_state_as_the_two_copies_it_becomes_is_not_stored_after_the_move(string from, string to, bool reverse)
+    public async Task A_call_that_read_a_pending_state_as_the_two_copies_it_becomes_stores_nothing_after_the_move(string from, string to, bool reverse)
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
-        var next = await rig.UseAsync(to, reverse);
-        rig.Runtime.Current = Pending(InstanceMoveRig.At(next, from) with { Ep = next.Ep - 1, Id = "older", Direction = MoverPasses.Forward }, next);
-        (await rig.Runtime.CommitCheck(rig.Kit.Group).SeenAsync(rig.Runtime, rig.Kit.Group, rig.Kit.LibraryPrefix + Key)).Should().BeTrue();
-        var node = Node(rig, Cap);
-        using var counted = Counting(rig);
+        foreach (var batch in new[] { false, true })
+        {
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+            var next = await rig.UseAsync(to, reverse);
+            rig.Runtime.Current = Pending(InstanceMoveRig.At(next, from) with { Ep = next.Ep - 1, Id = "older", Direction = MoverPasses.Forward }, next);
+            (await rig.Runtime.CommitCheck(rig.Kit.Group).SeenAsync(rig.Runtime, rig.Kit.Group, rig.Kit.LibraryPrefix + Key)).Should().BeTrue();
+            var node = Node(rig, Cap);
+            using var counted = Counting(rig);
 
-        (await BatchAsync(node, "v1", () => rig.Runtime.Current = InstanceMoveRig.At(next, InstanceMoveRig.DoneSwept) with { Direction = MoverPasses.Forward })).Should().Be(new Item("v1"));
+            (await CallAsync(node, batch, () =>
+            {
+                rig.Runtime.Current = InstanceMoveRig.At(next, InstanceMoveRig.DoneSwept) with { Direction = MoverPasses.Forward };
+                return "v1";
+            })).Should().Be(new Item("v1"));
 
-        (await HeldAsync(rig)).Should().BeNull();
-        Reasons(counted).Should().Equal(Batch);
+            (await HeldAsync(rig)).Should().BeNull();
+            Reasons(counted).Should().Equal(StageChanged);
+        }
     }
 
     // Until the controls commit, a pending state is read as the one it leaves.
     [Theory]
     [InlineData(false, InstanceMoveRig.DoneSwept)]
     [InlineData(true, KeyMoveStates.Off)]
-    public async Task A_batch_that_read_a_pending_end_as_the_two_copies_it_leaves_is_not_stored_after_the_move(bool reverse, string end)
+    public async Task A_call_that_read_a_pending_end_as_the_two_copies_it_leaves_stores_nothing_after_the_move(bool reverse, string end)
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
-        var copied = await rig.UseAsync(KeyMoveStates.Copied, reverse);
-        var pending = Pending(copied, InstanceMoveRig.At(copied, end));
-        rig.Runtime.Current = reverse ? copied : pending;
-        var node = Node(rig, Cap);
-        using var counted = Counting(rig);
+        foreach (var batch in new[] { false, true })
+        {
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+            var copied = await rig.UseAsync(KeyMoveStates.Copied, reverse);
+            var pending = Pending(copied, InstanceMoveRig.At(copied, end));
+            rig.Runtime.Current = reverse ? copied : pending;
+            var node = Node(rig, Cap);
+            using var counted = Counting(rig);
 
-        (await BatchAsync(node, "v1", () => rig.Runtime.Current = pending with { Durable = true, Swept = pending.Id })).Should().Be(new Item("v1"));
+            (await CallAsync(node, batch, () =>
+            {
+                rig.Runtime.Current = pending with { Durable = true, Swept = pending.Id };
+                return "v1";
+            })).Should().Be(new Item("v1"));
 
-        (await HeldAsync(rig)).Should().BeNull();
-        Reasons(counted).Should().Equal(Batch);
+            (await HeldAsync(rig)).Should().BeNull();
+            Reasons(counted).Should().Equal(StageChanged);
+        }
+    }
+
+    // Where such a cache takes no fill, its values are kept on no node either.
+    [Theory]
+    [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
+    public async Task A_batch_of_a_cache_with_no_origin_ends_as_a_call_for_one_key(string stage, bool reverse)
+    {
+        foreach (var durable in new[] { false, true })
+        {
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse, new InstanceMoveRig.RigOptions { NoOrigin = true, Durable = durable });
+            await rig.UseAsync(stage, reverse);
+            var node = Node(rig, Cap, noOrigin: true, durable: durable);
+
+            var ends = new List<string>();
+            foreach (var batch in new[] { false, true })
+            {
+                using var counted = Counting(rig);
+                var key = batch ? "many" : "one";
+                var first = await CallAsync(node, batch, "v1", key: key);
+                var second = await CallAsync(node, batch, "v2", key: key);
+                var held = new InstanceFillKey(rig, hash: false, key);
+                ends.Add($"{first?.Name} {second?.Name} src:{await held.HeldAsync(RecordSide.Src)} dst:{await held.HeldAsync(RecordSide.Dst)} {string.Join(',', Reasons(counted))}");
+            }
+
+            TestContext.Current.TestOutputHelper!.WriteLine($"{stage} {reverse} durable {durable}: {ends[0]}");
+            ends[1].Should().Be(ends[0]);
+        }
+    }
+
+    // One read and one store for each missing key, as for a key alone, and one read for each hit.
+    [Theory]
+    [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
+    public async Task A_batch_sends_for_each_key_what_a_call_for_that_key_sends(string stage, bool reverse)
+    {
+        var sent = 0;
+        IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse, new InstanceMoveRig.RigOptions { ReadsOnSrc = Count, ReadsOnDst = Count, EffectsOnSrc = Count, EffectsOnDst = Count });
+        await rig.UseAsync(stage, reverse);
+        var node = Node(rig, cap: 0);
+        await CallAsync(node, batch: false, "v", key: "warm");
+
+        var miss = await SentAsync(() => CallAsync(node, batch: false, "v", key: "one"));
+        var hit = await SentAsync(() => CallAsync(node, batch: false, "w", key: "one"));
+        var batchMisses = await SentAsync(() => ManyAsync("two", "three"));
+        var batchHits = await SentAsync(() => ManyAsync("two", "three"));
+
+        TestContext.Current.TestOutputHelper!.WriteLine($"{stage} {(reverse ? "reverse" : "forward")}: a miss {miss}, a hit {hit}, a batch of two misses {batchMisses}, of two hits {batchHits}");
+        batchMisses.Should().Be(2 * miss);
+        batchHits.Should().Be(2 * hit);
+
+        async Task<int> SentAsync(Func<Task> call)
+        {
+            var before = Volatile.Read(ref sent);
+            await call();
+            return Volatile.Read(ref sent) - before;
+        }
+
+        async Task ManyAsync(params string[] keys) => await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            [.. keys.Select(key => KeyValuePair.Create(new CacheKey(key), key))],
+            (states, _) => Task.FromResult<KeyValuePair<string, Item?>[]>([.. states.Select(state => KeyValuePair.Create(state, (Item?)new Item("v")))]),
+            Ct);
     }
 
     private static StateRecord Pending(StateRecord from, StateRecord next) => next with
@@ -379,25 +490,32 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
 
     private static IEnumerable<string?> Reasons(KeyMoveMeterRecorder counted) => counted.Measured.Select(measured => measured.Tags["reason"]);
 
-    private static Task<Item?> Made(string value) => Task.FromResult<Item?>(new Item(value));
-
     private static Task<IDictionary<string, Item?>> MadeHash(string value) => Task.FromResult<IDictionary<string, Item?>>(new Dictionary<string, Item?> { ["f"] = new Item(value) });
 
-    private static Func<CancellationToken, Task<Item?>> During(string value, Func<Task> change) => async _ =>
-    {
-        await change();
-        return new Item(value);
-    };
-
-    private static async Task<Item?> BatchAsync(RoutedNode node, string value, Action? during = null)
-    {
-        var made = await ((ICache<Item>)node.Cache).GetOrAddAsync(
-            [KeyValuePair.Create(new CacheKey(Key), Key)],
-            (states, _) =>
+    private static Task<Item?> CallAsync(RoutedNode node, bool batch, string value, Func<Task>? during = null, string key = Key) =>
+        CallAsync(
+            node,
+            batch,
+            async () =>
             {
-                during?.Invoke();
-                return Task.FromResult<KeyValuePair<string, Item?>[]>([KeyValuePair.Create(states[0], (Item?)new Item(value))]);
+                await (during?.Invoke() ?? Task.CompletedTask);
+                return value;
             },
+            key);
+
+    private static Task<Item?> CallAsync(RoutedNode node, bool batch, Func<string> make) => CallAsync(node, batch, () => Task.FromResult(make()), Key);
+
+    // A get-or-add of one key, alone or as a batch.
+    private static async Task<Item?> CallAsync(RoutedNode node, bool batch, Func<Task<string>> make, string key)
+    {
+        if (!batch)
+        {
+            return await node.Cache.GetOrAddAsync(key, async _ => new Item(await make()), cancellationToken: Ct);
+        }
+
+        var made = await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            [KeyValuePair.Create(new CacheKey(key), key)],
+            async (states, _) => [KeyValuePair.Create(states.Single(), (Item?)new Item(await make()))],
             Ct);
         return made.Single().Value;
     }
@@ -409,7 +527,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         return await key.HeldAsync(RecordSide.Src) ?? await key.HeldAsync(RecordSide.Dst);
     }
 
-    private RoutedNode Node(InstanceMoveRig rig, int cap, IInstanceMoveRuntime? runtime = null)
+    private RoutedNode Node(InstanceMoveRig rig, int cap, IInstanceMoveRuntime? runtime = null, bool noOrigin = false, bool durable = false)
     {
         var source = new Dictionary<string, Item>(StringComparer.Ordinal);
         var registration = new RouterCacheRegistration<Item>
@@ -419,7 +537,7 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
             Source = new FakeBackend(source, Clock),
             RedisKey = key => key,
             LocalCap = TimeSpan.FromSeconds(cap),
-            KeyMove = new KeyMoveBinding<Item>(ItemCodec.Instance, ItemCodec.Instance, key => key, key => rig.Kit.LibraryPrefix + key, false),
+            KeyMove = new KeyMoveBinding<Item>(ItemCodec.Instance, ItemCodec.Instance, key => key, key => rig.Kit.LibraryPrefix + key, noOrigin) { Durable = durable },
         };
         var core = new RouterCore(Clock, TestSettings.Of(_ => true, groups: rig.Kit.Group), NullLogger.Instance);
         var routed = new RoutedCache<Item>(core, registration);

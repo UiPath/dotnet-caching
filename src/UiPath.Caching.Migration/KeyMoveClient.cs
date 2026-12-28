@@ -48,8 +48,6 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
     public bool NoFallback => Moving;
 
-    public bool KeepsStoredOnFill => true;
-
     public bool NoOrigin => _p.NoOrigin;
 
     public IReadOnlyCollection<string> InFlightKeys => _retries.GetOutstandingKeys();

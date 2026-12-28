@@ -69,9 +69,9 @@ public sealed class CacheSurfaceRulesTests : RouterTestBase
         (await cache.RemoveAsync("a", Ct)).Should().BeTrue();
         (await cache.GetAsync("a", Ct)).Should().BeNull();
 
-        target.Writes.Should().BeGreaterThanOrEqualTo(3);
+        (target.Writes + target.Creates).Should().BeGreaterThanOrEqualTo(3);
         target.Removes.Should().Be(1);
-        other.Writes.Should().Be(0);
+        (other.Writes, other.Creates).Should().Be((0, 0));
         other.Removes.Should().Be(0);
         other.Reads.Should().Be(0);
         target.LastDeadline.Should().NotBeNull();

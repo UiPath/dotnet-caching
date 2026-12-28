@@ -36,6 +36,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
         }
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<AddResult> TryCreateAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         try
@@ -51,7 +52,7 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
     public ValueTask<WriteResult> FillAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken) =>
         _inPlaceSource is not null
             ? FillInPlaceAsync(key, value, deadline, stored, cancellationToken)
-            : SetAsync(key, value, deadline, cancellationToken);
+            : FillLegacyAsync(key, value, deadline, stored, cancellationToken);
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
@@ -91,16 +92,40 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
         }
     }
 
+    private static WriteResult FillResult(AddResult result) => result.Outcome switch
+    {
+        AddOutcome.Added => WriteOutcome.Committed,
+        AddOutcome.Exists or AddOutcome.NotSent => WriteOutcome.NotSent,
+        _ => new WriteResult(WriteOutcome.Unknown, result.SettleWithin),
+    };
+
+    private static void KeepWinner(FillBox<T>? stored, PathRead<T> winner)
+    {
+        if (stored is null)
+        {
+            return;
+        }
+
+        stored.Lost = true;
+        stored.Stored = winner.Value;
+        stored.CachedNull = winner.Kind == ReadOutcome.Found && winner.Value is null;
+        stored.StoredExpiration = winner.Expiration;
+    }
+
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<PathRead<T>> ReadLegacyAsync(string key, CancellationToken cancellationToken)
+    private async ValueTask<PathRead<T>> ReadLegacyAsync(string key, CancellationToken cancellationToken) =>
+        InterpretValue(await ReadSourceAsync(key, cancellationToken).ConfigureAwait(false));
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<SourceRead<T>> ReadSourceAsync(string key, CancellationToken cancellationToken)
     {
         try
         {
-            return InterpretValue(await source.GetAsync(key, cancellationToken).ConfigureAwait(false));
+            return await source.GetAsync(key, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            return PathRead<T>.Of(ReadOutcome.Unavailable);
+            return SourceRead<T>.Unavailable;
         }
     }
 
@@ -131,23 +156,35 @@ internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider c
             : PathRead<T>.Of(ReadOutcome.Absent);
     }
 
+    // Another client writes the key with no event, so only the create tells that it did.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteResult> FillLegacyAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken)
+    {
+        var result = await TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+        if (result.Outcome != AddOutcome.Exists)
+        {
+            return FillResult(result);
+        }
+
+        var held = await ReadSourceAsync(key, cancellationToken).ConfigureAwait(false);
+        if (held.Kind == ReadOutcome.Unreadable || (held is { Kind: ReadOutcome.Found, Value: null } && !cacheNulls))
+        {
+            // Every read of such a row is a miss, so one that stays would run the generator on every call.
+            return await SetAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+        }
+
+        KeepWinner(stored, InterpretValue(held));
+        return WriteOutcome.NotSent;
+    }
+
     private async ValueTask<WriteResult> FillInPlaceAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? stored, CancellationToken cancellationToken)
     {
         var result = await TryCreateAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == AddOutcome.Exists && stored is not null)
         {
-            stored.Lost = true;
-            var winner = await ReadAsync(key, cancellationToken).ConfigureAwait(false);
-            stored.Stored = winner.Value;
-            stored.CachedNull = winner.Kind == ReadOutcome.Found && winner.Value is null;
-            stored.StoredExpiration = winner.Expiration;
+            KeepWinner(stored, await ReadAsync(key, cancellationToken).ConfigureAwait(false));
         }
 
-        return result.Outcome switch
-        {
-            AddOutcome.Added => WriteOutcome.Committed,
-            AddOutcome.Exists or AddOutcome.NotSent => WriteOutcome.NotSent,
-            _ => new WriteResult(WriteOutcome.Unknown, result.SettleWithin),
-        };
+        return FillResult(result);
     }
 }
