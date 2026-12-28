@@ -629,10 +629,16 @@ internal sealed partial class KeyMoveHashClient<T>
                 case HashPromotionStatus.Unavailable:
                     return (WriteOutcome.NotSent, false, false);
             }
+
+            await WaitForMoverAsync(promoted.Status, attempt, cancellationToken).ConfigureAwait(false);
         }
 
         return await AfterLastAttemptAsync(key, reverse, cancellationToken).ConfigureAwait(false);
     }
+
+    // A mover deletes the source a moment after it published the copy, later for a large hash. An attempt made at once would meet both again. A promotion that ended another way is tried again at once.
+    private Task WaitForMoverAsync(HashPromotionStatus status, int attempt, CancellationToken cancellationToken) =>
+        status == HashPromotionStatus.Changing && attempt + 1 < MaxEnsureAttempts ? Task.Delay(_options.SourceDeletePoll, _p.Clock, cancellationToken) : Task.CompletedTask;
 
     private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> AfterLastAttemptAsync(string key, bool reverse, CancellationToken cancellationToken) =>
         reverse && await IsMovedBackAsync(key, cancellationToken).ConfigureAwait(false)

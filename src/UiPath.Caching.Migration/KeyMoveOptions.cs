@@ -52,6 +52,9 @@ internal sealed record KeyMoveOptions
 
     public TimeSpan AdmissionPoll { get; init; } = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>How long a write waits before it asks again for a hash whose copy is published and whose source is not deleted yet.</summary>
+    public TimeSpan SourceDeletePoll { get; init; } = TimeSpan.FromMilliseconds(50);
+
     /// <summary>The longest a marked set may wait before the script refuses it: its deadline on the server's clock, counted from the client's.</summary>
     public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
