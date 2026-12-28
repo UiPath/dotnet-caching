@@ -223,7 +223,7 @@ internal sealed partial class MultilayerHashCache
             if (!_background.FillIntact(options.CacheKey.Name, fill))
             {
                 _background.FillSuperseded();
-                DropLocal(options.CacheKey.Name, local.Entry!);
+                DropFilled(options.CacheKey.Name, local.Entry!);
                 Returned(options.CacheKey.Name, local.Pending, 0);
                 return false;
             }
@@ -235,7 +235,7 @@ internal sealed partial class MultilayerHashCache
             if (counted.Existed)
             {
                 // The stored hash is not the one kept ahead of the write: dropped, so the next read takes it from the inner tier.
-                DropLocal(options.CacheKey.Name, local.Entry!);
+                DropFilled(options.CacheKey.Name, local.Entry!);
                 return true;
             }
 
@@ -260,4 +260,12 @@ internal sealed partial class MultilayerHashCache
             }
         }
     }
+
+    /// <summary>The hash kept ahead of a fill is not in the inner tier: it goes, and what merges made of it. A whole write since is not made of it and stays; none comes between in the key's local turn.</summary>
+    private void DropFilled(string name, object filled) =>
+        ApplyLocal(name, (Cache: this, Name: name, Filled: filled), static s =>
+        {
+            s.Cache.DropReplacement(s.Name, s.Filled, renewed: false);
+            return true;
+        });
 }
