@@ -154,7 +154,7 @@ public class RedisConfigurationOptionsProviderTests
 
         provider.ReapplyDerivedBounds(config);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=6");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=6");
     }
 
     [Fact]
