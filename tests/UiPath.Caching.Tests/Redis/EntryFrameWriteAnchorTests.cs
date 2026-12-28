@@ -406,7 +406,7 @@ public sealed partial class EntryFrameWriteAnchorTests(RedisContainerFixture fix
                 fill.Outcome.Should().Be(FillOutcome.Added);
                 return fill.Expiration;
             case Call.ManyFill:
-                var many = await ((IFillManyTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], instant, Windowed, Ct);
+                var many = await ((IFillTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], instant, Windowed, Ct);
                 many[0].Outcome.Should().Be(FillOutcome.Added);
                 return many[0].Expiration;
             case Call.SetIfChangedAbsent or Call.SetIfChangedHeld:

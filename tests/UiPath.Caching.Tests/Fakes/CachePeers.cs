@@ -534,7 +534,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     }
 
     /// <summary>The inner tier of a node over the shared store: counts its reads, can hold or fail them, and reports a connection state the test sets.</summary>
-    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillManyTier, IFencedFillTier, IFrameTier, IStaleCopyTier, IReplayTier, IAnchoredTier
+    internal class NodeInner : DispatchProxy, IConnectionState, ISharedTier, IMigrationCache, IStampedTier, IFillTier, IFrameTier, IStaleCopyTier, IReplayTier, IAnchoredTier
     {
         private static readonly MethodInfo ReadOne = typeof(NodeInner).GetMethod(nameof(ReadOneAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
         private static readonly MethodInfo ReadMany = typeof(NodeInner).GetMethod(nameof(ReadManyAsync), BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -654,7 +654,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public Func<CacheKey, (long GraceMilliseconds, TimeSpan? Remaining)?>? ReadTombstone { get; set; }
 
-        bool IFencedFillTier.IsFenced => Fenced;
+        bool IFillTier.IsFenced => Fenced;
 
         public TestSignal Changed { get; } = new();
 
@@ -838,7 +838,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         ValueTask<FillResult<T>> IAnchoredTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
             where T : default =>
-            ((IFencedFillTier)this).TryFillAfterAsync(cacheKey, value, expiration, generatorElapsed, policy, token);
+            ((IFillTier)this).TryFillAfterAsync(cacheKey, value, expiration, generatorElapsed, policy, token);
 
         ValueTask<FillResult<T>[]> IAnchoredTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, TimeSpan? generatorElapsed, CancellationToken token)
             where T : default =>
@@ -883,10 +883,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return entry.Found ? new SnapshotRead<T>(SnapshotOutcome.Found, entry) : new SnapshotRead<T>(SnapshotOutcome.Absent, null);
         }
 
-        ValueTask<FillResult<T>> IFencedFillTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
+        ValueTask<FillResult<T>> IFillTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
             where T : default
         {
-            Record(nameof(IFencedFillTier.TryFillAfterAsync), policy);
+            Record(nameof(IFillTier.TryFillAfterAsync), policy);
             GeneratorAges.Enqueue(generatorElapsed);
             return RemovedDuringFill(cacheKey, generatorElapsed) ? new(new FillResult<T>(FillOutcome.Removed, default)) : FillOneAsync(cacheKey, value);
         }
@@ -926,10 +926,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return won ? StampedWrite.Won : StampedWrite.Lost;
         }
 
-        async ValueTask<FillResult<T>[]> IFillManyTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed)
+        async ValueTask<FillResult<T>[]> IFillTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed)
             where T : default
         {
-            Record(nameof(IFillManyTier.TryFillManyAsync), policy);
+            Record(nameof(IFillTier.TryFillManyAsync), policy);
             Interlocked.Increment(ref _fillBatches);
             if (generatorElapsed is { } age)
             {

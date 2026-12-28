@@ -223,7 +223,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     public async Task The_fill_refuses_a_tombstone_younger_than_its_generator_and_replaces_an_older_one(bool scripts)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var fenced = (IFencedFillTier)(await Node("a", scripts, Grace)).Provider.CreateCache();
+        var fenced = (IFillTier)(await Node("a", scripts, Grace)).Provider.CreateCache();
         var (young, old, plain, held) = ($"it-{Guid.NewGuid():N}", $"it-{Guid.NewGuid():N}", $"it-{Guid.NewGuid():N}", $"it-{Guid.NewGuid():N}");
         var cache = (ICache)fenced;
         foreach (var key in new[] { young, old, plain })
@@ -259,7 +259,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var node = (await Node("a", scripts, Grace));
-        var many = (IFillManyTier)node.Provider.CreateCache();
+        var many = (IFillTier)node.Provider.CreateCache();
         var cache = (ICache)many;
         var (removed, absent) = ($"it-{Guid.NewGuid():N}", $"it-{Guid.NewGuid():N}");
         await cache.SetAsync(removed, "old", Ttl, Ct);
@@ -412,7 +412,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     public async Task A_tombstone_with_no_deadline_or_past_its_grace_refuses_the_fill_and_goes_back_to_its_grace(bool scripts, bool persisted)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var fenced = (IFencedFillTier)(await Node("a", scripts, Grace)).Provider.CreateCache();
+        var fenced = (IFillTier)(await Node("a", scripts, Grace)).Provider.CreateCache();
         var cache = (ICache)fenced;
         var key = $"it-{Guid.NewGuid():N}";
         await cache.SetAsync(key, "old", Ttl, Ct);
@@ -446,7 +446,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
 
         // The generator had run 30 ms when the fill was made and the removal is 300 ms old, so the removal is the older: the fill would replace it. The time the answer takes, 5 s by the clock the fill sees, passes after the fill has been sent.
         fenced.AfterFillRead = () => clock.Advance(TimeSpan.FromSeconds(5));
-        var result = await ((IFencedFillTier)fenced).TryFillAfterAsync<string>(key, "v", clock.ToDateTimeOffset(Ttl), TimeSpan.FromMilliseconds(30), null, Ct);
+        var result = await ((IFillTier)fenced).TryFillAfterAsync<string>(key, "v", clock.ToDateTimeOffset(Ttl), TimeSpan.FromMilliseconds(30), null, Ct);
 
         result.Outcome.Should().Be(FillOutcome.Removed, "by the time the answer came the generator had run longer than the tombstone had lived");
     }

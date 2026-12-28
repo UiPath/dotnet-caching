@@ -3,7 +3,7 @@ using System.Reflection;
 namespace UiPath.Caching.Tests.Fakes;
 
 /// <summary>An inner cache that also fills several keys in one call; its <see cref="ICache"/> members go to the substitute behind it.</summary>
-internal class FillManyInner : DispatchProxy, IFillManyTier
+internal class FillManyInner : DispatchProxy, IFillTier
 {
     private ICache _target = default!;
 
@@ -12,6 +12,8 @@ internal class FillManyInner : DispatchProxy, IFillManyTier
 
     /// <summary>What each key of a call answers; every key is added when none is set.</summary>
     public Func<CacheKey[], object?[], CancellationToken, FillOutcome[]>? Answer { get; set; }
+
+    public bool IsFenced => false;
 
     public static ICache Wrap(ICache target, out FillManyInner many)
     {
@@ -32,6 +34,9 @@ internal class FillManyInner : DispatchProxy, IFillManyTier
         var outcomes = Answer?.Invoke(keys, Array.ConvertAll(entries, e => (object?)e.Value), token) ?? Array.ConvertAll(keys, _ => FillOutcome.Added);
         return new(Array.ConvertAll(outcomes, o => new FillResult<T>(o, default)));
     }
+
+    public ValueTask<FillResult<T>> TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token) =>
+        throw new NotSupportedException("The tier is not fenced.");
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {

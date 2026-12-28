@@ -2,7 +2,7 @@ using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : IFillManyTier
+internal sealed partial class RedisCache
 {
     public ValueTask<FillResult<T>[]> TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed = null) =>
         TryFillManyCoreAsync(entries, expiration, policy, generatorElapsed, default, token);

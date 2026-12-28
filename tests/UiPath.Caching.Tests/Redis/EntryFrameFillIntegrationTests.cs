@@ -205,7 +205,7 @@ public sealed class EntryFrameFillIntegrationTests(RedisContainerFixture fixture
         var (idB, keyB) = NewKey();
         await StoreExpiredAsync(node, idA, keyA, "old", Expired.ByFrame);
         var fresh = await StoreFreshAsync(node, idB, keyB, "kept");
-        var filled = await ((IFillManyTier)node.Redis).TryFillManyAsync([new(keyA, "new"), new KeyValuePair<CacheKey, string?>(keyB, "new")], Now + Life, Windowed, Ct);
+        var filled = await ((IFillTier)node.Redis).TryFillManyAsync([new(keyA, "new"), new KeyValuePair<CacheKey, string?>(keyB, "new")], Now + Life, Windowed, Ct);
 
         filled[0].Outcome.Should().Be(FillOutcome.Added);
         filled[1].Outcome.Should().Be(FillOutcome.Existed);
@@ -512,7 +512,7 @@ public sealed class EntryFrameFillIntegrationTests(RedisContainerFixture fixture
                 fill.Outcome.Should().Be(FillOutcome.Added);
                 return fill.Expiration;
             case Call.ManyFill:
-                var many = await ((IFillManyTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], instant, Windowed, Ct);
+                var many = await ((IFillTier)node.Redis).TryFillManyAsync([new KeyValuePair<CacheKey, string?>(key, "v")], instant, Windowed, Ct);
                 many[0].Outcome.Should().Be(FillOutcome.Added);
                 return many[0].Expiration;
             case Call.FencedFill:

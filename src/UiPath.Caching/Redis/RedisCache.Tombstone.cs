@@ -2,7 +2,7 @@ using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : IFencedFillTier
+internal sealed partial class RedisCache : IFillTier
 {
     /// <summary>Persists the key unless it holds a tombstone, in one step.</summary>
     private const string PersistUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PERSIST', KEYS[1])";

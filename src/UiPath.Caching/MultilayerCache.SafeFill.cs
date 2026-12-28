@@ -150,7 +150,7 @@ internal sealed partial class MultilayerCache
         }
 
         return elapsed is { } age
-            ? ((IFencedFillTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, age, policy, options.Token)
+            ? ((IFillTier)_innerCache).TryFillAfterAsync<T>(options.CacheKey, value, options.Expiration, age, policy, options.Token)
             : _innerCache.TryFillAsync<T>(options.CacheKey, value, options.Expiration, policy, options.Token);
     }
 
@@ -264,7 +264,7 @@ internal sealed partial class MultilayerCache
     /// <summary>The keys of a batch in one call when the inner tier takes one, each on its own otherwise; a key that changed since its generator started is left out.</summary>
     private async ValueTask<FillResult<T>[]> TryFillEachAsync<T>(CacheEntryValue<T>[] entries, Dictionary<string, long> watched, CachePolicy policy, CancellationToken token)
     {
-        if (_innerCache is not IFillManyTier many)
+        if (_innerCache is not IFillTier many)
         {
             var fills = new Task<FillResult<T>>[entries.Length];
             for (var i = 0; i < entries.Length; i++)

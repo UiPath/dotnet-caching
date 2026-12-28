@@ -50,7 +50,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
     {
         _innerCache = innerCache;
         _sharesObservedClock = ReferenceEquals((innerCache as IFrameTier)?.ObservedClock, clock);
-        _fencedInner = innerCache is IFencedFillTier { IsFenced: true };
+        _fencedInner = innerCache is IFillTier { IsFenced: true };
         _anchoredInner = innerCache as IAnchoredTier;
         var cacheKeyStrategy = _multiLayerCacheOptions.CacheKeyStrategy ?? new DefaultCacheKeyStrategy();
         var topicKeyStrategy = _multiLayerCacheOptions.TopicKeyStrategy ?? new DefaultTopicKeyStrategy(cacheOptions.Separator);
