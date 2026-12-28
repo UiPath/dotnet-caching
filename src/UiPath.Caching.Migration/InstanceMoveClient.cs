@@ -44,6 +44,9 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public bool NoFallback => Moving;
 
+    // A read of a pending state runs under the state it leaves, or under its own committed form once the controls hold it.
+    public bool TwoCopies => _runtime.State(_group) is { } state && (ReadsBothCopies(state) || (InstanceAdmission.ReadState(state) is { } read && ReadsBothCopies(read)));
+
     public bool KeepsStoredOnFill => true;
 
     public bool NoOrigin => _cache.NoOrigin;
@@ -60,6 +63,8 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             while (true)
             {
                 RedisValue? bytes = null;
+                StateRecord? under = null;
+                WitnessReadFailures? failures = null;
                 var view = _runtime.State(_group);
                 var behind = _refused.Holds(view);
                 if (!behind)
@@ -71,16 +76,16 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
                     }
                     else
                     {
-                        var state = _refused.ReadUnder(view, admission.State);
-                        var failures = FailuresFor(state);
-                        bytes = await ReadBytesAsync(logical, state, failures, cancellationToken).ConfigureAwait(false);
-                        behind = NoteRefused(state, failures);
+                        under = _refused.ReadUnder(view, admission.State);
+                        failures = FailuresFor(under);
+                        bytes = await ReadBytesAsync(logical, under, failures, cancellationToken).ConfigureAwait(false);
+                        behind = NoteRefused(under, failures);
                     }
                 }
 
                 if (bytes is { } read)
                 {
-                    return Interpret(read);
+                    return WithEvidence(Interpret(read), under, failures);
                 }
 
                 if (caughtUp || !behind)
@@ -122,11 +127,11 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             return RemoveAsync(key, cancellationToken);
         }
 
-        return WriteAsync(key, _codec.Encode(value), deadline, fill: false, cancellationToken);
+        return WriteAsync(key, _codec.Encode(value), deadline, cancellationToken);
     }
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
-        WriteAsync(key, RedisValue.Null, null, fill: false, cancellationToken);
+        WriteAsync(key, RedisValue.Null, null, cancellationToken);
 
     internal static void RequireOwnConnections(IInstanceMoveRuntime runtime)
     {
@@ -148,6 +153,9 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     private static bool ReadsBothCopies(StateRecord state) =>
         state.State != KeyMoveStates.Off && (state.Direction == MoverPasses.Reverse || state.State is KeyMoveStates.Copying or KeyMoveStates.Copied);
+
+    private static PathRead<T> WithEvidence(PathRead<T> read, StateRecord? under, WitnessReadFailures? failures) =>
+        read.Kind == ReadOutcome.Found || failures is null ? read : read with { Evidence = failures.MissUnder(under!) };
 
     // A read the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
     private bool MayCatchUp() => _runtime.State(_group) is not null || _runtime.Unanswered(_group);
@@ -265,7 +273,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         };
     }
 
-    private async ValueTask<WriteResult> WriteAsync(string key, RedisValue value, DateTimeOffset? deadline, bool fill, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteAsync(string key, RedisValue value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         using var admission = _runtime.Admit(_group);
         if (admission is null)
@@ -277,11 +285,6 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         if (deadline is { } at)
         {
             var left = (long)Math.Ceiling((at - _clock.GetUtcNow()).TotalMilliseconds);
-            if (left <= 0 && fill)
-            {
-                return WriteOutcome.NotSent;
-            }
-
             if (left <= 0)
             {
                 value = RedisValue.Null;
@@ -292,10 +295,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             }
         }
 
-        var writer = _runtime.Writer;
-        var result = await (fill
-            ? writer.FillAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken)
-            : writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken)).ConfigureAwait(false);
+        var result = await _runtime.Writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken).ConfigureAwait(false);
         return _steps.Typed(key, result, admission);
     }
 }

@@ -22,6 +22,9 @@ internal interface IPathClient<T>
     /// <summary>The group's keys are moving: the client runs key move forms.</summary>
     bool Moving => false;
 
+    /// <summary>A read of the client may compare the two copies of an instance move.</summary>
+    bool TwoCopies => false;
+
     /// <summary>The cache has no origin: a value lives in the store alone, so one the store did not take is kept nowhere.</summary>
     bool NoOrigin => false;
 

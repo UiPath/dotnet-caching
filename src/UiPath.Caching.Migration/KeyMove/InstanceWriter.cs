@@ -144,6 +144,51 @@ internal sealed class InstanceWriter
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
         WriteAsync(new WriteRequest(group, logical, cache, adopted, value, lifetime), onlyIfAbsent: true, cancellationToken);
 
+    /// <summary>
+    /// Stores a generated value, or the hash effect when there is one, in a two-copy state: one conditional command on the side where the state's writes put a value. The key must still be as the read before the generator saw it.
+    /// It adds no token and no witness on its own side, so it retires no proof of a delete there. While the other side has a token with no witness, a failover of that side could bring its old copy back unseen, so its delete is proven first,
+    /// which retires the proven tokens of that side once they are due: a key that is only filled would else grow its token set to the cap.
+    /// </summary>
+    internal async Task<InstanceWriteResult> FillCopiesAsync(FillTarget target, RedisValue value, InstanceHashEffect? hash, long lifetime, CancellationToken cancellationToken)
+    {
+        var (group, logical, cache, adopted, evidence) = target;
+        if (IsBroken(group, adopted.Id))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ContractBroken);
+        }
+
+        var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, delete: false);
+        if (program == InstanceWriteProgram.Closed)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.StateCloses);
+        }
+
+        if (MoveRefusal(cache, adopted) is { } refused)
+        {
+            return refused;
+        }
+
+        var touches = (Src: evidence.Side == RecordSide.Src || !evidence.OtherProven, Dst: evidence.Side == RecordSide.Dst || !evidence.OtherProven);
+        if (touches.Src && !_breaker.Admits())
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown);
+        }
+
+        if (cache.Durable && WaitKnownToFail(touches))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
+        }
+
+        var call = new WriteCall(group, logical, adopted.Id, hash is null ? value : HashWritten, lifetime, MoveScripts.NewNonce(), cache.Durable ? ReplicaWait : null, Hash: hash);
+        var other = evidence.Side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+        if (!evidence.OtherProven && await DeleteSideAsync(call, other, cancellationToken).ConfigureAwait(false) is { Outcome: not InstanceWriteOutcome.Applied } unproven)
+        {
+            return unproven;
+        }
+
+        return await FillStepAsync(call, evidence, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>The steps of an admitted program. A program with no steps here, <see cref="InstanceWriteProgram.Closed"/> included, throws before any command.</summary>
     internal async Task<InstanceWriteResult> RunAsync(InstanceWriteProgram program, WriteCall call, CancellationToken cancellationToken)
     {
@@ -230,7 +275,7 @@ internal sealed class InstanceWriter
             return refused;
         }
 
-        if (cache.Durable && WaitKnownToFail(program))
+        if (cache.Durable && WaitKnownToFail(InstanceWritePrograms.WaitSides(program)))
         {
             return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
         }
@@ -240,11 +285,8 @@ internal sealed class InstanceWriter
     }
 
     // A WAIT known to fail would hold the effect's connection for its whole timeout on every durable write, so such a write sends no effect.
-    private bool WaitKnownToFail(InstanceWriteProgram program)
-    {
-        var (src, dst) = InstanceWritePrograms.WaitSides(program);
-        return ReplicaWait is { } wait && ((src && wait.KnownFailing(RecordSide.Src)) || (dst && wait.KnownFailing(RecordSide.Dst)));
-    }
+    private bool WaitKnownToFail((bool Src, bool Dst) sides) =>
+        ReplicaWait is { } wait && ((sides.Src && wait.KnownFailing(RecordSide.Src)) || (sides.Dst && wait.KnownFailing(RecordSide.Dst)));
 
     // The move's cache rules and the source breaker, before any command: a closed state, a pending state, a cache the move refuses, a no-origin cache on hold, an unhealthy source.
     private InstanceWriteResult? Admission(InstanceWriteProgram program, InstanceMoveCacheRequirements cache, StateRecord adopted)
@@ -259,6 +301,19 @@ internal sealed class InstanceWriter
             return _breaker.Admits() ? null : new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown);
         }
 
+        if (MoveRefusal(cache, adopted) is { } refused)
+        {
+            return refused;
+        }
+
+        return InstanceWritePrograms.TouchesSource(program) && !_breaker.Admits()
+            ? new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown)
+            : null;
+    }
+
+    // What the state and the cache's traits refuse, whatever the program: a pending state, a cache the move refuses, a no-origin cache on hold, a cache whose replica wait is missing.
+    private InstanceWriteResult? MoveRefusal(InstanceMoveCacheRequirements cache, StateRecord adopted)
+    {
         if (!adopted.Durable)
         {
             return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.StatePending);
@@ -276,14 +331,52 @@ internal sealed class InstanceWriter
         }
 
         // A cache that must keep its data needs the replica wait after each effect, or a failover loses its only copy.
-        if (moving && cache.MustKeep && ReplicaWait is null)
+        return moving && cache.MustKeep && ReplicaWait is null
+            ? new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ReplicaWaitRequired)
+            : null;
+    }
+
+    // The delete a fill proves on the side it does not fill. The tokens of the filled side stay: the fill adds no newer proof there.
+    private async Task<InstanceWriteResult> DeleteSideAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken)
+    {
+        var room = await RoomAsync(call, cancellationToken, side).ConfigureAwait(false);
+        return room.Full ?? await FinishAsync(call, room, DeleteSideCoreAsync(call, side, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<InstanceWriteResult> DeleteSideCoreAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken) =>
+        await StepAsync(call, side, RedisValue.Null, FirstStep, null, true, cancellationToken).ConfigureAwait(false) ?? InstanceWriteResult.Applied;
+
+    // The conditional command of a fill. It carries no token, so nothing is proven after it; a durable cache waits for the replica as after each effect.
+    private async Task<InstanceWriteResult> FillStepAsync(WriteCall call, FillEvidence evidence, CancellationToken cancellationToken)
+    {
+        var mark = Mark(call, evidence.Side);
+        long reply;
+        try
         {
-            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ReplicaWaitRequired);
+            // The command is not abandoned once sent: a cancellation could not tell a landed fill from one never sent.
+            cancellationToken.ThrowIfCancellationRequested();
+            reply = await _witness.FillCopiesAsync(call.Group, call.Logical, evidence, call.Value, call.Hash, call.Lifetime, Bump(mark: false)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return await FailedAsync(call, ex, evidence.Side, first: true, cancellationToken, SourceProbe.Write, conditional: true).ConfigureAwait(false);
         }
 
-        return InstanceWritePrograms.TouchesSource(program) && !_breaker.Admits()
-            ? new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.SourceDown)
-            : null;
+        if (reply != MoveScripts.Written)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, reply switch
+            {
+                MoveScripts.ExitFenced => InstanceWriteResult.ExitFenced,
+                MoveScripts.IdentityMismatch => InstanceWriteResult.IdentityChanged,
+                MoveScripts.Found => InstanceWriteResult.Existed,
+                MoveScripts.HashScriptsRequired => CheckedMoveResult.HashScriptsRequired,
+                _ => InstanceWriteResult.ConditionNotMet,
+            });
+        }
+
+        return await WaitForReplicaAsync(call, evidence.Side, mark, cancellationToken).ConfigureAwait(false)
+            ? InstanceWriteResult.Applied
+            : new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed);
     }
 
     // PSET or PDEL of a one-copy state, with no identity. Off and done after the sweep keep the cache on one server and wait for no replica.
@@ -482,10 +575,11 @@ internal sealed class InstanceWriter
     // Each step adds a token on its side and a witness on the other, so both sides need room for one more of each before the first step.
     // A concurrent writer can still fill a set between this check and the second step, which then ends Unknown.
     // The same read takes each side's proven tokens once they are due, so the write retires them after its own effects are proven.
-    private async Task<Room> RoomAsync(WriteCall call, CancellationToken cancellationToken)
+    // With a side given, only that side is asked and only its tokens are taken.
+    private async Task<Room> RoomAsync(WriteCall call, CancellationToken cancellationToken, RecordSide? only = null)
     {
-        var source = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Src, call.Id);
-        var destination = _witness.WitnessRoomAsync(call.Group, call.Logical, RecordSide.Dst, call.Id);
+        var source = SideRoomAsync(RecordSide.Src);
+        var destination = SideRoomAsync(RecordSide.Dst);
         try
         {
             await Task.WhenAll(source, destination).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -518,6 +612,9 @@ internal sealed class InstanceWriter
         CountFull(call.Group, src.HasRoom, RecordSide.Src);
         CountFull(call.Group, dst.HasRoom, RecordSide.Dst);
         return new Room(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity), [], []);
+
+        Task<WitnessRoom> SideRoomAsync(RecordSide side) =>
+            only is null || only == side ? _witness.WitnessRoomAsync(call.Group, call.Logical, side, call.Id) : Task.FromResult(new WitnessRoom(true, []));
 
         static RedisValue[] TakenOf(Task<WitnessRoom> room) => room.IsCompletedSuccessfully ? room.Result.Proven : [];
     }

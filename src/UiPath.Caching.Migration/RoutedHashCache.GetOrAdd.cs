@@ -109,7 +109,7 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             HashFields.ValidateForWrite(made);
-            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable, ReadIn = readIn } : null;
+            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable, ReadIn = readIn, Evidence = existing.Read.Evidence } : null;
             try
             {
                 await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);
@@ -141,6 +141,6 @@ internal sealed partial class RoutedHashCache<T>
         }
 
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, deadline);
-        return MutateAsync(key, route, (client, token) => client.FillAsync(key, made, options, box, token), current => current.Generation == mark.Generation && _epoch.Value == mark.Epoch, cancellationToken, box is null ? null : () => box.Lost);
+        return MutateAsync(key, route, (client, token) => client.FillAsync(key, made, options, box, token), current => current.Generation == mark.Generation && _epoch.Value == mark.Epoch, cancellationToken, box is null ? null : () => box.Final);
     }
 }

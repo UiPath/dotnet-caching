@@ -4,7 +4,7 @@ namespace UiPath.Caching.Migration;
 
 // A whole write or delete runs the writer's program of the state. A merge or a field delete needs the whole hash where it lands, so in a two-copy state the
 // source copy is promoted first, or proven absent. When neither holds, the write becomes a whole-key delete for a cache with an origin, which reloads,
-// and is not sent for a cache without one. The fill, the refresh and the life read run on the side that holds the cache.
+// and is not sent for a cache without one. The refresh and the life read run on the side that holds the cache, and the fill has a form of its own in each state.
 internal sealed partial class InstanceMoveHashClient<T>
 {
     private const int PromotionAttempts = 3;
@@ -103,20 +103,34 @@ internal sealed partial class InstanceMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            var effect = new InstanceHashEffect(InstanceHashOp.Replace, Pairs(entries));
-            using var admission = _runtime.Admit(_group);
-            if (admission is null)
+            WriteResult result;
+            string? notStored;
+            using (var admission = _runtime.Admit(_group))
             {
-                return WriteOutcome.NotSent;
+                if (admission is null)
+                {
+                    return WriteOutcome.NotSent;
+                }
+
+                // Under the admitted state, before a path is chosen: a read of two copies holds the fill to its identity, also once the move has ended.
+                notStored = FillNotStored.Refusal(admission.State, stored?.Evidence, BatchFill.None);
+                (result, notStored) = notStored is null
+                    ? await FillUnderAsync(admission, key, new InstanceHashEffect(InstanceHashOp.Replace, Pairs(entries)), life, stored, cancellationToken).ConfigureAwait(false)
+                    : (WriteOutcome.NotSent, notStored);
             }
 
-            if (admission.State is { Direction: not MoverPasses.Reverse, State: KeyMoveStates.Preparing or KeyMoveStates.Switching })
+            if (notStored is not null)
             {
-                var filled = await _runtime.Writer.FillHashAsync(_group, _standardKey(key), _cache, admission.State, effect, life, cancellationToken).ConfigureAwait(false);
-                return _steps.Typed(key, filled, admission);
+                KeyMoveTelemetry.CountFillNotStored(_group, notStored);
             }
 
-            return await FillPlainAsync(key, effect, life, admission, stored, cancellationToken).ConfigureAwait(false);
+            if (stored is not null && notStored == FillNotStored.Overtaken)
+            {
+                // After the unit of the fill has ended, as this read may wait for the node to catch up with the move.
+                KeepWinner(stored, await ReadAsync(key, null, cancellationToken).ConfigureAwait(false));
+            }
+
+            return result;
         }
     }
 
@@ -138,6 +152,16 @@ internal sealed partial class InstanceMoveHashClient<T>
         {
             return await write.ConfigureAwait(false);
         }
+    }
+
+    // What a fill that lost left on the key, for the router to keep.
+    private static void KeepWinner(HashFillBox<T> stored, HashRead<T> winner)
+    {
+        stored.Lost = true;
+        stored.CachedEmpty = winner.Stops;
+        stored.Stored = winner.Kind == ReadOutcome.Found ? winner.Fields : null;
+        stored.StoredExpiration = winner.Expiration;
+        stored.Unreadable = winner.Kind == ReadOutcome.Unreadable;
     }
 
     // What a field write needs first in the state: nothing, a promotion of the source copy, proof that no source copy is left, or a whole-key delete.
@@ -306,6 +330,26 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
     }
 
+    // The form of the state, and the reason a two-copy state did not store the hash. Evidence that was not refused is of this state, so the state has two copies.
+    private async ValueTask<(WriteResult Result, string? NotStored)> FillUnderAsync(
+        InstanceAdmission admission, string key, InstanceHashEffect effect, long life, HashFillBox<T>? stored, CancellationToken cancellationToken)
+    {
+        var state = admission.State;
+        if (stored?.Evidence is { } evidence)
+        {
+            var filled = await _runtime.Writer.FillCopiesAsync(new FillTarget(_group, _standardKey(key), _cache, state, evidence), RedisValue.Null, effect, life, cancellationToken).ConfigureAwait(false);
+            return (_steps.Typed(key, filled, admission), FillNotStored.ReasonOf(filled));
+        }
+
+        if (state is { Direction: not MoverPasses.Reverse, State: KeyMoveStates.Preparing or KeyMoveStates.Switching })
+        {
+            var written = await _runtime.Writer.FillHashAsync(_group, _standardKey(key), _cache, state, effect, life, cancellationToken).ConfigureAwait(false);
+            return (_steps.Typed(key, written, admission), null);
+        }
+
+        return (await FillPlainAsync(key, effect, life, admission, stored, cancellationToken).ConfigureAwait(false), null);
+    }
+
     private async ValueTask<WriteResult> FillPlainAsync(string key, InstanceHashEffect effect, long life, InstanceAdmission admission, HashFillBox<T>? stored, CancellationToken cancellationToken)
     {
         if (_steps.PlainTargetOf(admission, key, cancellationToken) is not { } target)
@@ -334,7 +378,6 @@ internal sealed partial class InstanceMoveHashClient<T>
         return WriteOutcome.NotSent;
     }
 
-    // What a fill that lost left on the key, for the router to keep.
     private async ValueTask KeepWinnerAsync(PlainTarget target, HashFillBox<T>? stored)
     {
         if (stored is null)
@@ -354,10 +397,6 @@ internal sealed partial class InstanceMoveHashClient<T>
             winner = HashRead<T>.Of(ReadOutcome.Unavailable);
         }
 
-        stored.Lost = true;
-        stored.CachedEmpty = winner.Stops;
-        stored.Stored = winner.Kind == ReadOutcome.Found ? winner.Fields : null;
-        stored.StoredExpiration = winner.Expiration;
-        stored.Unreadable = winner.Kind == ReadOutcome.Unreadable;
+        KeepWinner(stored, winner);
     }
 }

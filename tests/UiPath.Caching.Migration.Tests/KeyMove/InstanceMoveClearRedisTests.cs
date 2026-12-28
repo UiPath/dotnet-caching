@@ -94,26 +94,30 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
         }
     }
 
-    private static async Task ClearAsync(InstanceMoveClient<Item> client)
-    {
-        using var held = client.AdmitClear();
-        await client.ClearAsync(client.StartClear(held), Ct);
-    }
-
-    private static InstanceMoveClient<Item> Clearing(InstanceMoveRig rig, IGenerationSource? generations = null)
+    // The runtime of the rig with the key scan of its two servers, which a clear needs.
+    internal static IInstanceMoveRuntime ScanningRuntime(InstanceMoveRig rig, IGenerationSource? generations = null)
     {
         var kit = rig.Kit;
         var src = new InstanceSide(kit.Views, RecordSide.Src, kit.Placement.Names(RecordSide.Src), kit.SrcCapabilities, [kit.LibraryPrefix]);
         var dst = new InstanceSide(kit.Views, RecordSide.Dst, kit.Placement.Names(RecordSide.Dst), kit.DstCapabilities, [kit.LibraryPrefix]);
         var sides = new InstanceMoverSides(src, dst, Primaries, generations ?? kit.Generations, kit.Views.Changes, new InstanceRollWatch());
         var scan = new InstanceKeyScan(sides, new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), count: 1);
-        return new InstanceMoveClient<Item>(kit.Group, rig.Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, new Scanning(rig.Runtime, scan), kit.Time, () => InstanceMoveRig.Settle);
+        return new Scanning(rig.Runtime, scan);
 
         Task<IReadOnlyList<IServer>> Primaries(RecordSide side, CancellationToken cancellationToken)
         {
             var mux = side == RecordSide.Src ? kit.SrcMux : kit.DstMux;
             return Task.FromResult<IReadOnlyList<IServer>>([mux.GetServer(mux.GetEndPoints()[0])]);
         }
+    }
+
+    private static InstanceMoveClient<Item> Clearing(InstanceMoveRig rig, IGenerationSource? generations = null) =>
+        new(rig.Kit.Group, rig.Cache, key => rig.Kit.LibraryPrefix + key, ItemCodec.Instance, ScanningRuntime(rig, generations), rig.Kit.Time, () => InstanceMoveRig.Settle);
+
+    private static async Task ClearAsync(InstanceMoveClient<Item> client)
+    {
+        using var held = client.AdmitClear();
+        await client.ClearAsync(client.StartClear(held), Ct);
     }
 
     // The first replica wait of each key holds until the given number of keys wait at once, so a batch run one delete at a time never finishes.

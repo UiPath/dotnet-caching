@@ -548,7 +548,7 @@ internal sealed partial class RoutedCache<T>
     {
         var local = new LocalKey(_registration.Name, key);
         var mark = _core.Tier.Capture(local, _epoch);
-        var fill = new FillBox<T> { ObservedStale = observation.Read.Stale, ReadIn = observation.Guard.ReadIn };
+        var fill = new FillBox<T> { ObservedStale = observation.Read.Stale, ReadIn = observation.Guard.ReadIn, Evidence = observation.Read.Evidence };
         var guard = observation.Guard;
         if (observation.Read.Kind == ReadOutcome.Unavailable && route.Path == RoutePath.Library)
         {

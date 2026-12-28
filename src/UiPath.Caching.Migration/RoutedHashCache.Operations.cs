@@ -5,7 +5,7 @@ internal sealed partial class RoutedHashCache<T>
     private delegate ValueTask<WriteResult> Command(IHashPathClient<T> client, CancellationToken token);
 
     private static Loaded Unanswered(HashRead<T> read, string[]? fields, Route route) =>
-        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) : read, route, InPlaceUnreadable: read.InPlaceUnreadable);
+        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) with { Evidence = read.Evidence } : read, route, InPlaceUnreadable: read.InPlaceUnreadable);
 
     private static Loaded WithoutAnswer(Route route) => new(HashRead<T>.Of(ReadOutcome.Unavailable), route, NoAnswer: true);
 
@@ -53,11 +53,12 @@ internal sealed partial class RoutedHashCache<T>
             return first.Kind == ReadOutcome.Unavailable ? WithoutAnswer(route) : Unanswered(first, fields, route);
         }
 
-        return await ReadOtherAsync(key, fields, route, first.Kind == ReadOutcome.Unavailable, cancellationToken).ConfigureAwait(false);
+        return await ReadOtherAsync(key, fields, route, first, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<Loaded> ReadOtherAsync(string key, string[]? fields, Route route, bool firstUnavailable, CancellationToken cancellationToken)
+    private async Task<Loaded> ReadOtherAsync(string key, string[]? fields, Route route, HashRead<T> first, CancellationToken cancellationToken)
     {
+        var firstUnavailable = first.Kind == ReadOutcome.Unavailable;
         HashRead<T> second;
         try
         {
@@ -96,7 +97,7 @@ internal sealed partial class RoutedHashCache<T>
 
         // The library just failed, so what the generator makes goes to the source first; the library stays the fallback when the source refuses to send.
         var write = firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead) : route;
-        return Unanswered(second, fields, write);
+        return Unanswered(second with { Evidence = first.Evidence }, fields, write);
     }
 
     private Loaded Answered(HashRead<T> read, Route route)
@@ -109,7 +110,7 @@ internal sealed partial class RoutedHashCache<T>
         return new Loaded(read, route);
     }
 
-    private async ValueTask<WriteOutcome> MutateAsync(string key, Route route, Command command, Func<KeyState, bool>? validate, CancellationToken cancellationToken, Func<bool>? lostFill = null)
+    private async ValueTask<WriteOutcome> MutateAsync(string key, Route route, Command command, Func<KeyState, bool>? validate, CancellationToken cancellationToken, Func<bool>? finalFill = null)
     {
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
@@ -129,7 +130,7 @@ internal sealed partial class RoutedHashCache<T>
                 {
                     return validate is not null && !validate(state)
                         ? WriteOutcome.NotSent
-                        : await SendAsync(key, route, command, state, lostFill, cancellationToken).ConfigureAwait(false);
+                        : await SendAsync(key, route, command, state, finalFill, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -147,14 +148,14 @@ internal sealed partial class RoutedHashCache<T>
         }
     }
 
-    private async ValueTask<WriteOutcome> SendAsync(string key, Route captured, Command command, KeyState state, Func<bool>? lostFill, CancellationToken cancellationToken)
+    private async ValueTask<WriteOutcome> SendAsync(string key, Route captured, Command command, KeyState state, Func<bool>? finalFill, CancellationToken cancellationToken)
     {
         var route = _core.Revalidate(_cutover, captured);
         var client = Client(route);
         var result = await CommandAsync(client, key, route, command, state, cancellationToken).ConfigureAwait(false);
 
-        // A fill that lost to a stored hash was sent and answered: the other client must not write over the winner.
-        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && lostFill?.Invoke() != true && MayFallBack(route))
+        // A fill that lost to a stored hash was sent and answered: the other client must not write over the winner. One held to what two copies showed goes to no client that cannot check it.
+        if (result.Outcome == WriteOutcome.NotSent && !route.Bypass && !route.NoFallback && finalFill?.Invoke() != true && MayFallBack(route))
         {
             // A token cancelled before the library sent anything must not reach the other client: that command would be sent already cancelled.
             cancellationToken.ThrowIfCancellationRequested();

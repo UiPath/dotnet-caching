@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.KeyMove;
+
 namespace UiPath.Caching.Migration;
 
 /// <summary>Where a hash fill that lost leaves the hash that was stored, so the router keeps that one.</summary>
@@ -11,6 +13,12 @@ internal sealed class HashFillBox<T>
 
     /// <summary>The <c>QuietRun</c> of the client from before the read that missed; null when nobody knows it.</summary>
     public string? ReadIn { get; init; }
+
+    /// <summary>What the read before the generator saw, when it compared the two copies of an instance move; null for a read of one copy.</summary>
+    public FillEvidence? Evidence { get; init; }
+
+    /// <summary>No other client may take this fill, as none can hold it to what the read saw or to the winner.</summary>
+    public bool Final => Lost || Evidence is not null;
 
     /// <summary>The fill deleted the in-place hash, so it is not without effect even when it stores nothing.</summary>
     public bool DeletedSource { get; set; }
