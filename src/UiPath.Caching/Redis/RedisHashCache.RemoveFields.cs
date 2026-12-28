@@ -22,25 +22,37 @@ internal sealed partial class RedisHashCache
     }
 
     /// <summary>Every batch takes the write count with its fields: the next write starts another epoch, so no copy that missed the removal, or a part of one that failed, is one write behind it, and a hash left without fields is gone.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> DeleteFieldsCoreAsync(RedisKey redisKey, string[] fields, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var fieldsPerCommand = NamedFieldsPerCommand;
-        var pending = new List<Task<long>>((fields.Length + fieldsPerCommand - 1) / fieldsPerCommand);
-        for (var start = 0; start < fields.Length; start += fieldsPerCommand)
+        if (fields.Length <= fieldsPerCommand)
         {
-            var count = Math.Min(fieldsPerCommand, fields.Length - start);
-            var chunk = new RedisValue[count + 1];
-            for (var i = 0; i < count; i++)
-            {
-                chunk[i] = fields[start + i];
-            }
+            await DeleteChunkAsync(redisKey, fields, 0, fields.Length).ConfigureAwait(false);
+            return true;
+        }
 
-            chunk[count] = KnownFieldNames.VersionKey;
-            pending.Add(Database.HashDeleteAsync(redisKey, chunk, CommandFlags.DemandMaster));
+        var pending = new Task<long>[1 + ((fields.Length - 1) / fieldsPerCommand)];
+        for (var i = 0; i < pending.Length; i++)
+        {
+            var start = i * fieldsPerCommand;
+            pending[i] = DeleteChunkAsync(redisKey, fields, start, Math.Min(fieldsPerCommand, fields.Length - start));
         }
 
         await Task.WhenAll(pending).ConfigureAwait(false);
         return true;
+    }
+
+    private Task<long> DeleteChunkAsync(RedisKey redisKey, string[] fields, int start, int count)
+    {
+        var chunk = new RedisValue[count + 1];
+        for (var i = 0; i < count; i++)
+        {
+            chunk[i] = fields[start + i];
+        }
+
+        chunk[count] = KnownFieldNames.VersionKey;
+        return Database.HashDeleteAsync(redisKey, chunk, CommandFlags.DemandMaster);
     }
 }

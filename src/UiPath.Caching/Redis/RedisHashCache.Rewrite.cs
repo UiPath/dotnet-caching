@@ -40,9 +40,16 @@ internal sealed partial class RedisHashCache
             return;
         }
 
+        // A projection capturing the key would allocate a closure even when the read had nothing to rewrite.
+        var offers = new FormatMigrator.OfferKey[claimed.Count];
+        for (var i = 0; i < claimed.Count; i++)
+        {
+            offers[i] = new FormatMigrator.OfferKey(this, key.Append((RedisKey)("\0" + claimed[i].Field)));
+        }
+
         migration.Migrator.EnqueueClaimed(
             MetricCache,
-            [.. claimed.Select(c => new FormatMigrator.OfferKey(this, key.Append((RedisKey)("\0" + c.Field))))],
+            offers,
             bytes,
             (Self: this, Key: key, Claimed: claimed, rewrites.Target, Migration: migration),
             static s =>

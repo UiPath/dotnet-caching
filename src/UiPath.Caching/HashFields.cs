@@ -27,7 +27,7 @@ internal static class HashFields
         }
     }
 
-    internal static void ValidateFieldsForRead(ICollection<string> fields)
+    internal static void ValidateFieldsForRead(string[] fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
         foreach (var key in fields)
