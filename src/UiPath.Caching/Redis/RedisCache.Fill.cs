@@ -130,6 +130,11 @@ internal sealed partial class RedisCache
         };
     }
 
+    /// <summary>Whether a fill takes the fill script. Under a fail-safe window a key outlives its frame, so a refill meets the expired frame, and its SET NX would lose and cost a second round trip. Any other missed key is absent or, for a short time after a removal, a tombstone. It goes as SET NX, since a script costs the client and Redis more.</summary>
+    private static bool FillsByScript<TFormat>(TFormat format)
+        where TFormat : struct, IValueFormat =>
+        format.Frame.Window > TimeSpan.Zero;
+
     /// <summary>Null when the tombstone changed since it was read, for another attempt.</summary>
     private static async ValueTask<FillRaw?> SettleTombstoneAsync<TDeadline>(RedisCache self, RedisKey key, FillRaw held, RedisValue serialized, TDeadline until)
         where TDeadline : struct, IWriteDeadline
@@ -311,8 +316,8 @@ internal sealed partial class RedisCache
                     serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom, format.Frame.Stamps ? fence.Age(this) : default).Stored;
                 }
 
-                // Scripts off: one plain NX, which a win answers as a write does. Null is a command the pipeline gave up on, which is not a loss.
-                var plain = !RewriteScriptsOn;
+                // One plain NX, which a win answers as a write does. Null is a command the pipeline gave up on, which is not a loss.
+                var plain = !RewriteScriptsOn || !FillsByScript(format);
                 bool? won = plain
                     ? await _atMostOnceWrite.ExecuteAsync(
                         [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool?> (s, token) =>

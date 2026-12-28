@@ -167,30 +167,69 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         _ = _batch.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
     }
 
-    [Fact]
-    public async Task A_batch_of_one_key_with_default_options_is_one_script()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_fill_of_one_absent_key_is_one_set_nx_and_sends_no_script_or_transaction(bool tombstones, bool inBatch)
     {
         _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _options.RemoveTombstone = tombstones ? TimeSpan.FromSeconds(30) : null;
+        Sets(_redisFirst, Task.FromResult(true));
+        _database.StringSetAsync(_redisFirst, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(true);
+
+        var result = await FillOneAsync(inBatch);
+
+        result.Outcome.Should().Be(FillOutcome.Added);
+        _ = (inBatch ? _batch : (IDatabaseAsync)_database).Received(1).StringSetAsync(_redisFirst, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster);
+        await _database.DidNotReceiveWithAnyArgs().ScriptEvaluateAsync(default(string)!, default, default, default);
+        _database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fill_of_one_key_under_a_fail_safe_window_is_one_script_and_sends_no_set_nx(bool inBatch)
+    {
+        UseScripts(true);
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromResult(NoReply));
 
-        var results = await Sut.TryFillManyAsync<string>([new("first", "a")], _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var result = await FillOneAsync(inBatch);
 
-        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
+        result.Outcome.Should().Be(FillOutcome.Added);
         await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
         _database.DidNotReceiveWithAnyArgs().CreateBatch(default);
         await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
         _database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fill_of_one_key_that_lost_its_set_nx_adopts_the_stored_value(bool inBatch)
+    {
+        _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        Sets(_redisFirst, Task.FromResult(false));
+        _database.StringSetAsync(_redisFirst, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(false);
+        _transaction.StringGetAsync(_redisFirst, Arg.Any<CommandFlags>()).Returns(Task.FromResult<RedisValue>("\"stored\""u8.ToArray()));
+
+        var result = await FillOneAsync(inBatch);
+
+        result.Outcome.Should().Be(FillOutcome.Existed);
+        result.Existing.Should().Be("stored");
+        await _database.DidNotReceiveWithAnyArgs().ScriptEvaluateAsync(default(string)!, default, default, default);
+    }
+
     [Fact]
     public async Task A_first_fill_script_the_server_replies_to_with_an_error_falls_back_to_set_nx_for_good()
     {
-        _options.ReadScriptsEnabled = true;
+        UseScripts(true);
         ScriptThrows(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unsupported by this proxy"));
         _database.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(true);
 
-        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
-        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
 
         first.Outcome.Should().Be(FillOutcome.Added);
         second.Outcome.Should().Be(FillOutcome.Added);
@@ -209,7 +248,7 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     [InlineData("CLUSTERDOWN The cluster is down")]
     public async Task A_first_fill_script_that_gets_no_reply_or_a_transient_one_keeps_fill_scripts_on(string failure)
     {
-        _options.ReadScriptsEnabled = true;
+        UseScripts(true);
         Exception error = failure switch
         {
             "timeout" => new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent),
@@ -220,8 +259,8 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(Task.FromException<RedisResult>(error), Task.FromResult(NoReply));
 
-        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
-        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
 
         first.Outcome.Should().Be(FillOutcome.Failed);
         second.Outcome.Should().Be(FillOutcome.Added);
@@ -232,12 +271,12 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     [Fact]
     public async Task A_fill_script_that_fails_after_one_succeeded_does_not_fall_back_to_set_nx()
     {
-        _options.ReadScriptsEnabled = true;
+        UseScripts(true);
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(Task.FromResult(NoReply), Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down")));
 
-        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
-        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
 
         first.Outcome.Should().Be(FillOutcome.Added);
         second.Outcome.Should().Be(FillOutcome.Failed);
@@ -348,6 +387,11 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
 
     private async Task<FillResult<string>[]> FillAsync() =>
         await Sut.TryFillManyAsync<string>([new("first", "a"), new("second", "b")], _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
+
+    private async Task<FillResult<string>> FillOneAsync(bool inBatch) =>
+        inBatch
+            ? (await Sut.TryFillManyAsync<string>([new("first", "a")], _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken))[0]
+            : await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
 
     private sealed class OpenFrameWrites : IEntryFrameWrites
     {
