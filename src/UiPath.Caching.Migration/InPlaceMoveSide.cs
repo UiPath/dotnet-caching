@@ -24,7 +24,7 @@ internal sealed class InPlaceMoveSide<T> : IMoveSide<T>
         _layout = layout;
         _cacheNulls = cacheNulls;
         Codec = layout is null ? codec : new SourceMoveCodec<T>(layout, cacheNulls);
-        Layout = layout is null ? null : new MoveScripts.SourceLayout(layout.MoveWriteScript, layout.MoveMatchScript, layout is IKeyMoveSourceExpiry { MoveWriteSetsExpiry: true });
+        Layout = layout is null ? null : new MoveScripts.SourceLayout(layout.MoveWriteScript, layout.MoveMatchScript, layout.MoveWriteSetsExpiry);
         _mappable = mappable;
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
     }

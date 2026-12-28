@@ -8,6 +8,9 @@ public interface IKeyMoveSource<T> : IInPlaceSourceCache<T>
     /// <summary>The longest a dispatched write can still land after cancellation or an unavailable reply; null uses the router's configured settlement window.</summary>
     TimeSpan? SettleWithin => null;
 
+    /// <summary>Whether <c>write_move</c> leaves the key expiring after <c>px</c> milliseconds, or without expiry when <c>px</c> is -1. When true the library sends no second expiry command with a source write.</summary>
+    bool MoveWriteSetsExpiry => false;
+
     /// <summary>The Redis type stored under an in-place key. String and hash layouts are supported.</summary>
     RedisType MoveKeyType { get; }
 
