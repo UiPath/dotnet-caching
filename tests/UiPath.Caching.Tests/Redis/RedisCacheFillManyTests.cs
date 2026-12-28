@@ -2,6 +2,7 @@ using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
@@ -12,6 +13,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private static readonly RedisResult NoReply = RedisResult.Create(RedisValue.Null);
+    private static readonly CachePolicy Windowed = new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromMinutes(10) };
 
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private readonly DateTimeOffset _now = DateTimeOffset.UnixEpoch;
@@ -22,9 +24,10 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     private RedisKey _redisFirst;
     private RedisKey _redisSecond;
     private IDatabase _database = default!;
+    private CachePolicy? _policy;
     private RedisCache? _sut;
 
-    private RedisCache Sut => _sut ??= _fixture.Create<RedisCache>();
+    private RedisCache Sut => _sut ??= _policy is null ? _fixture.Create<RedisCache>() : FramedSut();
 
     [Fact]
     public async Task A_command_that_failed_leaves_the_other_keys_of_its_slot_their_outcomes()
@@ -70,7 +73,7 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     [InlineData(true)]
     public async Task A_batch_none_of_whose_commands_was_sent_is_sent_again(bool scripts)
     {
-        _options.ReadScriptsEnabled = scripts;
+        UseScripts(scripts);
         UseBuiltInPipeline();
         SetsInTurn(NotSent(), NotSent());
 
@@ -84,7 +87,7 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     [InlineData(true)]
     public async Task A_batch_with_a_command_that_may_have_run_is_not_sent_again(bool scripts)
     {
-        _options.ReadScriptsEnabled = scripts;
+        UseScripts(scripts);
         UseBuiltInPipeline();
         SetsInTurn(NotSent(), new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent));
 
@@ -98,7 +101,7 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     [InlineData(true)]
     public async Task Batches_whose_every_command_fails_open_the_circuit(bool scripts)
     {
-        _options.ReadScriptsEnabled = scripts;
+        UseScripts(scripts);
         UseBuiltInPipeline(new ResilienceOptions { ExceptionsAllowedBeforeBreaking = 2 });
         var unanswered = new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent);
         SetsInTurn(unanswered, unanswered, unanswered, unanswered);
@@ -111,17 +114,71 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     }
 
     [Fact]
-    public async Task A_fill_with_default_options_is_one_script_per_key_and_sends_no_set_nx_or_transaction()
+    public async Task A_batch_with_default_options_is_one_set_nx_per_key_and_sends_no_script_or_transaction()
     {
         _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        Sets(_redisFirst, Task.FromResult(true));
+        Sets(_redisSecond, Task.FromResult(true));
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
+        _batch.Received(1).Execute();
+        ReceivedOneSetNxPerKey();
+        await _database.DidNotReceiveWithAnyArgs().ScriptEvaluateAsync(default(string)!, default, default, default);
+        _database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
+    }
+
+    [Fact]
+    public async Task A_batch_over_two_cluster_slots_with_default_options_is_one_set_nx_per_key_and_sends_no_script()
+    {
+        _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _database.Multiplexer.GetHashSlot(Arg.Is<RedisKey>(key => key.ToString().EndsWith("second"))).Returns(8);
+        Sets(_redisFirst, Task.FromResult(true));
+        Sets(_redisSecond, Task.FromResult(true));
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
+        _batch.Received(2).Execute();
+        ReceivedOneSetNxPerKey();
+        await _database.DidNotReceiveWithAnyArgs().ScriptEvaluateAsync(default(string)!, default, default, default);
+    }
+
+    [Fact]
+    public async Task A_batch_under_a_fail_safe_window_is_one_script_per_key_and_sends_no_set_nx()
+    {
+        UseScripts(true);
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromResult(NoReply));
 
         var results = await FillAsync();
 
         results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
         await _database.Received(2).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
-        await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
         _ = _batch.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
+    }
+
+    [Fact]
+    public async Task A_batch_with_less_than_a_millisecond_left_sends_nothing()
+    {
+        var results = await Sut.TryFillManyAsync<string>([new("first", "a"), new("second", "b")], _now.AddTicks(TimeSpan.TicksPerMillisecond / 2), policy: null, testContextAccessor.Current.CancellationToken);
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Failed);
+        _ = _batch.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
+    }
+
+    [Fact]
+    public async Task A_batch_of_one_key_with_default_options_is_one_script()
+    {
+        _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromResult(NoReply));
+
+        var results = await Sut.TryFillManyAsync<string>([new("first", "a")], _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
+        _database.DidNotReceiveWithAnyArgs().CreateBatch(default);
+        await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
         _database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
     }
 
@@ -254,6 +311,35 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
             .Returns(_ => ++sent <= failures.Length ? Task.FromException<RedisResult>(failures[sent - 1]) : Task.FromResult(NoReply));
     }
 
+    // With scripts, the two keys are under a fail-safe window, where a batch sends one script per key.
+    private void UseScripts(bool scripts)
+    {
+        _options.ReadScriptsEnabled = scripts;
+        _options.EntryMetadataEnabled = scripts;
+        _policy = scripts ? Windowed : null;
+    }
+
+    private RedisCache FramedSut() =>
+        new(
+            _fixture.Create<IRedisConnector>(),
+            _fixture.Create<ISerializerProxy<byte[]>>(),
+            _fixture.Create<IResiliencePipelineProvider>(),
+            _telemetry,
+            _options,
+            _fixture.Create<CacheOptions>(),
+            _fixture.Create<ICachePolicyFactory>(),
+            _fixture.Create<TimeProvider>(),
+            NullLogger<RedisCache>.Instance)
+        {
+            FrameWrites = new OpenFrameWrites(),
+        };
+
+    private void ReceivedOneSetNxPerKey()
+    {
+        _ = _batch.Received(1).StringSetAsync(_redisFirst, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster);
+        _ = _batch.Received(1).StringSetAsync(_redisSecond, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster);
+    }
+
     private void ScriptThrows(Exception error) =>
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<RedisResult>(error));
 
@@ -261,5 +347,12 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         _batch.StringSetAsync(key, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(answer);
 
     private async Task<FillResult<string>[]> FillAsync() =>
-        await Sut.TryFillManyAsync<string>([new("first", "a"), new("second", "b")], _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        await Sut.TryFillManyAsync<string>([new("first", "a"), new("second", "b")], _now.AddMinutes(5), _policy, testContextAccessor.Current.CancellationToken);
+
+    private sealed class OpenFrameWrites : IEntryFrameWrites
+    {
+        public bool Configured => true;
+
+        public bool Allowed => true;
+    }
 }
