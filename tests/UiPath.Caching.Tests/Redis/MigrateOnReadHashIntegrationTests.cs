@@ -535,6 +535,26 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_named_read_rewrites_only_the_requested_fields_in_an_older_format()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var harness = Build(FormatNegotiationMode.Force);
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var (key, redisKey) = await SeedAsync(harness, raw, ("a", JsonX), ("b", FastY), ("c", JsonY), ("d", JsonX));
+
+        var read = await harness.Hashes().GetAsync<string>(key, ["c", "b", "a"], harness.Resolve(MigrateOnReadHarness.Migrating), Ct);
+        await harness.Migrator.WhenIdleAsync(Ct);
+
+        read.Should().BeEquivalentTo(new Dictionary<string, string?> { ["a"] = "x", ["b"] = "y", ["c"] = "y" });
+        (await StoredAsync(raw, redisKey, "a", "b", "c", "d")).Should().SatisfyRespectively(
+            a => a.Should().Equal(FastX),
+            b => b.Should().Equal(FastY),
+            c => c.Should().Equal(FastY),
+            d => d.Should().Equal(JsonX));
+        harness.Outcomes("done").Should().Be(2);
+    }
+
+    [Fact]
     public async Task A_named_read_returns_a_miss_when_redis_replies_with_an_empty_tags_value()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
