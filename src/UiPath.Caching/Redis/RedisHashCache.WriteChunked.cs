@@ -112,7 +112,10 @@ internal sealed partial class RedisHashCache
             if (report is { Counts: true })
             {
                 // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
-                report.Version = await CountWriteAsync(target).ConfigureAwait(false);
+                var version = await CountWriteAsync(target).ConfigureAwait(false);
+
+                // Other writes can come between a merge's chunks and its count, so the number does not tell its place among them. A replacement is counted before it takes the key's place.
+                report.Version = setOption == HashCacheSetOption.HashReplace ? 0 : version;
             }
 
             if (setOption == HashCacheSetOption.KeyReplace)

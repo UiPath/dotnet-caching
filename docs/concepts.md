@@ -158,7 +158,7 @@ Three consequences matter when you turn it on:
 - Other nodes can read the previous value until the write lands, about one round trip. If the write fails, the value stays local for `LocalMaxExpirationDisconnected` and no event is sent.
 - At most `MaxBackgroundWrites` run at once, and a write past that is done in the foreground. Disposing the cache waits up to `BackgroundWriteDrainTimeout` for the rest.
 
-Do not mutate a value after passing it to a write, because the local tier holds it. A local fill that races a write or a peer's event for the same key keeps nothing locally, so an older value cannot replace a newer one. The `uipath.caching.background_write.fill_refused` and `uipath.caching.background_write.coalesced` metrics count those cases. The options are in [reference/settings.md](reference/settings.md).
+Do not mutate a value after passing it to a write, because the local tier holds it. A local fill that races a write or a peer's event for the same key keeps nothing locally, so an older value cannot replace a newer one. The `uipath.caching.background_write.fill_refused` and `uipath.caching.background_write.coalesced` metrics count those cases. Two awaited writes of one key that overlap in one node keep nothing locally, since their replies can be handled in another order than Redis took the writes; a hash with `PeerFieldUpdates` on is kept where its write count tells the order. The options are in [reference/settings.md](reference/settings.md).
 
 ### A generated value stored after a peer removed the key
 

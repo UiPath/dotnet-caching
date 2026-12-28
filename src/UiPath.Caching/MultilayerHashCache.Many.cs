@@ -41,13 +41,21 @@ internal sealed partial class MultilayerHashCache
 
     // The batch's events carry no fields; counting the write is what keeps a peer from applying a later write over a copy that lacks this one.
     // The version it took stays on its entry for the keep and is recorded, as a single write's is, so the key's writes that return out of order see which copy is newer.
-    private static async ValueTask<bool> CountedBatchedAsync<T>(ISharedHashTier versioned, (InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int index, HashCacheEntryOptions inner, CachePolicy policy, BackgroundWrites.Keeper keeper)
+    private async ValueTask<bool> CountedBatchedAsync<T>(ISharedHashTier versioned, (InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int index, HashCacheEntryOptions inner, CachePolicy policy, BackgroundWrites.Keeper keeper)
     {
         var (options, values) = entries[index];
-        var counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, values, inner, policy, default, options.Token).ConfigureAwait(false);
-        var version = counted.Written ? counted.Version : 0;
-        entries[index].Options.Version = version;
-        keeper.Returned(options.CacheKey.Name, version);
+        VersionedWrite counted = default;
+        try
+        {
+            counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, values, inner, policy, default, options.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            var version = counted.Written ? counted.Version : 0;
+            entries[index].Options.Version = version;
+            Returned(keeper, options.CacheKey.Name, version);
+        }
+
         return counted.Written;
     }
 
@@ -282,7 +290,7 @@ internal sealed partial class MultilayerHashCache
                 continue;
             }
 
-            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.KeepUnlessOverheard(x.s.Keeper, x.s.Options, x.s.Values, x.max, x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name), s.Options.Version), token);
+            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.KeepUnlessOverheard(x.s.Keeper, x.s.Options, x.s.Values, x.max, x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name, x.s.Keeper), s.Options.Version), token);
             if (announce)
             {
                 announceIndex[announceCount] = i;

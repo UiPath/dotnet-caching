@@ -40,6 +40,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>Whether each node's local tier is the library's own memory cache, which lists its keys, with none of the hooks here; read when the node is built.</summary>
     public bool ListableLocal { get; set; }
 
+    /// <summary>Whether each node has no broadcast, so it hears nothing and is told of nothing; read when the node is built.</summary>
+    public bool NoBroadcast { get; set; }
+
     /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
     public bool StoresAgain { get; set; }
 
@@ -194,7 +197,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             provider.Enabled.Returns(true);
             provider.Create(Arg.Any<TopicKey>()).Returns(Topic);
             var topics = Substitute.For<ITopicFactory>();
-            topics.Get(Arg.Any<string?>()).Returns(provider);
+            topics.Get(Arg.Any<string?>()).Returns(peers.NoBroadcast ? NullTopicProvider.Instance : provider);
             Cache = RunTables.Track(new MultilayerCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullCache.Instance,
@@ -728,6 +731,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, the reply to a compare-and-set for strings.</summary>
         public Task<ChangeResult<string>>? ChangeGate { get; set; }
 
+        /// <summary>When set, a set-if-changed waits for it after it reached the store and before it answers.</summary>
+        public Task? AfterChange { get; set; }
+
         /// <summary>Runs with the key as a read of the store has read it.</summary>
         public Action<string>? DuringRead { get; set; }
 
@@ -1026,6 +1032,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         return AfterWrite is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
                     case nameof(ICache.SetIfChangedAsync) when targetMethod.ReturnType == typeof(ValueTask<ChangeResult<string>>) && ChangeGate is { } change:
                         return new ValueTask<ChangeResult<string>>(change);
+                    case nameof(ICache.SetIfChangedAsync) when targetMethod.ReturnType == typeof(ValueTask<ChangeResult<string>>):
+                        return Change(((CacheKey)args![0]!).Name, (string?)args[1]);
                     case nameof(ICache.TryFillAsync) when targetMethod.ReturnType == typeof(ValueTask<FillResult<string>>):
                         // The common shape without reflection, so a test that measures allocations measures the cache.
                         return FillString((CacheKey)args![0]!, (string?)args[1]);
@@ -1060,6 +1068,31 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 store.Values[key.Name] = value;
                 store.Changes.Pulse();
             }
+        }
+
+        // Lands at once, and answers after AfterChange.
+        private ValueTask<ChangeResult<string>> Change(string key, string? value)
+        {
+            ChangeOutcome outcome;
+            while (true)
+            {
+                if (!Store.Values.TryGetValue(key, out var current))
+                {
+                    if (Store.Values.TryAdd(key, value))
+                    {
+                        outcome = ChangeOutcome.Filled;
+                        break;
+                    }
+                }
+                else if (Store.Values.TryUpdate(key, value, current))
+                {
+                    outcome = Equals(current, value) ? ChangeOutcome.Unchanged : ChangeOutcome.Replaced;
+                    break;
+                }
+            }
+
+            var changed = new ChangeResult<string>(outcome, value);
+            return AfterChange is { } after ? new(after.ContinueWith(_ => changed, TaskScheduler.Default)) : new(changed);
         }
 
         private async Task<bool> AddAsync(string key, object? value)

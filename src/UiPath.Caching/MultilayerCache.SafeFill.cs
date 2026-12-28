@@ -188,13 +188,19 @@ internal sealed partial class MultilayerCache
     private void KeepIfIntact<T>(BackgroundWrites.Keeper keeper, FillArgs<T> s, CacheEntryOptions options, T? value, ICacheEntry<T?>? entry, TimeSpan? max) =>
         keeper.Local(
             options.CacheKey.Name,
-            (Cache: this, Options: options, Value: value, Entry: entry, Max: max, s.Policy, s.Fill, keeper.Unheard),
+            (Cache: this, Options: options, Value: value, Entry: entry, Max: max, s.Policy, s.Fill, Keeper: keeper),
             static x =>
             {
-                if (x.Unheard || !x.Cache._background.FillIntact(x.Options.CacheKey.Name, x.Fill))
+                if (x.Keeper.Unheard || !x.Cache._background.FillIntact(x.Options.CacheKey.Name, x.Fill))
                 {
                     x.Cache._background.FillSuperseded();
                     return false;
+                }
+
+                if (x.Keeper.Overlapped(x.Options.CacheKey.Name))
+                {
+                    x.Cache._background.FillSuperseded();
+                    return x.Cache.DropOverheard(x.Options.CacheKey.Name);
                 }
 
                 return x.Cache.MemorySet(x.Options, x.Value, x.Max, x.Entry, x.Policy, read: true);

@@ -71,6 +71,27 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
         (await RawField(key, "c")).Should().Equal(0x10, (byte)'3');
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Merges_in_chunks_that_overlap_in_one_node_leave_no_copy_that_differs(bool peerFieldUpdates)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var node = Node("a", peerFieldUpdates, fieldBatch: 2);
+        var options = new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(10), SetOption: HashCacheSetOption.HashReplace);
+        for (var round = 0; round < 60; round++)
+        {
+            var key = Unique();
+            await node.Hashes.SetAsync<string>(key, Fields(("other", "0")), TimeSpan.FromMinutes(10), Ct);
+
+            await Task.WhenAll(Enumerable.Range(0, 6).Select(writer => Task.Run(
+                () => node.Hashes.SetAsync<string>(key, Enumerable.Range(0, 8).ToDictionary(f => $"f{(writer % 2 == 0 ? f : 7 - f)}", _ => (string?)$"{writer}"), options, Ct).AsTask(),
+                Ct)));
+
+            (await node.Hashes.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(await node.Redis.GetAsync<string>(key, Ct), "round {0}", round);
+        }
+    }
+
     [Fact]
     public async Task Two_nodes_merging_and_applying_on_the_same_hashes_under_load_never_stall()
     {

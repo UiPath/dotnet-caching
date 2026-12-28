@@ -786,9 +786,9 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>The local keep of a written value, in the key's local turn: a value a peer may have replaced since its write began is dropped instead.</summary>
+    /// <summary>The local keep of a written value, in the key's local turn: a value that a peer, or a write of this node that overlapped it, may have replaced is dropped instead.</summary>
     private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, CacheEntryOptions options, T? value, TimeSpan? maxExpiration, CachePolicy policy, ICacheEntry<T?>? item = null) =>
-        keeper.Overheard(options.CacheKey.Name) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, item, policy);
+        keeper.Overheard(options.CacheKey.Name) || keeper.Overlapped(options.CacheKey.Name) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, item, policy);
 
     /// <summary>Stores the entry locally; with a <paramref name="commit"/> that holds the entry's first store, as a background write's promotion has, it moves that store's deadline instead of storing again.</summary>
     private bool MemorySet<T>(CacheEntryOptions options, T value, TimeSpan? maxExpiration, ICacheEntry<T>? item = null, CachePolicy? policy = null, bool read = true, CachePolicy? failSafe = null, bool inTurn = false, LocalCommit? commit = null)

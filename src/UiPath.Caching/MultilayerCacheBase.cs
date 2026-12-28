@@ -104,7 +104,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
             logger,
             telemetryProvider,
             clock,
-            key => BackgroundIssued?.Invoke(key));
+            key => BackgroundIssued?.Invoke(key))
+        {
+            SharedTier = _innerTier.IsShared,
+        };
         if (redisOptions?.RepeatInvalidationAfter is { } repeatAfter && repeatAfter > TimeSpan.Zero)
         {
             _repeats = new RepeatInvalidations(clock, repeatAfter, RemoveRepeated);
@@ -438,7 +441,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
             return true;
         });
 
-    /// <summary>In the key's local turn, in place of keeping a write that a peer's change may have replaced: the next read takes the key from the inner tier.</summary>
+    /// <summary>In the key's local turn, in place of keeping a write that a peer's change, or a write of this node that overlapped it, may have replaced: the next read takes the key from the inner tier.</summary>
     private protected bool DropOverheard(string key)
     {
         RemovingLocal(key);
@@ -631,15 +634,14 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
         // A refused write is kept as a disconnected write is, unjittered, so the callers waiting on the local lock reuse it.
         var refusedCap = written ? null : policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected;
+        var kept = true;
         for (var i = 0; i < count; i++)
         {
-            if (!memorySet(state, i, written ? ConnectedLifetime(policy) : refusedCap))
-            {
-                return false;
-            }
+            // One that cannot be kept leaves the others, whose older copies must still go.
+            kept &= memorySet(state, i, written ? ConnectedLifetime(policy) : refusedCap);
         }
 
-        return written;
+        return written && kept;
     }
 
     /// <summary>The key as a log line should show it. Nothing is rendered unless the line is written.</summary>

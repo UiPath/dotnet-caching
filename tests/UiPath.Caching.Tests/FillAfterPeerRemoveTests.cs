@@ -686,7 +686,7 @@ public class FillAfterPeerRemoveTests
             c.Inner.AfterWrite = _ => answered.Task;
             var stored = c.Cache.SetAsync<string>("k", new Dictionary<string, string?> { ["f"] = "new" }, Policy, Ct).AsTask();
             await SpinAsync(() => answeredLater ? hashes.Redis.Fields()?["f"] == "new" : stored.IsCompleted);
-            c.Local.TryGetValue("k", out _).Should().Be(!answeredLater);
+            c.Local.TryGetValue("k", out _).Should().BeFalse("the removal in flight may land after the write");
 
             landing.SetResult();
             await SpinAsync(() => c.Cache.StoredFills!.Undoing == 0);
@@ -707,7 +707,7 @@ public class FillAfterPeerRemoveTests
         a.Inner.AfterWrite = answered.Task;
         var written = a.Cache.SetAsync<string>(Key, "new", Policy, Ct).AsTask();
         await SpinAsync(() => answeredLater ? peers.Store.Values.TryGetValue("k", out var held) && Equals(held, "new") : written.IsCompleted);
-        a.Local.TryGetValue("k", out _).Should().Be(!answeredLater);
+        a.Local.TryGetValue("k", out _).Should().BeFalse("the removal in flight may land after the write");
 
         landing.SetResult();
         await SpinAsync(() => a.Cache.StoredFills!.Undoing == 0);

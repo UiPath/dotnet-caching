@@ -64,7 +64,7 @@ internal sealed partial class MultilayerHashCache
         public bool KeepWritten(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, long version, CachePolicy policy)
         {
             options.Version = version;
-            return keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy), static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name), options.Version);
+            return keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy), static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name, s.Keeper), options.Version);
         }
 
         public bool Written(InnerWrite write) => write.Written;
@@ -87,7 +87,6 @@ internal sealed partial class MultilayerHashCache
                     counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, value, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, cache._peerLimits, options.Token).ConfigureAwait(false);
                     ret = counted.Written;
                     version = counted.Written ? counted.Version : 0;
-                    keeper.Returned(options.CacheKey.Name, version);
                 }
                 else
                 {
@@ -102,6 +101,10 @@ internal sealed partial class MultilayerHashCache
             {
                 cache.LogInnerCacheSetError(ex, cache.Logged(options, typeof(T)));
                 ret = false;
+            }
+            finally
+            {
+                cache.Returned(keeper, options.CacheKey.Name, counted.Written ? counted.Version : 0);
             }
 
             cache.FillReplaced(options.CacheKey.Name, stored, ret);

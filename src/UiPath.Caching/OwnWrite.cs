@@ -11,4 +11,7 @@ internal sealed class OwnWrite(string[] keys, bool replace = false)
     public long Version { get; set; }
 
     public bool Failed { get; set; }
+
+    /// <summary>An update of a peer was laid under the write before it told its version: only that version says which of the two is newer.</summary>
+    public bool Updated { get; set; }
 }
