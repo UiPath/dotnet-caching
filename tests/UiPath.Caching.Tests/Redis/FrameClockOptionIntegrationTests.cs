@@ -80,7 +80,7 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         var got = await ReadAsync(h, probe, key, windowedPolicy);
 
         got.Should().Be(Missed(probe));
-        h.TakeLog().Should().Equal(ReadLog(probe, true, scripts));
+        h.TakeLog().Should().Equal(ReadLog(probe, true, scripts, windowedPolicy));
     }
 
     [Theory]
@@ -112,7 +112,7 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         var got = await ReadAsync(h, probe, key, true);
 
         got.Should().Be(Expected(probe, held));
-        h.TakeLog().Should().Equal(ReadLog(probe, held is Held.Tombstone or Held.NeverEndingWindowedFrame, scripts));
+        h.TakeLog().Should().Equal(ReadLog(probe, held is Held.Tombstone or Held.NeverEndingWindowedFrame, scripts, windowedPolicy: true));
     }
 
     [Fact]
@@ -661,9 +661,12 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         }
     }
 
-    // The one GET of a Client read. A miss over a key that holds a value goes on, behind a tombstone fence, with the fill's own commands, which the server's clock judges; without scripts they are visible in the log.
-    private static string[] ReadLog(Probe probe, bool fillReadsTheKey, Scripts scripts) =>
-        probe == Probe.FencedGetOrAdd && fillReadsTheKey && scripts == Scripts.Off ? ["GET", "MULTI", "GET", "PTTL", "EXEC", "MULTI", "EXEC"] : ["GET"];
+    // The one GET of a Client read. A miss over a key that holds a value goes on, behind a tombstone fence, with the fill's own commands, which the server's clock judges. A fill under a window is a script, which the log leaves out.
+    // Any other fill loses its SET NX and reads the key, and then replaces it with a script, or with a transaction where scripts are off.
+    private static string[] ReadLog(Probe probe, bool fillReadsTheKey, Scripts scripts, bool windowedPolicy) =>
+        probe != Probe.FencedGetOrAdd || !fillReadsTheKey || (scripts == Scripts.On && windowedPolicy) ? ["GET"]
+        : scripts == Scripts.On ? ["GET", "MULTI", "GET", "PTTL", "EXEC"]
+        : ["GET", "MULTI", "GET", "PTTL", "EXEC", "MULTI", "EXEC"];
 
     // What a read answers when it finds nothing to serve: a read has nothing, a get-or-add generates.
     private static string? Missed(Probe probe) => probe == Probe.Get ? null : Generated;
