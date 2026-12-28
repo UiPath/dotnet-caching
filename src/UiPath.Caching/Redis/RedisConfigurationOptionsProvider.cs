@@ -70,7 +70,7 @@ public class RedisConfigurationOptionsProvider(ILoggerFactory loggerFactory, IOp
     public void ReapplyDerivedBounds(ConfigurationOptions configuration)
     {
         // ToString lists only assigned keys, so a present key means something set it.
-        var rendered = configuration.ToString();
+        var rendered = configuration.ToString(includePassword: false);
         if (HasKey(rendered, "maintRelaxedTimeout"))
         {
             return;

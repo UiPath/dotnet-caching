@@ -943,7 +943,7 @@ public class RedisPlannedMaintenanceRoutingTests : IDisposable
         var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(new RedisConnectionOptions { ConnectionString = connectionString }));
         var configuration = provider.GetConfiguration();
         provider.ReapplyDerivedBounds(configuration);
-        _commandConnection = DeliveredBy(configuration.ToString());
+        _commandConnection = DeliveredBy(configuration.ToString(includePassword: true));
     }
 
     /// <summary>Leaves every probe write in flight, whichever overload the probe binds to.</summary>

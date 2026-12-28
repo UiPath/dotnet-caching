@@ -55,7 +55,7 @@ public class RedisConnectorTests : IAsyncLifetime
             ConnectionStringExtraParams = extraParams,
         };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
-        var cnn = sut.GetConfiguration().ToString();
+        var cnn = sut.GetConfiguration().ToString(includePassword: true);
         cnn.Should().Be(expected);
     }
 
@@ -74,7 +74,7 @@ public class RedisConnectorTests : IAsyncLifetime
 
         sut.ReapplyDerivedBounds(config);
 
-        config.ToString().Should().Contain(expected);
+        config.ToString(includePassword: false).Should().Contain(expected);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public class RedisConnectorTests : IAsyncLifetime
         };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().Contain("maintRelaxedTimeout=42");
+        sut.GetConfiguration().ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=42");
     }
 
     [Theory]
@@ -103,7 +103,7 @@ public class RedisConnectorTests : IAsyncLifetime
         };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().Contain(expected);
+        sut.GetConfiguration().ToString(includePassword: false).Should().Contain(expected);
     }
 
     [Fact]
@@ -112,7 +112,7 @@ public class RedisConnectorTests : IAsyncLifetime
         var opt = new RedisConnectionOptions { ConnectionString = "localhost:6379,asyncTimeout=3000" };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().NotContain("maintRelaxedWindowMax");
+        sut.GetConfiguration().ToString(includePassword: false).Should().NotContain("maintRelaxedWindowMax");
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public class RedisConnectorTests : IAsyncLifetime
         };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().Contain("maintRelaxedTimeout=1");
+        sut.GetConfiguration().ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=1");
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public class RedisConnectorTests : IAsyncLifetime
         var opt = new RedisConnectionOptions { ConnectionString = string.Empty };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().NotContain("maintRelaxedTimeout");
+        sut.GetConfiguration().ToString(includePassword: false).Should().NotContain("maintRelaxedTimeout");
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public class RedisConnectorTests : IAsyncLifetime
         };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().Contain("maintRelaxedTimeout=42");
+        sut.GetConfiguration().ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=42");
     }
 
     [Theory]
@@ -171,13 +171,13 @@ public class RedisConnectorTests : IAsyncLifetime
         var opt = new RedisConnectionOptions { ConnectionString = "localhost:6379,asyncTimeout=5000,maintRelaxedTimeout=42" };
         var sut = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(opt));
 
-        sut.GetConfiguration().ToString().Should().Contain("maintRelaxedTimeout=42");
+        sut.GetConfiguration().ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=42");
 
         // Equal to the client default, so only presence can tell it was set.
         var sameAsDefault = new RedisConnectionOptions { ConnectionString = "localhost:6379,asyncTimeout=1000,maintRelaxedTimeout=10" };
         var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, Options.Create(sameAsDefault));
 
-        provider.GetConfiguration().ToString().Should().Contain("maintRelaxedTimeout=10");
+        provider.GetConfiguration().ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=10");
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public class RedisConnectorTests : IAsyncLifetime
         config.AsyncTimeout = 30000;
         sut.ReapplyDerivedBounds(config);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=60", "the bound follows the timeout the connection ends up with");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=60", "the bound follows the timeout the connection ends up with");
     }
 
     [Fact]
@@ -202,7 +202,7 @@ public class RedisConnectorTests : IAsyncLifetime
         var act = () => sut.ReapplyDerivedBounds(config);
 
         act.Should().NotThrow();
-        config.ToString().Should().NotContain("maintRelaxedTimeout", "there is no configured timeout to derive from");
+        config.ToString(includePassword: false).Should().NotContain("maintRelaxedTimeout", "there is no configured timeout to derive from");
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public class RedisConnectorTests : IAsyncLifetime
         config.SyncTimeout = 4000;
         sut.ReapplyDerivedBounds(config);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=8");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=8");
     }
 
     [Fact]
@@ -227,7 +227,7 @@ public class RedisConnectorTests : IAsyncLifetime
         config.AsyncTimeout = 30000;
         sut.ReapplyDerivedBounds(config);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=42", "it was supplied, not derived");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=42", "it was supplied, not derived");
     }
 
     [Fact]

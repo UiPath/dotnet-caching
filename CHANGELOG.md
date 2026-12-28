@@ -8,11 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [3.1.6] - 2026-12-28
 
-- **Dependency floors.** Unchanged from 3.1.5.
+- **Dependency floors.** `StackExchange.Redis` rises from 3.5.0 to 3.6.0, and `Polly.Core` and `Polly.Extensions` from 8.8.0 to 8.9.1. `StackExchange.Redis` 3.6.0 asks for `System.IO.Hashing` 10.0.16 and, on net8.0, `System.IO.Pipelines` 10.0.16, both 10.0.13 before. The others are unchanged from 3.1.5. A project that references `StackExchange.Redis` itself can get the new warning `SER309` where it prints or logs a configuration that may hold the password.
 
 ### Fixed
 
 - **A layered cache no longer keeps an old value after another instance wrote a newer one.** With a local tier and broadcast on, an instance could serve an old value or old hash fields until its local copy expired, when another instance's event arrived while its own write was in flight. Such a copy is now dropped, and the next read takes the value from Redis. The same holds for a write in flight when the topic reports lost events, and for a write made before the instance is subscribed to the topic: it does not wait for the subscription, and a background write then runs in the foreground. Caches without a distributed tier behave as before.
+- **A Redis connection no longer stops sending for good.** A connection could stop sending for good, and every command on it then timed out until the connection was replaced. `StackExchange.Redis` 3.6.0 fixes it, and 3.0.7 to 3.5.15 have the bug. The update also limits the size and nesting of a server's reply (GHSA-xwcw-j975-4rq6) and keeps the password out of structured logs on a reconnect (GHSA-jjm8-4h9p-fx33).
+- **The circuit breaker no longer keeps the ambient context of the call that opened it.** Polly 8.8.1 stops it from capturing the `ExecutionContext`.
 
 ## [3.1.5] - 2026-12-14
 

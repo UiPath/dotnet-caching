@@ -233,7 +233,7 @@ internal static class StreamNotifyDoorbellHarness
         var readerCache = readerHost.Services.GetRequiredService<ICache<string>>();
         var writerMux = writerHost.Services.GetRequiredService<IRedisConnector>().Database.Multiplexer;
         // INFO needs admin mode, which the hosts' connections do not have.
-        using var admin = await ConnectionMultiplexer.ConnectAsync(writerMux.Configuration + ",allowAdmin=true");
+        using var admin = await ConnectionMultiplexer.ConnectAsync(ConfigurationOptions.Parse(writerMux.Configuration).ToString(includePassword: true) + ",allowAdmin=true");
         var server = admin.GetServers().First(s => s.IsConnected && !s.IsReplica);
         var readerMux = readerHost.Services.GetRequiredService<IRedisConnector>().Database.Multiplexer;
 

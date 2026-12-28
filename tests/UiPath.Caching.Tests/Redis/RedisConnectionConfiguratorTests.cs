@@ -54,7 +54,7 @@ public class RedisConnectionConfiguratorTests
 
         await RedisConnectionConfigurators.ApplyAsync(config, [new RelaxedTimeoutConfigurator(TimeSpan.FromSeconds(42))], optionsProvider, TestContext.Current.CancellationToken);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=42", "the configurator outranks the derived bound");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=42", "the configurator outranks the derived bound");
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public class RedisConnectionConfiguratorTests
 
         await RedisConnectionConfigurators.ApplyAsync(config, [new AsyncTimeoutConfigurator(30000)], optionsProvider, TestContext.Current.CancellationToken);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=60", "the bound follows the timeout the connection ends up with");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=60", "the bound follows the timeout the connection ends up with");
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public class RedisConnectionConfiguratorTests
 
         await RedisConnectionConfigurators.ApplyAsync(config, [], optionsProvider, TestContext.Current.CancellationToken);
 
-        config.ToString().Should().NotContain("maintRelaxedTimeout");
+        config.ToString(includePassword: false).Should().NotContain("maintRelaxedTimeout");
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public class RedisConnectionConfiguratorTests
 
         await RedisConnectionConfigurators.ApplyAsync(config, [new AsyncTimeoutConfigurator(30000)], optionsProvider, TestContext.Current.CancellationToken);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=60");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=60");
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public class RedisConnectionConfiguratorTests
 
         await RedisConnectionConfigurators.ApplyAsync(config, [new ClientNameConfigurator("noop")], optionsProvider, TestContext.Current.CancellationToken);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=2");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=2");
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class RedisConnectionConfiguratorTests
             optionsProvider,
             TestContext.Current.CancellationToken);
 
-        config.ToString().Should().Contain("maintRelaxedTimeout=2", "the configurator assigned it, whatever the value");
+        config.ToString(includePassword: false).Should().Contain("maintRelaxedTimeout=2", "the configurator assigned it, whatever the value");
     }
 
     private static RedisConfigurationOptionsProvider Provider(string connectionString = "localhost:6379") =>
