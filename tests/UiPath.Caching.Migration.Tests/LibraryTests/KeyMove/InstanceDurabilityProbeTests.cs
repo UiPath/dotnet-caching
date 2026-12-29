@@ -7,13 +7,16 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
-public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
+public class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
 {
     private const string HealthyPersistence = "\r\naof_enabled:1\r\naof_last_write_status:ok\r\naof_last_bgrewrite_status:ok\r\naof_rewrite_in_progress:0\r\naof_rewrite_scheduled:0\r\n";
     private const string AppendOnlyDisabled = "\r\naof_enabled:0\r\n";
     private const string PrimaryVariable = "PROBE_PRIMARY_CONNECTION_STRING";
     private const string ReplicaVariable = "PROBE_REPLICA_CONNECTION_STRING";
     private const int ManyPrimaries = 24;
+
+    // Whether the probe proves its writes by the mark in the place of the replication id.
+    protected virtual bool Marked => false;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -22,7 +25,7 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
     {
         await using var kit = await KitAsync();
         await using var probe = Probe(kit, wait: 1);
-        var generation = await new GenerationReader(_ => kit.Mux).ReadAsync(RecordSide.Dst, Ct);
+        var generation = await GenerationsOf(kit).ReadAsync(RecordSide.Dst, Ct);
 
         var reading = await probe.ProbeAsync(Ct);
 
@@ -38,7 +41,7 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
     public async Task A_probe_write_stays_under_the_connection_key_prefix()
     {
         const string prefix = "{app}:";
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: fixture.ConnectionString + ",allowAdmin=true");
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: fixture.ConnectionString + ",allowAdmin=true", marked: Marked);
         kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Topology.Info = (_, text) => HealthyPersistence + text;
         await using var probe = Probe(kit, wait: 1);
@@ -61,7 +64,7 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">prefixpw", $"~{prefix}*", "&*", "+@all");
         try
         {
-            await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: $"{fixture.ConnectionString},allowAdmin=true,user={user},password=prefixpw");
+            await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: $"{fixture.ConnectionString},allowAdmin=true,user={user},password=prefixpw", marked: Marked);
             kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
             kit.Topology.Info = (_, text) => HealthyPersistence + text;
             await using var probe = Probe(kit, wait: 1);
@@ -79,7 +82,8 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
     [InlineData("app:")]
     public async Task On_a_cluster_a_tagged_prefix_is_probed_on_the_owner_of_its_slot_and_an_untagged_one_on_every_primary(string prefix)
     {
-        await using var kit = await StateKit.ClusterAsync(true, prefix: prefix);
+        Assert.SkipWhen(Marked && prefix == "app:", "With the mark every key of a move is in its slot, which needs a hash tag.");
+        await using var kit = await StateKit.ClusterAsync(true, prefix: prefix, marked: Marked);
         var masters = (await kit.Real.ReadLayoutAsync(Ct)).Masters.Where(master => master.Slots.Count > 0).ToArray();
         masters.Length.Should().BeGreaterThan(1);
         kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
@@ -87,7 +91,7 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
 
         // The generations are read over connections in admin mode, as the node's are.
         await using var admin = await ConnectionMultiplexer.ConnectAsync(Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") + ",allowAdmin=true");
-        await using var probe = Probe(kit, wait: 1, generations: new GenerationReader(_ => admin));
+        await using var probe = Probe(kit, wait: 1, generations: Marked ? null : new GenerationReader(_ => admin));
 
         var reading = await probe.ProbeAsync(Ct);
 
@@ -213,10 +217,10 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">nowaitpw", "~*", "&*", "+@all", "-wait");
         try
         {
-            await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: $"{fixture.ConnectionString},allowAdmin=true,user={user},password=nowaitpw");
+            await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: $"{fixture.ConnectionString},allowAdmin=true,user={user},password=nowaitpw", marked: Marked);
             kit.Topology.Info = (_, text) => HealthyPersistence + text;
             await using var probe = new InstanceDurabilityProbe(
-                RecordSide.Dst, kit.Group, kit.Names, kit.Topology, new GenerationReader(_ => kit.Mux), () => true, new InstanceDurabilityProbeOptions(), kit.Time);
+                RecordSide.Dst, kit.Group, kit.Names, kit.Topology, GenerationsOf(kit), () => true, new InstanceDurabilityProbeOptions(), kit.Time, kit.Marks?.Key);
 
             var reading = await probe.ProbeAsync(Ct);
 
@@ -314,14 +318,14 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
     [InlineData("{}app:", "", InstanceDurabilityProbe.ProbeFailed)]
     public async Task A_cluster_primary_that_cannot_be_probed_confirms_nothing(string prefix, string namesPrefix, string reason)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: fixture.ConnectionString + ",allowAdmin=true");
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: fixture.ConnectionString + ",allowAdmin=true", marked: Marked);
         kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
         kit.Topology.Info = (_, text) => HealthyPersistence + text;
         kit.Topology.Wait = (_, _) => 1;
         kit.Topology.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { Slots = [new SlotRange(0, 1)] })]);
         var names = new MoveKeyNames(namesPrefix, kit.Names.LibraryPrefix, cluster: true);
         await using var probe = new InstanceDurabilityProbe(
-            RecordSide.Dst, kit.Group, names, kit.Topology, new GenerationReader(_ => kit.Mux), () => true, new InstanceDurabilityProbeOptions(), kit.Time);
+            RecordSide.Dst, kit.Group, names, kit.Topology, GenerationsOf(kit), () => true, new InstanceDurabilityProbeOptions(), kit.Time, kit.Marks?.Key);
 
         var reading = await probe.ProbeAsync(Ct);
 
@@ -374,10 +378,10 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         // The first WAIT is held until every other primary was answered.
         var others = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int waits = 0, answered = 0, inFlight = 0, most = 0;
-        kit.Topology.TransactionInfo = (_, text) =>
+        kit.Topology.LoseReply = _ =>
         {
             InterlockedMax(ref most, Interlocked.Increment(ref inFlight));
-            return text;
+            return false;
         };
         kit.Topology.BeforeWait = (_, _) => Interlocked.Increment(ref waits) == 1 ? others.Task : Task.CompletedTask;
         kit.Topology.Wait = (_, _) =>
@@ -406,14 +410,29 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         var replica = Environment.GetEnvironmentVariable(ReplicaVariable);
         Assert.SkipUnless(primary is not null && replica is not null, $"Set {PrimaryVariable} and {ReplicaVariable} to a primary with append only on and its one replica.");
         ReplicaGuard.RequireOnlyReplica(primary, replica);
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: primary + ",allowAdmin=true");
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: primary + ",allowAdmin=true", marked: Marked);
         await using var probe = new InstanceDurabilityProbe(
-            RecordSide.Dst, kit.Group, kit.Names, kit.Topology, new GenerationReader(_ => kit.Mux), () => true, new InstanceDurabilityProbeOptions(), kit.Time);
+            RecordSide.Dst, kit.Group, kit.Names, kit.Topology, GenerationsOf(kit), () => true, new InstanceDurabilityProbeOptions(), kit.Time, kit.Marks?.Key);
 
         var reading = await probe.ProbeAsync(Ct);
 
         reading.Should().BeEquivalentTo(new { WaitConfirmed = true, AppendOnly = true, Reason = (string?)null });
         reading.Proof.Should().NotBeNull();
+    }
+
+    private protected static InstanceDurabilityProbe Probe(StateKit kit, long wait, Func<bool>? holdsLease = null, IGenerationSource? generations = null)
+    {
+        kit.Topology.Wait ??= (_, _) => wait;
+        return new InstanceDurabilityProbe(
+            RecordSide.Dst, kit.Group, kit.Names, kit.Topology, generations ?? GenerationsOf(kit), holdsLease ?? (() => true), new InstanceDurabilityProbeOptions(), kit.Time, kit.Marks?.Key);
+    }
+
+    private protected async Task<StateKit> KitAsync(int replicas = 1, string persistence = HealthyPersistence)
+    {
+        var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: fixture.ConnectionString + ",allowAdmin=true", marked: Marked);
+        kit.Topology.Probe = _ => new MasterProbe(replicas, "noeviction");
+        kit.Topology.Info = (_, text) => persistence + text;
+        return kit;
     }
 
     private static void InterlockedMax(ref int target, int value)
@@ -425,18 +444,5 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         }
     }
 
-    private static InstanceDurabilityProbe Probe(StateKit kit, long wait, Func<bool>? holdsLease = null, IGenerationSource? generations = null)
-    {
-        kit.Topology.Wait ??= (_, _) => wait;
-        return new InstanceDurabilityProbe(
-            RecordSide.Dst, kit.Group, kit.Names, kit.Topology, generations ?? new GenerationReader(_ => kit.Mux), holdsLease ?? (() => true), new InstanceDurabilityProbeOptions(), kit.Time);
-    }
-
-    private async Task<StateKit> KitAsync(int replicas = 1, string persistence = HealthyPersistence)
-    {
-        var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, connectionString: fixture.ConnectionString + ",allowAdmin=true");
-        kit.Topology.Probe = _ => new MasterProbe(replicas, "noeviction");
-        kit.Topology.Info = (_, text) => persistence + text;
-        return kit;
-    }
+    private static IGenerationSource GenerationsOf(StateKit kit) => kit.Marks is { } marks ? marks.Generations : new GenerationReader(_ => kit.Mux);
 }

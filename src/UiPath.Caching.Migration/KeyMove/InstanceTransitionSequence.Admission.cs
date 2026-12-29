@@ -39,47 +39,6 @@ internal sealed partial class InstanceTransitionSequence
         }
     }
 
-    private static async Task<bool> RecordOwnersAsync(
-        RecordSide side,
-        ServerGeneration admitted,
-        IDatabase database,
-        Dictionary<EndPoint, ServerGeneration> known,
-        IEnumerable<(int Slot, EndPoint? Endpoint)> slots,
-        Dictionary<(RecordSide Side, int Slot), ServerGeneration> owners,
-        CancellationToken cancellationToken)
-    {
-        foreach (var (slot, at) in slots)
-        {
-            if (at is not { } endpoint ||
-                await ReadOwnerGenerationAsync(database, endpoint, admitted, known, cancellationToken).ConfigureAwait(false) is not { } generation)
-            {
-                return false;
-            }
-
-            owners.Add((side, slot), generation);
-        }
-
-        return true;
-    }
-
-    private static async Task<ServerGeneration?> ReadOwnerGenerationAsync(
-        IDatabase database, EndPoint endpoint, ServerGeneration admitted, Dictionary<EndPoint, ServerGeneration> known, CancellationToken cancellationToken)
-    {
-        if (known.TryGetValue(endpoint, out var saved))
-        {
-            return saved;
-        }
-
-        var info = await RedisGenerationInfo.ReadAsync(database.Multiplexer.GetServer(endpoint), cancellationToken).ConfigureAwait(false);
-        if (RedisGenerationInfo.ParsePrimary(info) is not { } generation || !admitted.Includes(generation.RunId, generation.ReplicationId))
-        {
-            return null;
-        }
-
-        known.Add(endpoint, generation);
-        return generation;
-    }
-
     private static bool IsPendingBootstrap(StateRecord state) => !state.Durable && state.Field(StateFields.FreshInstance) == state.Id;
 
     private static string BootstrapGenerationProof(GenerationPair pair) => pair.Src.ControlProof() + "/" + pair.Dst.ControlProof();
@@ -266,5 +225,45 @@ internal sealed partial class InstanceTransitionSequence
         return reader.ReadAllAsync(group, cancellationToken);
 
         ControlRecordReader Reader(RecordSide side) => new(conns.Barrier(side), placement.Names(side));
+    }
+
+    private async Task<bool> RecordOwnersAsync(
+        RecordSide side,
+        ServerGeneration admitted,
+        IDatabase database,
+        Dictionary<EndPoint, ServerGeneration> known,
+        IEnumerable<(int Slot, EndPoint? Endpoint)> slots,
+        Dictionary<(RecordSide Side, int Slot), ServerGeneration> owners,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (slot, at) in slots)
+        {
+            if (at is not { } endpoint ||
+                await ReadOwnerGenerationAsync(side, database, endpoint, admitted, known, cancellationToken).ConfigureAwait(false) is not { } generation)
+            {
+                return false;
+            }
+
+            owners.Add((side, slot), generation);
+        }
+
+        return true;
+    }
+
+    private async Task<ServerGeneration?> ReadOwnerGenerationAsync(
+        RecordSide side, IDatabase database, EndPoint endpoint, ServerGeneration admitted, Dictionary<EndPoint, ServerGeneration> known, CancellationToken cancellationToken)
+    {
+        if (known.TryGetValue(endpoint, out var saved))
+        {
+            return saved;
+        }
+
+        if (await ReadPrimaryGenerationAsync(side, database.Multiplexer.GetServer(endpoint), cancellationToken).ConfigureAwait(false) is not { } generation || !admitted.Includes(generation.RunId, generation.ReplicationId))
+        {
+            return null;
+        }
+
+        known.Add(endpoint, generation);
+        return generation;
     }
 }

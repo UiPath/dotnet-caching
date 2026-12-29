@@ -20,11 +20,14 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
 
     public static TheoryData<bool, int, string> EverySiteAndIdentity => CrossIdentity();
 
+    // Whether the kit proves its writes by the mark in the place of the replication id.
+    protected virtual bool Marked => false;
+
     [Theory]
     [MemberData(nameof(EverySite))]
     public async Task A_connection_replaced_between_the_write_and_the_wait_is_not_confirmed_and_the_barrier_runs_again_on_a_new_one(bool useScripts, int site)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         await using var admin = await AdminAsync();
         var init = await kit.InitAsync("a");
         var waits = 0;
@@ -50,7 +53,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [MemberData(nameof(EverySite))]
     public async Task A_connection_replaced_before_every_wait_of_a_barrier_never_confirms_it(bool useScripts, int site)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         await using var admin = await AdminAsync();
         var init = await kit.InitAsync("a");
         var waits = 0;
@@ -73,13 +76,12 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [MemberData(nameof(EverySiteAndIdentity))]
     public async Task A_replication_identity_that_changed_after_the_wait_is_not_confirmed_and_the_barrier_runs_again(bool useScripts, int site, string field)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
-        var reads = 0;
 
-        // A restarted server has another run id, a demoted and promoted one another replication id; both show in the INFO read after the WAIT.
+        // A restarted server has another run id, a demoted and promoted one another replication id or another mark; the reads after the WAIT show it.
         kit.Topology.Wait = (_, _) => 1;
-        kit.Topology.Info = (_, text) => Interlocked.Increment(ref reads) == site ? text.Replace(field + ":", field + ":changed", StringComparison.Ordinal) : text;
+        ChangeIdentity(kit, site, field);
 
         var result = await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(init), StateKit.TargetFrom(init, "S1", "fwd", 0), null, CancellationToken.None);
 
@@ -92,7 +94,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [MemberData(nameof(EverySite))]
     public async Task A_write_whose_exec_reply_was_lost_is_not_confirmed_and_never_sent_again(bool useScripts, int site)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
         var target = StateKit.TargetFrom(init, "S1", "fwd", 0);
         kit.Topology.Wait = (_, _) => 1;
@@ -119,7 +121,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData(false, "throw")]
     public async Task A_lost_exec_reply_is_not_sent_again_whatever_the_owner_lookup_after_it_says(bool useScripts, string lookup)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
         kit.Topology.Wait = (_, _) => 1;
         kit.Topology.LoseReply = number => number == 1;
@@ -148,7 +150,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData(false)]
     public async Task A_slot_left_out_while_migrating_is_written_and_waited_for_even_when_the_migration_clears_without_a_change_of_owner(bool useScripts)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
         var target = StateKit.TargetFrom(init, "S1", "fwd", 0);
 
@@ -167,7 +169,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_queued_script_that_fails_at_run_time_after_exec_succeeded_is_not_confirmed_and_never_sent_again()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         await kit.Db.KeyDeleteAsync(kit.StateKey);
         await kit.Db.StringSetAsync(kit.StateKey, "not a hash");
@@ -184,7 +186,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_server_that_refuses_scripts_inside_the_barrier_runs_the_fallback_on_the_same_connection()
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         kit.Topology.Wait = (_, _) => 1;
         kit.Topology.RefuseScripts = true;
@@ -204,7 +206,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     public async Task A_cluster_batch_of_control_writes_whose_connection_was_replaced_is_not_confirmed_and_runs_again(bool useScripts)
     {
         var connection = Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING");
-        await using var kit = await StateKit.ClusterAsync(useScripts, WithReplica);
+        await using var kit = await ClusterAsync(useScripts);
         await using var admin = await ConnectionMultiplexer.ConnectAsync(connection + ",allowAdmin=true");
         var init = await kit.InitAsync("a");
         var target = StateKit.TargetFrom(init, "S1", "fwd", 0);
@@ -236,7 +238,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData(false)]
     public async Task A_cluster_commit_that_applied_in_part_and_left_a_record_uncommitted_is_never_sent_again_in_the_same_call(bool useScripts)
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts, WithReplica);
+        await using var kit = await ClusterAsync(useScripts);
         var init = await kit.InitAsync("a");
         var slots = kit.Names.SlotSet().Count;
         kit.Topology.Wait = (_, _) => 1;
@@ -268,7 +270,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData(false, 3, true)]
     public async Task An_uncertain_epoch_sync_or_commit_marker_stops_the_attempt_even_when_barriers_are_skipped_or_it_is_the_way_back(bool useScripts, int site, bool wayBack)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
         kit.Topology.Wait = (_, _) => 1;
         kit.Topology.LoseReply = number => number == site;
@@ -285,7 +287,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData("move")]
     public async Task An_uncertain_commit_on_one_master_stops_the_attempt_whatever_another_master_refuses_or_a_slot_moving_to_it(string other)
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts: true, WithReplica);
+        await using var kit = await ClusterAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         var slots = kit.Names.SlotSet().Count;
         var first = 1 + slots + 1 + 1;
@@ -323,7 +325,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [InlineData(false)]
     public async Task A_durable_write_that_never_landed_and_got_no_reply_is_never_reported_completed(bool useScripts)
     {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts, WithReplica);
+        await using var kit = await StandaloneAsync(useScripts);
         var init = await kit.InitAsync("a");
         kit.Topology.Wait = (_, _) => 1;
         kit.Topology.LoseBeforeApply = number => number == Sites;
@@ -339,7 +341,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_master_that_would_retry_makes_no_further_attempt_once_another_master_is_uncertain_and_its_write_in_flight_is_settled()
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts: true, WithReplica);
+        await using var kit = await ClusterAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         var masters = (await kit.Real.ReadLayoutAsync(CancellationToken.None)).Masters.Count;
         var first = 1 + kit.Names.SlotSet().Count + 1 + 1;
@@ -369,7 +371,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_master_paused_while_it_prepares_a_retry_sends_nothing_once_another_master_reports_uncertainty()
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts: true, WithReplica);
+        await using var kit = await ClusterAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         var masters = (await kit.Real.ReadLayoutAsync(CancellationToken.None)).Masters.Count;
         var first = 1 + kit.Names.SlotSet().Count + 1 + 1;
@@ -421,7 +423,7 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_master_paused_before_an_unwaited_write_sends_nothing_once_another_master_reports_uncertainty()
     {
-        await using var kit = await StateKit.ClusterAsync(useScripts: true, WithReplica);
+        await using var kit = await ClusterAsync(useScripts: true);
         var init = await kit.InitAsync("a");
         var layout = await kit.Real.ReadLayoutAsync(CancellationToken.None);
         var stateOwner = await kit.Db.IdentifyEndpointAsync(kit.StateKey);
@@ -513,6 +515,32 @@ public class StateBarrierProofTests(RedisContainerFixture fixture)
 
         result.Should().Be(new TransitionResult(TransitionOutcome.Completed, WaitSkipped: true), $"site {site}");
         kit.Topology.Waits.Should().Be(Sites - 1 + extraWaits);
+    }
+
+    private void ChangeIdentity(StateKit kit, int site, string field)
+    {
+        var count = 0;
+        if (Marked && field == "master_replid")
+        {
+            kit.Topology.BeforeWait = async (_, _) => _ = Interlocked.Increment(ref count) == site && await kit.ControlDb.KeyDeleteAsync(kit.Names.Mark);
+            return;
+        }
+
+        // With the mark there is one INFO before the write and one after its WAIT.
+        var changed = Marked ? 2 * site : site;
+        kit.Topology.Info = (_, text) => Interlocked.Increment(ref count) == changed ? text.Replace(field + ":", field + ":changed", StringComparison.Ordinal) : text;
+    }
+
+    private Task<StateKit> StandaloneAsync(bool useScripts)
+    {
+        Assert.SkipWhen(Marked && !useScripts, "The raise of the mark is a script.");
+        return StateKit.StandaloneAsync(fixture, useScripts, WithReplica, marked: Marked);
+    }
+
+    private Task<StateKit> ClusterAsync(bool useScripts)
+    {
+        Assert.SkipWhen(Marked, "With the mark a cluster holds one control record of a move, in the slot of the mark.");
+        return StateKit.ClusterAsync(useScripts, WithReplica);
     }
 
     private async Task<ConnectionMultiplexer> AdminAsync()

@@ -31,6 +31,7 @@ internal sealed class FakeMarkServer
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["server"]]) => Answer("INFO server", () => RedisResult.Create((RedisValue)$"# Server\r\nredis_version:7.4.3\r\nrun_id:{RunId}\r\n")),
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["replication"]]) => Answer("INFO replication", () => RedisResult.Create((RedisValue)$"# Replication\r\nrole:{InfoRole}\r\n")),
             (nameof(IServer.ExecuteAsync), [int database, "EVAL", ICollection<object> call, CommandFlags flags]) => Answer("RAISE", () => Raise(database, [.. call], flags)),
+            (nameof(IServer.ExecuteAsync), [int database, "HGET", ICollection<object> call, CommandFlags flags]) => Answer("ID", () => Look(database, [.. call], flags)),
             (nameof(IServer.RoleAsync), _) => Answer("ROLE", () => Role),
             _ => InterceptingProxy.Proceed,
         });
@@ -100,6 +101,14 @@ internal sealed class FakeMarkServer
         return answer();
     }
 
+    private RedisResult Look(int database, object[] call, CommandFlags flags)
+    {
+        flags.Should().Be(CommandFlags.DemandMaster | CommandFlags.NoRedirect);
+        database.Should().Be(Database);
+        call.Should().Equal((RedisKey)(Prefix + "lib:mg:mark"), "g");
+        return RedisResult.Create((RedisValue)Id);
+    }
+
     private RedisResult Raise(int database, object[] call, CommandFlags flags)
     {
         flags.Should().Be(CommandFlags.DemandMaster | CommandFlags.NoRedirect);
@@ -110,6 +119,11 @@ internal sealed class FakeMarkServer
         if (values[4].Length > 0 && values[4] != at)
         {
             return RedisResult.Create([RedisValue.EmptyString, at ?? string.Empty, 0]);
+        }
+
+        if (values[5].Length > 0 && values[5] != Id)
+        {
+            return RedisResult.Create([Id ?? string.Empty, at ?? string.Empty, 0]);
         }
 
         Writes++;

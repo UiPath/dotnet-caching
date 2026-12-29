@@ -55,15 +55,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private readonly List<ConnectionMultiplexer> _sources = [];
     private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private readonly FleetOptions _options;
+    private readonly bool _marked;
     private readonly System.Threading.Channels.Channel<TimeSpan> _stepTimers = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private int _flag = Off;
     private RedisKey[] _filler = [];
     private string _sourceEndpoint = string.Empty;
     private string _destinationEndpoint = string.Empty;
 
-    private InstanceMoveFleet(FleetOptions options, DateTimeOffset now)
+    private InstanceMoveFleet(FleetOptions options, bool marked, DateTimeOffset now)
     {
         _options = options;
+        _marked = marked;
         Clock = new ManualTimeProvider(now, TimerCreated);
     }
 
@@ -157,11 +159,35 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         };
     }
 
+    /// <summary>The address of the one replica of the server.</summary>
+    public static async Task<string> ReplicaOfAsync(string primary)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(primary + ",allowAdmin=true");
+        var replica = ((Role.Master)await mux.GetServers()[0].RoleAsync()).Replicas.Should().ContainSingle().Which;
+        return $"{replica.Ip}:{replica.Port}";
+    }
+
+    /// <summary>Makes the server what clients see after a failover to its detached replica: another process with the data that replica has, and no replica.</summary>
+    public static async Task FailOverToAsync(string primary, string detached)
+    {
+        var port = detached.LastIndexOf(':');
+        await SendAsync(primary, "REPLICAOF", detached[..port], detached[(port + 1)..]);
+        await UntilAsync(async () => await InfoAsync(primary, "replication", "master_link_status") == "up", $"{primary} has the data of {detached}");
+
+        // The new process loads the append-only file, which holds that data only once it was rewritten after the sync.
+        await UntilAsync(
+            async () => await InfoAsync(primary, "persistence", "aof_rewrite_in_progress") == "0" && await InfoAsync(primary, "persistence", "aof_rewrite_scheduled") == "0",
+            $"{primary} wrote that data to its file");
+        await LoseUnsavedWritesAsync(primary);
+        (await InfoAsync(primary, "replication", "role")).Should().Be("master");
+    }
+
     public static async Task<InstanceMoveFleet> StartAsync(TwoServerFixture fixture, FleetOptions? options = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
+        Assert.SkipWhen(fixture.Marked && options is { SourceWithoutScripts: true } or { DestinationWithoutScripts: true }, "The raise of the mark is a script.");
         using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        var fleet = new InstanceMoveFleet(options ?? new FleetOptions(), await KeyMoveKit.ServerTimeAsync(dst.GetDatabase()));
+        var fleet = new InstanceMoveFleet(options ?? new FleetOptions(), fixture.Marked, await KeyMoveKit.ServerTimeAsync(dst.GetDatabase()));
         try
         {
             await ClearNodeListAsync(TwoServerFixture.Src!);
@@ -244,6 +270,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         foreach (var connection in connections)
         {
             await UntilAsync(async () => await connection.GetDatabase().PingAsync() >= TimeSpan.Zero, "the connection answers");
+        }
+    }
+
+    /// <summary>Raises the mark of each side until <paramref name="work"/> ends, as the ticker of a running node does: the marks go by the clock of the servers, which this fleet does not move.</summary>
+    public async Task WhileMarkedAsync(Task work)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src! + ",allowAdmin=true");
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + ",allowAdmin=true");
+        var marks = new MoveMarks(side => side == RecordSide.Src ? src.GetDatabase().WithKeyPrefix(SourcePrefix) : dst.GetDatabase(), MoveKeyNames.MarkOf(LibraryPrefix), "raises", Clock).Generations;
+
+        // One loop per side, so a server that is down does not hold up the mark of the other.
+        await Task.WhenAll(RaiseAsync(RecordSide.Src), RaiseAsync(RecordSide.Dst));
+        await work;
+
+        async Task RaiseAsync(RecordSide side)
+        {
+            while (!work.IsCompleted)
+            {
+                _ = await marks.ReadAsync(side, Ct);
+            }
         }
     }
 
@@ -434,7 +480,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             state = await StateAsync();
         }
 
-        At(state, target, direction).Should().BeTrue($"the move reaches {target} {direction}, but it is {state.State} {state.Direction} durable={state.Durable}: {Diagnostics()}");
+        At(state, target, direction).Should().BeTrue($"the move reaches {target} {direction}, but it is {state.State} {state.Direction} durable={state.Durable} hold={state.HoldAuto}: {Diagnostics()}");
         return state;
     }
 
@@ -980,7 +1026,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(WithScanPace(router)
+            router => WithHashCache(WithStringCaches(WithMark(WithScanPace(router), name)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
@@ -1007,6 +1053,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             router.MoverOptions = new MoverOptions { MinScanInterval = TimeSpan.Zero };
         }
 
+        return router;
+    }
+
+    private RouterBuilder WithMark(RouterBuilder router, string node)
+    {
+        router.MarkNode = _marked ? node : null;
         return router;
     }
 

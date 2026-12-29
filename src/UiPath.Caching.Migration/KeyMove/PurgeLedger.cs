@@ -3,7 +3,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>Stores the count of the standard keys a start's purges have reserved, and proves it on every replica of the master that holds the state.
 /// The deletes run on other masters, so a state master that fails after them must not come back with the count from before: the next leader would delete what the start accepted a second time.
 /// Every write of the count names the reservation it follows, so a leader that comes back after another one wrote the count changes nothing: a lease keeps its token over a gap, and the token alone does not tell the two apart.</summary>
-internal sealed class PurgeLedger(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time)
+internal sealed class PurgeLedger(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, RedisKey? mark = null)
 {
     /// <summary>Writes the count and the reservation that made it, under the identity and the lease of <paramref name="guard"/> and only while the state still holds <paramref name="held"/>; true only once every replica has it, or the master is set up with none.</summary>
     public Task<bool> ReserveAsync(string group, DataGuard guard, PurgeMark held, PurgeMark next, CancellationToken cancellationToken)
@@ -18,7 +18,7 @@ internal sealed class PurgeLedger(IStateTopology topology, MoveKeyNames names, K
         }
 
         async Task<bool> Confirmed(MasterLayout master) =>
-            await new ConfirmedWriter(topology, options, time).WriteAsync(master, key, control: false, Write, cancellationToken, everyReplica: true).ConfigureAwait(false) is not null;
+            await new ConfirmedWriter(topology, options, time, mark: mark).WriteAsync(master, key, control: false, Write, cancellationToken, everyReplica: true).ConfigureAwait(false) is not null;
 
         return RunAsync(key, Confirmed, cancellationToken);
     }

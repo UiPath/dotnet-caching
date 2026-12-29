@@ -79,7 +79,7 @@ public sealed partial class InstanceExitPublicationTests
 
         bool ChangeSourceGeneration()
         {
-            kit.RawSrc.Execute("DEBUG", "CHANGE-REPL-ID");
+            kit.ChangeServer(RecordSide.Src);
             return true;
         }
     }

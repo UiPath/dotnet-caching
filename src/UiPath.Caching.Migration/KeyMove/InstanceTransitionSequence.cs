@@ -41,7 +41,7 @@ internal sealed partial class InstanceTransitionSequence(
     internal FinalVerification? LastFinal => Volatile.Read(ref _lastFinal);
 
     public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
-        dstState.CanGuardActivationAsync(cancellationToken);
+        dstState.CanGuardActivationAsync(cancellationToken, Guard(RecordSide.Dst, group, null));
 
     public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
@@ -185,12 +185,6 @@ internal sealed partial class InstanceTransitionSequence(
     private static bool RequiresGate(StateRecord state) =>
         state.Field(StateFields.GatedTransit) == state.Id ||
         InstanceGateApproval.ClassifyTransition(state.Prev, state.State, state.Direction, state.NPop).Name is not null;
-
-    private static async Task<ServerGeneration?> ReadPrimaryGenerationAsync(IServer server, CancellationToken cancellationToken)
-    {
-        var info = await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false);
-        return ConnectionProof.InfoField(info, "role:") == "master" ? RedisGenerationInfo.Parse(info) : null;
-    }
 
     private static async Task RefreshApprovalAsync(string group, StateRecord state, Episode episode, Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> recheck, CancellationToken cancellationToken)
     {
@@ -691,6 +685,13 @@ internal sealed partial class InstanceTransitionSequence(
     private async Task<bool> AdmissionStillCurrentAsync(Episode episode, CancellationToken cancellationToken) =>
         episode.Admission is null || await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == episode.Admission.Generations;
 
+    // On a side with a mark, the script that binds a generation proves it with a receipt.
+    private MarkGuard? Guard(RecordSide side, string group, ServerGeneration? expected) => placement.Marks?.Guard(side, group, expected);
+
+    private async Task<ServerGeneration?> ReadPrimaryGenerationAsync(RecordSide side, IServer server, CancellationToken cancellationToken) => placement.Marks is { } marks
+        ? await marks.ReadRecordOwnerAsync(side, server, cancellationToken).ConfigureAwait(false)
+        : RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false));
+
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
         var key = placement.State(group).Key;
@@ -700,7 +701,8 @@ internal sealed partial class InstanceTransitionSequence(
         var guarded = refreshMarkerProof && !episode.PastMarker;
         var write = await WriteStateAsync(
             episode,
-            gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof || gate is not null),
+            gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof || gate is not null)
+                .Under(guarded ? Guard(RecordSide.Dst, group, null) : null),
             cancellationToken).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
@@ -789,9 +791,10 @@ internal sealed partial class InstanceTransitionSequence(
     {
         var key = placement.State(group).Key;
         var owner = episode.Final?.DestinationOwner;
+        var guard = (owner?.Generation ?? proof?.Generation) is { } bound ? Guard(RecordSide.Dst, group, bound) : null;
         return WriteStateAsync(
             episode,
-            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, generation: proof, gate: gate, control: control),
+            gate => MoveScripts.DurableOp(key, state.Id, episode.Sequence.Release, episode.Sequence.Fence, owner?.Generation, generation: proof, gate: gate, control: control).Under(guard),
             cancellationToken,
             owner is { } primary ? server => VerifyOwnerAsync(server, primary, episode, cancellationToken) : null);
     }
@@ -821,7 +824,7 @@ internal sealed partial class InstanceTransitionSequence(
         episode.Approval is { ReadOpenClaims: { } readClaims } approval && await readClaims(cancellationToken).ConfigureAwait(false) &&
         await generations.ReadAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false) == episode.Final!.Generations.Dst &&
         await generations.ReadAsync(RecordSide.Src, cancellationToken).ConfigureAwait(false) == episode.Final.Generations.Src &&
-        await ReadPrimaryGenerationAsync(server, cancellationToken).ConfigureAwait(false) == expected.Generation &&
+        await ReadPrimaryGenerationAsync(RecordSide.Dst, server, cancellationToken).ConfigureAwait(false) == expected.Generation &&
         approval.Remaining() > TimeSpan.Zero;
 
     private async Task<TransitionResult?> DurableStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
@@ -899,7 +902,10 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         var publication = new BoundPublication(
-            placement.State(group).Key, control, episode.Sequence.Fence, state.Ep, state.Id, final.Generations.Dst, state.State, state.Direction, state.NPop, IsPendingBootstrap(state), episode.Sequence.Release);
+            placement.State(group).Key, control, episode.Sequence.Fence, state.Ep, state.Id, final.Generations.Dst, state.State, state.Direction, state.NPop, IsPendingBootstrap(state), episode.Sequence.Release)
+        {
+            Guard = Guard(RecordSide.Dst, group, final.Generations.Dst),
+        };
         var write = await dstState.RunBoundPublicationAsync(
             publication,
             _ => RecheckAsync(episode, cancellationToken),
@@ -982,7 +988,7 @@ internal sealed partial class InstanceTransitionSequence(
         try
         {
             var endpoint = await database.IdentifyEndpointAsync(placement.State(group).Key, Master).WaitAsync(cancellationToken).ConfigureAwait(false);
-            return endpoint is not null && await ReadPrimaryGenerationAsync(database.Multiplexer.GetServer(endpoint), cancellationToken).ConfigureAwait(false) is { } generation
+            return endpoint is not null && await ReadPrimaryGenerationAsync(RecordSide.Dst, database.Multiplexer.GetServer(endpoint), cancellationToken).ConfigureAwait(false) is { } generation
                 ? (endpoint, generation)
                 : null;
         }
@@ -1092,7 +1098,7 @@ internal sealed partial class InstanceTransitionSequence(
             return lost;
         }
 
-        return episode.Sequence.AfterMarker is null || await dstState.CanGuardActivationAsync(cancellationToken).ConfigureAwait(false)
+        return episode.Sequence.AfterMarker is null || await CanActivateClaimAsync(group, bindPublication: true, cancellationToken).ConfigureAwait(false)
             ? null
             : GuardedActivationUnavailable();
     }

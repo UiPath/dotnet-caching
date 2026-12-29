@@ -31,6 +31,20 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
         return server.ServerType == ServerType.Cluster ? new ServerGeneration(runId, NoMark) : null;
     }
 
+    /// <summary>Whether the server behind a connection of a caller is the primary with the mark of <paramref name="generation"/>. After a failover that connection can still be on the old primary while the one of the mark is on the new.</summary>
+    public async Task<bool> IsOnAsync(RecordSide side, IServer server, ServerGeneration generation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await marks(side).IdOnAsync(server, cancellationToken).ConfigureAwait(false) == generation.ReplicationId &&
+                await IsMasterAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Unreadable(ex))
+        {
+            return false;
+        }
+    }
+
     /// <summary>Writes a one-time receipt for the next script of the group; null unless the side still has the expected generation.</summary>
     public async Task<MarkReceipt?> TakeReceiptAsync(RecordSide side, string group, ServerGeneration expected, CancellationToken cancellationToken)
     {

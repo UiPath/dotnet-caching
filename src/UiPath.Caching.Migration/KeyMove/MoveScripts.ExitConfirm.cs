@@ -13,12 +13,15 @@ internal sealed partial class MoveScripts
         """ + "\n";
 
     // KEYS 1 kept control. ARGV 1 Copied id, 2 fence epoch, 3 settled generation.
-    private const string ConfirmExitSettleScript = $$"""
+    private const string ConfirmExitSettleScript = """
         local info = redis.call('INFO')
         local run_id = string.match(info, '[\r\n]run_id:([^\r\n]+)')
         local repl_id = string.match(info, '[\r\n]master_replid:([^\r\n]+)')
         local role = string.match(info, '[\r\n]role:([^\r\n]+)')
         if role ~= 'master' or not run_id or not repl_id or run_id .. ':' .. repl_id ~= ARGV[3] then return -6 end
+        """ + "\n" + ConfirmExitSettleBody;
+
+    private const string ConfirmExitSettleBody = $$"""
         local ctl = redis.call('HMGET', KEYS[1], 'id', '{{ExitFenceEpochField}}')
         if ctl[1] ~= ARGV[1] or ctl[2] ~= ARGV[2] then return 0 end
         return 1
@@ -47,14 +50,14 @@ internal sealed partial class MoveScripts
         !InstanceWitness.IsTwoCopyStage(state, direction) && !confirmed.StartsWith(id + "|", StringComparison.Ordinal);
 
     /// <summary>Reads, on the kept primary, that its live generation is the settled one and its control is still fenced at the Copied identity.</summary>
-    internal async Task<long> ConfirmExitSettleAsync(RedisKey control, string copiedId, long fenceEp, string generation)
+    internal async Task<long> ConfirmExitSettleAsync(RedisKey control, string copiedId, long fenceEp, string generation, MarkGuard? guard = null)
     {
         if (!UsesScripts)
         {
             return ExpectationFailed;
         }
 
-        return (long)await _db.ScriptEvaluateAsync(ConfirmExitSettleScript, [control], [copiedId, fenceEp, generation], Master).ConfigureAwait(false);
+        return (long)await SendAsync(new ScriptCall(ConfirmExitSettleScript, [control], [copiedId, fenceEp, generation], MarkedConfirmExitSettle), guard).ConfigureAwait(false);
     }
 
     /// <summary>Closes the settle and records the confirmed generation, while the state and the Dst control still hold the settle's identities and fence.</summary>

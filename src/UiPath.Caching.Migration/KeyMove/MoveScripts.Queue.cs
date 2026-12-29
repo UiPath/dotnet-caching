@@ -4,7 +4,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed partial class MoveScripts
 {
-    internal static Task<RedisResult> QueueTransit(ITransaction transaction, RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false, InstanceGateWrite? gate = null)
+    internal static ScriptCall TransitCall(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false, InstanceGateWrite? gate = null)
     {
         var (args, _, _) = TransitArguments(expected, target, fence);
         var script = (gate is not null, bindPredecessor) switch
@@ -14,41 +14,38 @@ internal sealed partial class MoveScripts
             _ => TransitScript,
         };
         var keys = KeysOf(state, fence);
-        return transaction.ScriptEvaluateAsync(script, GateKeys(keys, gate), GateArguments(args, gate, keys.Length), Master);
+        return new ScriptCall(script, GateKeys(keys, gate), GateArguments(args, gate, keys.Length));
     }
 
-    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false)
+    internal static ScriptCall CommitBeginCall(RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false)
     {
         var keys = KeysOf(state, fence);
-        return transaction.ScriptEvaluateAsync(
+        return new ScriptCall(
             gate is null ? CommitBeginScript : GatedCommitBeginScript,
             GateKeys(keys, gate),
             GateArguments([id, fence?.Token ?? string.Empty, guarded ? "1" : "0", refreshMarkerProof ? "1" : "0"], gate, keys.Length),
-            Master);
+            gate is null ? MarkedCommitBegin : MarkedGatedCommitBegin);
     }
 
-    internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null)
+    internal static ScriptCall DurableCall(RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null)
     {
         var arguments = DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline);
         if (control is null)
         {
             var keys = KeysOf(state, fence);
-            return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, GateKeys(keys, gate), GateArguments(arguments, gate, keys.Length), Master);
+            return new ScriptCall(gate is null ? DurableScript : GatedDurableScript, GateKeys(keys, gate), GateArguments(arguments, gate, keys.Length), gate is null ? MarkedDurable : MarkedGatedDurable);
         }
 
         RedisKey[] bound = [.. KeysOf(state, fence), control.Key];
-        return transaction.ScriptEvaluateAsync(
+        return new ScriptCall(
             gate is null ? BoundDurableControlScript : BoundGatedDurableControlScript,
             GateKeys(bound, gate),
             GateArguments([.. arguments, .. BoundControlArguments(control)], gate, bound.Length),
-            Master);
+            gate is null ? MarkedBoundDurableControl : MarkedBoundGatedDurableControl);
     }
 
-    internal static Task<RedisResult> QueueControlSync(ITransaction transaction, RedisKey control, ControlRecord record) =>
-        transaction.ScriptEvaluateAsync(CtlSyncScript, [control], ControlSyncArguments(record), Master);
-
-    internal static Task<RedisResult> QueueControlCommit(ITransaction transaction, RedisKey control, long ep, string id) =>
-        transaction.ScriptEvaluateAsync(CtlCommitScript, [control], [ep, id], Master);
+    internal static ScriptCall ControlSyncCall(RedisKey control, ControlRecord record) =>
+        new(CtlSyncScript, [control], ControlSyncArguments(record), MarkedCtlSync);
 
     internal static RecordOp TransitOp(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence, bool bindPredecessor = false, InstanceGateWrite? gate = null)
     {
@@ -57,10 +54,9 @@ internal sealed partial class MoveScripts
             throw new ArgumentException("TRANSIT sets the bound predecessor.", nameof(target));
         }
 
-        _ = TransitArguments(expected, target, fence);
         return new RecordOp(
             state,
-            t => QueueTransit(t, state, expected, target, fence, bindPredecessor, gate),
+            TransitCall(state, expected, target, fence, bindPredecessor, gate),
             held => GuardStateWrite(PlanTransit(state, held, expected, target, fence, bindPredecessor), state, held, gate),
             held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id &&
                 (!bindPredecessor || Field(held, StateFields.Durable) == "1" || Field(held, StateFields.Prev) == target.Prev),
@@ -71,7 +67,7 @@ internal sealed partial class MoveScripts
     internal static RecordOp CommitBeginOp(RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false) =>
         new(
             state,
-            t => QueueCommitBegin(t, state, id, fence, guarded, gate, refreshMarkerProof),
+            CommitBeginCall(state, id, fence, guarded, gate, refreshMarkerProof),
             held => GuardStateWrite(RefuseWhileSettling(PlanCommitBegin(state, held, id, fence, guarded, allowRepeat: gate is not null && !refreshMarkerProof), state, held, id), state, held, gate),
             held => Field(held, StateFields.CommitBegun) == id,
             fence,
@@ -80,7 +76,7 @@ internal sealed partial class MoveScripts
     internal static RecordOp DurableOp(RedisKey state, string id, string release, LeaseFence? fence, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null) =>
         new(
             state,
-            t => QueueDurable(t, state, id, release, fence, owner, deadline, stage, generation, gate, stage ? null : control),
+            DurableCall(state, id, release, fence, owner, deadline, stage, generation, gate, stage ? null : control),
             held => GuardStateWrite(RefuseWhileSettling(stage ? PlanCommitBegin(state, held, id, fence, guarded: false) : PlanDurable(state, held, id, release, fence, generation, control), state, held, id), state, held, gate),
             held => Field(held, StateFields.Id) == id && (stage ? Field(held, StateFields.CommitBegun) == id :
                 Field(held, StateFields.Durable) == "1" && (release.Length == 0 || Field(held, StateFields.Release) == release)),
@@ -90,7 +86,7 @@ internal sealed partial class MoveScripts
     internal static RecordOp ControlSyncOp(RedisKey control, ControlRecord record) =>
         new(
             control,
-            t => QueueControlSync(t, control, record),
+            ControlSyncCall(control, record),
             held => PlanControlSync(control, held, record),
             held => Field(held, "ep") == record.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, "id") == record.Id,
             AdmittedControl: record.RecoveryGeneration is not null ? record : null);
@@ -98,7 +94,7 @@ internal sealed partial class MoveScripts
     internal static RecordOp ControlCommitOp(RedisKey control, long ep, string id) =>
         new(
             control,
-            t => QueueControlCommit(t, control, ep, id),
+            new ScriptCall(CtlCommitScript, [control], [ep, id]),
             held => PlanControlCommit(control, held, ep, id),
             held => Field(held, "ep") == ep.ToString(CultureInfo.InvariantCulture) && Field(held, "id") == id && Field(held, "dur") == "1");
 

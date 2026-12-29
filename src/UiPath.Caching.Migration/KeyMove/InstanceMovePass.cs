@@ -334,7 +334,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
     private ProbePair Probe(string group)
     {
         InstanceDurabilityProbe On(RecordSide side) =>
-            new(side, group, parts.Placement.Names(side), parts.Topology(side), parts.Generations, () => parts.HoldsLease(group), parts.ProbeOptions, parts.Time);
+            new(side, group, parts.Placement.Names(side), parts.Topology(side), parts.Generations, () => parts.HoldsLease(group), parts.ProbeOptions, parts.Time, parts.Placement.Marks?.Key);
         return new ProbePair(On(RecordSide.Src), On(RecordSide.Dst));
     }
 

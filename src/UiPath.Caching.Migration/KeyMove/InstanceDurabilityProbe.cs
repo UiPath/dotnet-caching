@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 // A primary with its append-only file off still gets the write, so its WAIT is reported. A lost lease, a new generation or a moved slot map keeps no proof.
 /// <summary>The lease holder's check that every primary of a side has a healthy append-only file and acknowledges a probe write.</summary>
 internal sealed class InstanceDurabilityProbe(
-    RecordSide side, string group, MoveKeyNames names, IStateTopology topology, IGenerationSource generations, Func<bool> holdsLease, InstanceDurabilityProbeOptions options, TimeProvider time)
+    RecordSide side, string group, MoveKeyNames names, IStateTopology topology, IGenerationSource generations, Func<bool> holdsLease, InstanceDurabilityProbeOptions options, TimeProvider time, RedisKey? mark = null)
     : IAsyncDisposable
 {
     internal const string LeaseLost = "lease_lost";
@@ -243,7 +243,7 @@ internal sealed class InstanceDurabilityProbe(
         }
 
         var life = options.KeyLife;
-        var barrier = new ServerBarrier(channel.StateDatabase, key, time, static () => Task.FromResult(ReplicaRule.Acknowledged)) { Retries = options.Attempts - 1, Timeout = options.Wait };
+        var barrier = new ServerBarrier(channel.StateDatabase, key, time, static () => Task.FromResult(ReplicaRule.Acknowledged), mark) { Retries = options.Attempts - 1, Timeout = options.Wait };
         var outcome = await barrier.WriteAndWaitAsync(transaction => _ = transaction.StringSetAsync(key, ProbeKeyValue, life), wayBack: false).ConfigureAwait(false);
         var confirmed = outcome == BarrierOutcome.Confirmed && barrier.LastProof is { } proof && generations.MatchesProof(side, generation, proof);
         if (confirmed)

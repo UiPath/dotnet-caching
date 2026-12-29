@@ -40,15 +40,15 @@ internal sealed partial class InstanceTransitionSequence
     }
 
     // The kept ENTER installs only on the primary of the confirmed generation; null when the generation is not a server generation.
-    private static Phase? BoundExitPhase(StateRecord state, string generation)
+    private Phase? BoundExitPhase(string group, StateRecord state, string text)
     {
-        if (generation.Split(':', 2) is not [var run, var replication])
+        if (ServerGeneration.TryParse(text) is not { } generation)
         {
             return null;
         }
 
         var record = state.ToControlRecord([.. state.CacheIds.Select(cid => (cid, MoveScripts.NewNonce()))]);
-        return SyncedPhase(state) with { Op = (_, key) => MoveScripts.ControlSyncOp(key, record with { RecoveryGeneration = new ServerGeneration(run, replication) }) };
+        return SyncedPhase(state) with { Op = (side, key) => MoveScripts.ControlSyncOp(key, record with { RecoveryGeneration = generation }).Under(Guard(side, group, generation)) };
     }
 
     // Resume of an open settle reads the kept control first: once it holds the target, the commit point passed, so the leader releases again and rolls out unbound.
@@ -98,7 +98,7 @@ internal sealed partial class InstanceTransitionSequence
             return unhealthy;
         }
 
-        var phase = generation is null ? SyncedPhase(state) : BoundExitPhase(state, generation);
+        var phase = generation is null ? SyncedPhase(state) : BoundExitPhase(group, state, generation);
         if (phase is null)
         {
             report?.Invoke(BarrierStuckAlert, ExitGenerationMalformed);

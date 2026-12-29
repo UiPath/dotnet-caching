@@ -23,6 +23,9 @@ internal sealed partial class MoveScripts
           if role ~= 'master' or not run_id or not repl_id or
             not string.find(ARGV[27], '|' .. run_id .. ':' .. repl_id .. '|', 1, true) then return -6 end
         end
+        """ + "\n" + CtlSyncBody;
+
+    private const string CtlSyncBody = """
         local cur = redis.call('HGET', KEYS[1], 'ep')
         local id = redis.call('HGET', KEYS[1], 'id')
         if cur ~= ARGV[1] or id ~= ARGV[2] then
@@ -99,7 +102,7 @@ internal sealed partial class MoveScripts
 
     /// <summary>CTLSYNC as a write that runs alone or inside the transaction of a barrier; see <see cref="ControlSyncAsync"/> for its codes.</summary>
     public Write ControlSyncWrite(RedisKey control, ControlRecord record) =>
-        new(this, CtlSyncScript, [control], ControlSyncArguments(record), () => PlanControlSyncAsync(control, record));
+        new(this, ControlSyncCall(control, record), () => PlanControlSyncAsync(control, record));
 
     /// <summary>CTLCOMMIT: marks the record of this transition committed; a repeat writes the flag again, so a following WAIT has an offset to confirm.</summary>
     public async Task<long> ControlCommitAsync(RedisKey control, long ep, string id) =>
@@ -107,7 +110,7 @@ internal sealed partial class MoveScripts
 
     /// <summary>CTLCOMMIT as a write that runs alone or inside the transaction of a barrier; see <see cref="ControlCommitAsync"/> for its codes.</summary>
     public Write ControlCommitWrite(RedisKey control, long ep, string id) =>
-        new(this, CtlCommitScript, [control], [ep, id], async () =>
+        new(this, new ScriptCall(CtlCommitScript, [control], [ep, id]), async () =>
         {
             var held = await _db.HashGetAsync(control, ["ep", "id"], Master).ConfigureAwait(false);
             if (held[0].IsNull || long.Parse(((string?)held[0])!, CultureInfo.InvariantCulture) != ep)

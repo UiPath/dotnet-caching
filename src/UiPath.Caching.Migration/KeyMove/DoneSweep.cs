@@ -16,6 +16,9 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
     /// <summary>The replica rules of an instance move, for the destination the sweep writes to; null takes the rule from the topology.</summary>
     public ReplicaRules? Replicas { get; init; }
 
+    /// <summary>The marks that stand for the replication id of the server the sweep writes to; null asks the server.</summary>
+    public MoveMarks? Marks { get; init; }
+
     public static bool Applies(StateRecord? state) =>
         state is { State: KeyMoveStates.Done, Durable: true, HoldOp.Length: 0, HasContractHold: false, ContractJournalUnavailable: false }
         && state.Field(StateFields.ColdStart).Length == 0;
@@ -80,8 +83,8 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
     }
 
     // Over the application connection too, which has no admin mode: see ServerInfo.
-    internal static Task<ServerGeneration?> GenerationAsync(IServer server, CancellationToken cancellationToken) =>
-        ServerInfo.GenerationAsync(server, cancellationToken);
+    internal static Task<ServerGeneration?> GenerationAsync(IServer server, MoveMarks? marks, CancellationToken cancellationToken) =>
+        marks?.ReadPrimaryAsync(RecordSide.Dst, server, cancellationToken) ?? ServerInfo.GenerationAsync(server, cancellationToken);
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
@@ -126,7 +129,7 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
     }
 
     private async Task<bool> ConfirmWriteAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, ServerGeneration? generation, Func<Task<ReplicaRule>>? rule, CancellationToken cancellationToken) =>
-        await new ConfirmedWriter(topology, options, time, rule).WriteAsync(master, key, control, write, cancellationToken).ConfigureAwait(false) is { } proof
+        await new ConfirmedWriter(topology, options, time, rule, Marks?.Key).WriteAsync(master, key, control, write, cancellationToken).ConfigureAwait(false) is { } proof
         && (generation is null || generation.Value.Includes(proof.RunId, proof.ReplicationId));
 
     private async Task<(string? Phase, string Plan)> PhaseAsync(string group, StateRecord state, View view, CancellationToken cancellationToken)
@@ -185,7 +188,7 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         foreach (var unit in current.OrderBy(u => u.Id, StringComparer.Ordinal))
         {
             var master = layout.Masters.FirstOrDefault(m => EndPointMatch.Same(m.Endpoint, unit.Primary.EndPoint));
-            if (master is null || await GenerationAsync(unit.Primary, cancellationToken).ConfigureAwait(false) is not { } generation)
+            if (master is null || await GenerationAsync(unit.Primary, Marks, cancellationToken).ConfigureAwait(false) is not { } generation)
             {
                 return null;
             }

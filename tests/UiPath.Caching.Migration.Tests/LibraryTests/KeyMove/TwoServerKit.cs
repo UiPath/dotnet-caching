@@ -33,9 +33,10 @@ internal sealed class TwoServerKit : IAsyncDisposable
         SrcCapabilities = CapabilitiesOf(srcMux, kit.SrcScripts);
         DstCapabilities = CapabilitiesOf(dstMux, kit.DstScripts);
         Views = kit.WitnessHooks ? MoveViews.Create(SrcDb, DstDb, SrcPrefix, DstPrefix) : MoveViews.Create(RawSrc, RawDst, SrcPrefix, DstPrefix);
-        Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false);
+        var marks = kit.Marked ? new MoveMarks(side => side == RecordSide.Src ? SrcDb : DstDb, MoveKeyNames.MarkOf(LibraryPrefix), "n1", Time) : null;
+        Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false) { Marks = marks };
         Conns = new SideConnections(SrcDb, DstDb, Options, openRecoveryWatch: OpenRecoveryWatchAsync);
-        Generations = new ScriptedGenerations(Conns.Generations());
+        Generations = marks is null ? new ScriptedGenerations(Conns.Generations()) : new ScriptedGenerations(marks.Generations, LoseMark);
         Tokens = new StateAcquisitionTokens(new MoveScripts(RawDst, true, DstCapabilities.Version), RawDst, g => Placement.State(g).Key);
         var state = Placement.State(Group).Key;
         DstState = Writer(DstDb, state, DstCapabilities, "dst", kit.DstReplicaFree, Lease);
@@ -219,12 +220,21 @@ internal sealed class TwoServerKit : IAsyncDisposable
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
         var kit = options ?? new KitOptions();
+        kit = kit with { Marked = kit.Marked || fixture.Marked };
+        Assert.SkipWhen(kit.Marked && !(kit.SrcScripts && kit.DstScripts), "The raise of the mark is a script.");
         var srcText = kit.UseReplicaSrc ? TwoServerFixture.SrcWithReplica : TwoServerFixture.Src;
         Assert.SkipUnless(srcText is not null, "Set MOVE_SIDES_MASTER to run.");
         var src = await ConnectionMultiplexer.ConnectAsync($"{srcText},allowAdmin=true,syncTimeout=10000,asyncTimeout=10000");
         var dst = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin={kit.DstAllowsAdmin},syncTimeout=10000,asyncTimeout=10000");
         var serverTime = await dst.GetServer(dst.GetEndPoints()[0]).TimeAsync();
-        return new TwoServerKit(src, dst, kit, new DateTimeOffset(DateTime.SpecifyKind(serverTime, DateTimeKind.Utc)));
+        var created = new TwoServerKit(src, dst, kit, new DateTimeOffset(DateTime.SpecifyKind(serverTime, DateTimeKind.Utc)));
+        if (kit.Marked)
+        {
+            // The first read of a generation makes the mark, as a node does before it moves a group.
+            (await ((IGenerationSource)created.Generations).ReadPairAsync(CancellationToken.None)).Should().NotBeNull();
+        }
+
+        return created;
     }
 
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
@@ -240,6 +250,18 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
         ReplicaRole = _ => FakeRoles.Master(0);
         WaitAcknowledgments = (_, _) => 0;
+    }
+
+    /// <summary>Gives the server of a side another generation on the server itself, as a role change does, while its process and connections stay.</summary>
+    public void ChangeServer(RecordSide side)
+    {
+        if (Kit.Marked)
+        {
+            LoseMark(side);
+            return;
+        }
+
+        (side == RecordSide.Src ? RawSrc : RawDst).Execute("DEBUG", "CHANGE-REPL-ID");
     }
 
     /// <summary>The physical key of the group's allowed-keys record on a side's raw server.</summary>
@@ -393,10 +415,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
         ? [.. Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port))]
         : null;
 
+    // The name of a script does not depend on what it checks its generation with.
+    private static string PlainOf(string script) => script == MoveScripts.MarkedFenceExitScript ? MoveScripts.FenceExitScript : script;
+
     private static string KindOf(string script) => script switch
     {
         _ when script.StartsWith("-- drop pending", StringComparison.Ordinal) => "DROP",
-        _ when script.StartsWith("-- clear finished", StringComparison.Ordinal) => "CLEAR",
+        _ when script.StartsWith("-- clear finished", StringComparison.Ordinal) || script == MoveScripts.MarkedClearFinishedControlScript => "CLEAR",
         _ when script.Contains("ARGV[14]", StringComparison.Ordinal) => "TRANSIT",
         _ when script.Contains("'pst'", StringComparison.Ordinal) => "CTLSYNC",
         _ when script.Contains("'rel'", StringComparison.Ordinal) => "DURABLE",
@@ -441,6 +466,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
         throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the reply was lost", null, CommandStatus.Sent);
     }
 
+    // What a promoted server without the last writes shows: the next raise makes a new id there.
+    private void LoseMark(RecordSide side) => (side == RecordSide.Src ? RawSrc : RawDst).KeyDelete(Placement.Marks!.Key);
+
     private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, string side, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
         new(
             Barrier(db, owner, side == SideCapabilities.Label(RecordSide.Src) ? RecordSide.Src : RecordSide.Dst, replicaFree),
@@ -454,11 +482,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         var limits = (Kit.BarrierRetries, Timeout: TimeSpan.FromSeconds(2));
         if (!Kit.StoredModes)
         {
-            return new ServerBarrier(db, owner, Time, replicaFree) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
+            return new ServerBarrier(db, owner, Time, replicaFree, Placement.Marks?.Key) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
         }
 
         var rules = new ReplicaRules(ModesOn(DstDb), _ => false);
-        return new ServerBarrier(db, owner, Time, () => rules.OfAsync(side)) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
+        return new ServerBarrier(db, owner, Time, () => rules.OfAsync(side), Placement.Marks?.Key) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
     }
 
     private async Task<InstanceGateDecision> RecheckGateAsync(string group, StateRecord pending, CancellationToken cancellationToken)
@@ -502,7 +530,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
             {
                 if (BeforeScript is { } beforeScript && args is [string evaluated, ..])
                 {
-                    beforeScript(side, evaluated);
+                    beforeScript(side, PlainOf(evaluated));
                 }
 
                 return InterceptPend(real, args, side);
@@ -835,7 +863,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool StoredModes = false,
         int? SrcExpectedReplicas = null,
         int? DstExpectedReplicas = null,
-        bool UnconfirmedDst = false);
+        bool UnconfirmedDst = false,
+        bool Marked = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap, int ProofIndex = -1)

@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>The app's claim record on one server: the five scripts, their fallback, the WAIT after OPEN, REOPEN and REL, and the admission read; give it a connection of its own.</summary>
-internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Version? serverVersion)
+/// <summary>The app's claim record on one server: the five scripts, their fallback, the WAIT after OPEN, REOPEN and REL, and the admission read; give it a connection of its own. With a mark, its id stands for the replication id.</summary>
+internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Version? serverVersion, RedisKey? mark = null)
 {
     /// <summary>How many times a fallback transaction is tried before the outcome is unknown (-7).</summary>
     internal const int FallbackAttempts = 5;
@@ -17,6 +17,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
 
     private readonly IDatabase _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly Version? _serverVersion = serverVersion;
+    private readonly MarkProof? _marked = mark is { } markKey ? new MarkProof(db, markKey) : null;
     private readonly bool _provable = ConfigurationOptions.Parse(db.Multiplexer.Configuration).AllowAdmin;
     private int _useScripts = useScripts ? 1 : 0;
     private int _sawReplicas;
@@ -60,7 +61,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
     public Task<ClaimResult> PendMirrorAsync(string field, string token, string descriptor, string pendRevision)
     {
         RedisValue[] args = [field, token, descriptor, string.Empty, pendRevision];
-        return WriteAsync(() => RunAsync(ClaimScripts.Pend, args, record => ClaimLogic.Pend(record, field, token, descriptor, string.Empty, pendRevision), bound: true), confirm: false);
+        return WriteAsync(on => RunAsync(ClaimScripts.Pend, args, record => ClaimLogic.Pend(record, field, token, descriptor, string.Empty, pendRevision), bound: true, on), confirm: false);
     }
 
     public async Task<ClaimResult> OpenAsync(string field, string token, string descriptor, bool restore, bool confirm = true)
@@ -93,7 +94,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
         ReleaseAsync(field, token, ClaimGrammar.Closed, string.Empty, string.Empty, confirm);
 
     public Task<ClaimResult> ReopenAsync(string field, string token) =>
-        DurableAsync(() => RunAsync(ClaimScripts.Reopen, [field, token], record => ClaimLogic.Reopen(record, field, token), bound: true));
+        DurableAsync(on => RunAsync(ClaimScripts.Reopen, [field, token], record => ClaimLogic.Reopen(record, field, token), bound: true, on));
 
     /// <summary>The operator's fenced delete: only while the field still holds <paramref name="expected"/>; never <c>cur:fm</c>.</summary>
     public Task<long> DropAsync(string field, string expected, string confirm) =>
@@ -102,11 +103,12 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
     internal Task<ClaimResult> ReleaseAsync(
         string field, string token, string target, string epoch, string terminal, bool confirm = true, string expected = "", string missing = "", string pendRevision = "", string expectedRevision = "") =>
         WriteAsync(
-            () => RunAsync(
+            on => RunAsync(
                 ClaimScripts.Release,
                 [field, token, target, epoch, terminal, expected, missing, pendRevision, expectedRevision],
                 record => ClaimLogic.Release(record, field, token, target, epoch, terminal, expected, missing, pendRevision, expectedRevision),
-                bound: true),
+                bound: true,
+                on),
             confirm);
 
     private static string RetirementRevision(string field) =>
@@ -126,23 +128,16 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
 
     private static bool Aborted(Exception ex) => ex is RedisServerException && ex.Message.StartsWith("EXECABORT", StringComparison.Ordinal);
 
-    private static async Task<ClaimStep?> RepeatAsync(Func<Task<ClaimStep>> step)
+    private static async Task<ClaimStep?> RepeatAsync(Func<IServer?, Task<ClaimStep>> step, IServer? on)
     {
         try
         {
-            return await step().ConfigureAwait(false);
+            return await step(on).ConfigureAwait(false);
         }
         catch (Exception ex) when (Transient(ex))
         {
             return null;
         }
-    }
-
-    // Recheck the physical connection and the master role after the wait.
-    private static async Task<bool> StillBoundAsync(IServer server, ConnectionProof sent)
-    {
-        var now = await ProofOf(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false);
-        return now == sent && await server.RoleAsync().ConfigureAwait(false) is Role.Master;
     }
 
     private static async Task<ConnectionProof?> ProofOf(Task<RedisResult> clientId, Task<RedisResult> info)
@@ -154,22 +149,22 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
     }
 
     private Task<ClaimResult> WriteOpenAsync(string field, string token, string descriptor, string expected, string revision, bool confirm) =>
-        WriteAsync(() => RunAsync(ClaimScripts.Open, [field, token, descriptor, expected, revision], record => ClaimLogic.Open(record, field, token, descriptor, expected, revision), bound: true), confirm);
+        WriteAsync(on => RunAsync(ClaimScripts.Open, [field, token, descriptor, expected, revision], record => ClaimLogic.Open(record, field, token, descriptor, expected, revision), bound: true, on), confirm);
 
-    private async Task<ClaimResult> WriteAsync(Func<Task<ClaimStep>> step, bool confirm)
+    private async Task<ClaimResult> WriteAsync(Func<IServer?, Task<ClaimStep>> step, bool confirm)
     {
         if (confirm)
         {
             return await DurableAsync(step).ConfigureAwait(false);
         }
 
-        var code = (await step().ConfigureAwait(false)).Code;
+        var code = (await step(null).ConfigureAwait(false)).Code;
         var durability = code is ClaimCodes.Done or ClaimCodes.AlreadyDone ? ClaimDurability.NotRequested : ClaimDurability.NotApplicable;
         return new ClaimResult(code, durability);
     }
 
     /// <summary>A step, then WAIT on the connection its write went through; anything short of a confirmation repeats the whole write and WAIT, up to <see cref="BarrierRetries"/> times.</summary>
-    private async Task<ClaimResult> DurableAsync(Func<Task<ClaimStep>> step)
+    private async Task<ClaimResult> DurableAsync(Func<IServer?, Task<ClaimStep>> step)
     {
         long? first = null;
         var attempt = 0;
@@ -178,8 +173,8 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             var target = await MasterAsync().ConfigureAwait(false);
             var isFirst = first is null;
             var ran = isFirst
-                ? await TryFirstStepAsync(step, attempt).ConfigureAwait(false)
-                : await RepeatAsync(step).ConfigureAwait(false);
+                ? await TryFirstStepAsync(step, target?.Server, attempt).ConfigureAwait(false)
+                : await RepeatAsync(step, target?.Server).ConfigureAwait(false);
             if (isFirst && ran is null)
             {
                 attempt++;
@@ -217,11 +212,11 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
         return null;
     }
 
-    private async Task<ClaimStep?> TryFirstStepAsync(Func<Task<ClaimStep>> step, int attempt)
+    private async Task<ClaimStep?> TryFirstStepAsync(Func<IServer?, Task<ClaimStep>> step, IServer? on, int attempt)
     {
         try
         {
-            return await step().ConfigureAwait(false);
+            return await step(on).ConfigureAwait(false);
         }
         catch (Exception ex) when (NotApplied(ex) && attempt < BarrierRetries)
         {
@@ -264,6 +259,15 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
         }
     }
 
+    // Recheck the physical connection and the master role after the wait.
+    private async Task<bool> StillBoundAsync(IServer server, ConnectionProof sent)
+    {
+        var now = _marked is null
+            ? await ProofOf(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false)
+            : (await _marked.CloseAsync(server, sent, roleDenied: false).ConfigureAwait(false))?.Proof;
+        return now == sent && await server.RoleAsync().ConfigureAwait(false) is Role.Master;
+    }
+
     /// <summary>The claim's master and its replica count; null when it cannot be resolved, its role cannot be read, or it is not a master.</summary>
     private async Task<(IServer Server, int Replicas)?> MasterAsync()
     {
@@ -288,11 +292,10 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
         (await RunAsync(script, args, decide, bound: false).ConfigureAwait(false)).Code;
 
     /// <summary>The script, or once scripts are refused the same predicates over a snapshot and a watched transaction of the same writes.</summary>
-    private async Task<ClaimStep> RunAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound)
+    private async Task<ClaimStep> RunAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound, IServer? on = null)
     {
         bound &= _provable && Volatile.Read(ref _proofDenied) == 0;
-        var flags = bound ? Pinned : Master;
-        if (UsesScripts && await RunClaimScriptAsync(script, args, decide, bound, flags).ConfigureAwait(false) is { } scripted)
+        if (UsesScripts && await RunClaimScriptAsync(script, args, decide, bound, on).ConfigureAwait(false) is { } scripted)
         {
             return scripted;
         }
@@ -302,11 +305,26 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             throw new NotSupportedException($"The server refuses scripts and runs Redis {_serverVersion?.ToString() ?? "of an unknown version"}; the claim needs {MoveScripts.FallbackMinimum} or later without scripts.");
         }
 
-        return await RunClaimFallbackAsync(script, args, decide, bound, flags).ConfigureAwait(false);
+        return await RunClaimFallbackAsync(script, args, decide, bound, on).ConfigureAwait(false);
     }
 
-    private async Task<ClaimStep?> RunClaimScriptAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound, CommandFlags flags)
+    /// <summary>Starts the proof of a bound step: strong in its own transaction, with a mark around it on the server the WAIT will ask.</summary>
+    private Func<Task<ConnectionProof?>> BeginProof(ITransaction transaction, IServer? on)
     {
+        if (_marked is not null)
+        {
+            var read = on is null ? null : _marked.Open(on, roleDenied: false).Queue(transaction, Key);
+            return async () => read is null ? null : (await read().ConfigureAwait(false))?.Proof;
+        }
+
+        var clientId = transaction.ExecuteAsync(ClientCommand, "ID");
+        var info = transaction.ExecuteAsync(InfoCommand);
+        return () => ProofOf(clientId, info);
+    }
+
+    private async Task<ClaimStep?> RunClaimScriptAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound, IServer? on)
+    {
+        var flags = bound ? Pinned : Master;
         try
         {
             if (!bound)
@@ -315,8 +333,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             }
 
             var transaction = _db.CreateTransaction();
-            var clientId = transaction.ExecuteAsync(ClientCommand, "ID");
-            var info = transaction.ExecuteAsync(InfoCommand);
+            var proof = BeginProof(transaction, on);
             var result = transaction.ScriptEvaluateAsync(script, [Key], args, flags);
             try
             {
@@ -335,7 +352,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             }
 
             var code = (long)await result.ConfigureAwait(false);
-            return new(code, await ProofOf(clientId, info).ConfigureAwait(false));
+            return new(code, await proof().ConfigureAwait(false));
         }
         catch (Exception ex) when (AllowScriptFallback && (ex is ScriptsRefusedException || RedisUtils.ScriptNeverRan(ex)))
         {
@@ -344,8 +361,9 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
         }
     }
 
-    private async Task<ClaimStep> RunClaimFallbackAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound, CommandFlags flags)
+    private async Task<ClaimStep> RunClaimFallbackAsync(string script, RedisValue[] args, Func<IReadOnlyList<KeyValuePair<string, string>>, ClaimDecision> decide, bool bound, IServer? on)
     {
+        var flags = bound ? Pinned : Master;
         for (var attempt = 0; attempt < FallbackAttempts; attempt++)
         {
             var entries = await _db.HashGetAllAsync(Key, Master).ConfigureAwait(false);
@@ -356,8 +374,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             }
 
             var transaction = CreateClaimTransaction(entries);
-            var clientId = bound ? transaction.ExecuteAsync(ClientCommand, "ID") : null;
-            var info = bound ? transaction.ExecuteAsync(InfoCommand) : null;
+            var proof = bound ? BeginProof(transaction, on) : null;
             var queued = QueueClaimWrites(transaction, decision, flags);
 
             var executed = await TryExecuteFallbackAsync(transaction, flags, bound).ConfigureAwait(false);
@@ -369,7 +386,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
             if (executed.Value)
             {
                 await Task.WhenAll(queued).ConfigureAwait(false);
-                return new(decision.Code, clientId is null ? null : await ProofOf(clientId, info!).ConfigureAwait(false));
+                return new(decision.Code, proof is null ? null : await proof().ConfigureAwait(false));
             }
         }
 
@@ -424,8 +441,12 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
     {
         try
         {
-            await _db.ExecuteAsync(ClientCommand, "ID").ConfigureAwait(false);
-            await _db.ExecuteAsync(InfoCommand).ConfigureAwait(false);
+            // With a mark the transaction carries neither.
+            if (_marked is null)
+            {
+                await _db.ExecuteAsync(ClientCommand, "ID").ConfigureAwait(false);
+                await _db.ExecuteAsync(InfoCommand).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is RedisCommandException || RedisUtils.IsDenied(ex) || RedisUtils.IsUnsupportedCommand(ex))
         {

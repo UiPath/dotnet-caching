@@ -57,6 +57,9 @@ internal sealed class MoverUnitRunner
     /// <summary>Called each time a key closes the window of its batch, after which no other key starts; for tests.</summary>
     internal Action? BatchClosed { get; init; }
 
+    /// <summary>Reads the generation that a confirming pass is bound to; null asks the server for its replication id.</summary>
+    internal Func<IServer, CancellationToken, Task<ServerGeneration?>>? ReadGeneration { get; init; }
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         RouterTelemetry.AddMoverUnits(1, _group);
@@ -125,14 +128,6 @@ internal sealed class MoverUnitRunner
 
     private static bool SameEndpoint(string source, IServer server) =>
         source.StartsWith(server.EndPoint.ToString() + "#", StringComparison.Ordinal);
-
-    private static async Task<string?> ConfirmSourceAsync(IServer server, CancellationToken cancellationToken)
-    {
-        var id = (long)await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
-        return await DoneSweep.GenerationAsync(server, cancellationToken).ConfigureAwait(false) is { } generation
-            ? $"{server.EndPoint}#{generation.RunId}#{generation.ReplicationId}#{id}"
-            : null;
-    }
 
     // The endpoint and the run id of the server: a restart or a failover that keeps the endpoint changes the run id, and a cursor of the old run is of no use.
     // Null when the run id is not known, since a cursor can never be bound to a server that cannot be told from its restart.
@@ -639,6 +634,15 @@ internal sealed class MoverUnitRunner
 
         var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out var cursor);
         return (cursor == "0" ? at with { Pattern = at.Pattern + 1, Cursor = "0" } : at with { Cursor = cursor }, keys, patterns[at.Pattern].Kind);
+    }
+
+    private async Task<string?> ConfirmSourceAsync(IServer server, CancellationToken cancellationToken)
+    {
+        var id = (long)await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
+        var read = ReadGeneration?.Invoke(server, cancellationToken) ?? DoneSweep.GenerationAsync(server, null, cancellationToken);
+        return await read.ConfigureAwait(false) is { } generation
+            ? $"{server.EndPoint}#{generation.RunId}#{generation.ReplicationId}#{id}"
+            : null;
     }
 
     // The server the pass scans and its endpoint and run id, null when the run id cannot be read.

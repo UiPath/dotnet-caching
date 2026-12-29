@@ -48,6 +48,9 @@ internal sealed class MoverHost
 
     internal Func<StateRecord, CancellationToken, Task<DoneSweep.Work?>>? SweepWork { get; init; }
 
+    /// <summary>Reads the generation that a confirming sweep is bound to; null asks the server for its replication id.</summary>
+    internal Func<IServer, CancellationToken, Task<ServerGeneration?>>? ReadGeneration { get; init; }
+
     /// <summary>The scan units this host runs now.</summary>
     public IReadOnlyCollection<string> GetRunningUnits()
     {
@@ -206,7 +209,7 @@ internal sealed class MoverHost
         var sweepCaches = work is null ? null : state!.CacheIds.ToHashSet(StringComparer.Ordinal);
         foreach (var unit in units.Where(u => !_running.ContainsKey(u.Id)))
         {
-            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt, running.SweepPlan, sweepCaches);
+            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt, running.SweepPlan, sweepCaches) { ReadGeneration = ReadGeneration };
             var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var task = Task.Run(() => RunUnitAsync(runner, stop.Token), CancellationToken.None);
             lock (_running)

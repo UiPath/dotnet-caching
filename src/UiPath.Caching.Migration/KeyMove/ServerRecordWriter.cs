@@ -61,11 +61,11 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
 
     internal Task<RecordWrite> RunBoundPublicationAsync(
         BoundPublication publication, Func<IServer, Task<bool>> verifyOwner, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken) =>
-        _useScripts ? RunFencedAsync(MoveScripts.BoundDurableOp(publication), verifyOwner) :
+        _useScripts ? RunFencedAsync(MoveScripts.BoundDurableOp(publication).Under(publication.Guard), verifyOwner) :
             barrier.WriteBoundPublicationAsync(publication, openWatch, cancellationToken);
 
-    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _useScripts
-        ? barrier.CanGuardActivationAsync(cancellationToken)
+    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken, MarkGuard? guard = null) => _useScripts
+        ? barrier.CanGuardActivationAsync(cancellationToken, guard)
         : Task.FromResult(false);
 
     private static async Task<long> CodeOfAsync(Task<RedisResult>? reply)
@@ -174,15 +174,18 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
         for (var i = 0; i < ops.Count; i++)
         {
             var index = i;
-            queues[i] = new KeyedWrite(ops[index].Key, t =>
+            var op = ops[i];
+            queues[i] = new KeyedWrite(op.Key, Queue, op.Guard is { } guard ? () => guard.TakeAsync(CancellationToken.None) : null);
+
+            void Queue(ITransaction transaction)
             {
                 if (index == 0)
                 {
                     Interlocked.Increment(ref attempts);
                 }
 
-                replies[index] = ops[index].Script(t);
-            });
+                replies[index] = op.Call.Under(op.Guard).SendAsync(transaction);
+            }
         }
 
         var before = barrier.LastError;
@@ -200,12 +203,12 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
     {
         if (verifyOwner is not null)
         {
-            return await barrier.WriteFencedAsync(queues[0].Queue, verifyOwner).ConfigureAwait(false);
+            return await barrier.WriteFencedAsync(queues[0], verifyOwner).ConfigureAwait(false);
         }
 
         return many
             ? await barrier.WriteManyByKeyAndWaitAsync(queues, wayBack).ConfigureAwait(false)
-            : await barrier.WriteAndWaitAsync(queues[0].Queue, wayBack, nodeList).ConfigureAwait(false);
+            : await barrier.WriteAndWaitAsync(queues[0], wayBack, nodeList).ConfigureAwait(false);
     }
 
     private async Task<RecordWrite> RunConditionAsync(RecordOp op, bool wayBack, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)

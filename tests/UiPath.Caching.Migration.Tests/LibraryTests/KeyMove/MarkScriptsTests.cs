@@ -46,6 +46,36 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
         (await kit.FieldsAsync()).Keys.Should().BeEquivalentTo("g", "r", "t");
     }
 
+    [Fact]
+    public async Task A_raise_that_closes_a_proof_leaves_another_mark_as_it_is()
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        var write = await kit.RaiseAsync("run1");
+        var promoted = await kit.RaiseAsync("run2", Receipt, "token");
+        var fields = await kit.FieldsAsync();
+
+        var close = await kit.CloseAsync("run1", write.Id);
+
+        close!.Value.Id.Should().Be(promoted.Id, "the proof then compares it with the id at its write");
+        (await kit.FieldsAsync()).Should().BeEquivalentTo(fields);
+        (await kit.RaiseAsync("run2")).Id.Should().Be(promoted.Id, "one failover is one change");
+    }
+
+    [Fact]
+    public async Task A_raise_that_closes_a_proof_renews_its_own_mark_and_makes_none()
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        (await kit.CloseAsync("run1", "m" + new string('0', 32))).Should().BeNull();
+        (await kit.Db.KeyExistsAsync(kit.Key)).Should().BeFalse();
+        var write = await kit.RaiseAsync("run1");
+        await kit.Db.HashSetAsync(kit.Key, "t", (long)write.RaisedAt - 7_000);
+
+        var close = await kit.CloseAsync("run1", write.Id);
+
+        close!.Value.Id.Should().Be(write.Id);
+        ((long)close.Value.RaisedAt).Should().BeGreaterThanOrEqualTo((long)write.RaisedAt);
+    }
+
     [Theory]
     [InlineData(-11_000, false)]
     [InlineData(-7_000, true)]
@@ -339,6 +369,8 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
 
         public async Task<MarkRaise> RaiseAsync(string runId, string? field = null, string? token = null) =>
             (await Record.RaiseAsync(Mux.GetServers().Single(), runId, field is null ? null : new MarkReceipt(string.Empty, field, token!), Ct))!.Value;
+
+        public Task<MarkRaise?> CloseAsync(string runId, string id) => Record.RaiseHeldAsync(Mux.GetServers().Single(), runId, id, Ct);
 
         public async Task<long> CheckAsync(string id, string field, string token) =>
             (long)await Db.ScriptEvaluateAsync(Guarded, [Key], [id, field, token]);

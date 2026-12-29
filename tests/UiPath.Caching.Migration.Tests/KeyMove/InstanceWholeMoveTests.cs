@@ -7,7 +7,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 /// <summary>Whole moves between servers that hide or lack replicas, and through the loss of a write or of a replica.</summary>
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
-public sealed class InstanceWholeMoveTests(TwoServerFixture fixture)
+public class InstanceWholeMoveTests(TwoServerFixture fixture)
 {
     private const int Copying = 3;
     private const int Copied = 4;
@@ -205,6 +205,35 @@ public sealed class InstanceWholeMoveTests(TwoServerFixture fixture)
         history.Violations.Should().BeEmpty(fleet.Diagnostics());
     }
 
+    private protected static async Task WriteKeysAsync(InstanceMoveFleet fleet, string[] keys, string value)
+    {
+        for (var i = 0; i < keys.Length; i++)
+        {
+            (await fleet.Cache(i % 2).SetAsync(keys[i], new Item(value), token: Ct)).Should().BeTrue($"{keys[i]} takes {value}: {fleet.Diagnostics()}");
+        }
+    }
+
+    // The first key was removed last and the others were last written "last"; a miss is allowed for each.
+    private protected static async Task<int> ReadLostAsync(InstanceMoveFleet fleet, string[] keys, string when, List<string> wrong)
+    {
+        var current = 0;
+        for (var i = 0; i < keys.Length; i++)
+        {
+            for (var node = 0; node < 2; node++)
+            {
+                var read = await fleet.Cache(node).GetAsync(keys[i], Ct);
+                if (read is not null && (i == 0 || read.Name != "last"))
+                {
+                    wrong.Add($"{when}: node {node} read {read.Name} under {keys[i]}");
+                }
+
+                current += read?.Name == "last" ? 1 : 0;
+            }
+        }
+
+        return current;
+    }
+
     // Writes and reads through both nodes at every stage of the move.
     private static async Task MoveUnderLoadAsync(InstanceMoveFleet fleet, InstanceMoveHistory history)
     {
@@ -255,14 +284,6 @@ public sealed class InstanceWholeMoveTests(TwoServerFixture fixture)
         fleet.Alerts.Where(alert => alert.Code == ReplicaUnconfirmed).Select(alert => alert.Detail[..4]).Should().BeEquivalentTo(sides, fleet.Diagnostics());
     }
 
-    private static async Task WriteKeysAsync(InstanceMoveFleet fleet, string[] keys, string value)
-    {
-        for (var i = 0; i < keys.Length; i++)
-        {
-            (await fleet.Cache(i % 2).SetAsync(keys[i], new Item(value), token: Ct)).Should().BeTrue($"{keys[i]} takes {value}: {fleet.Diagnostics()}");
-        }
-    }
-
     // Reads until the move has held for the changed server and let go again, and some rounds after that. Returns how many reads gave the last value.
     private static async Task<int> ReadThroughTheHoldAsync(InstanceMoveFleet fleet, string[] keys, List<string> wrong)
     {
@@ -278,27 +299,6 @@ public sealed class InstanceWholeMoveTests(TwoServerFixture fixture)
             var holding = (await fleet.StateAsync()).HoldAuto.Length != 0;
             held |= holding;
             after += held && !holding ? 1 : 0;
-        }
-
-        return current;
-    }
-
-    // The first key was removed last and the others were last written "last"; a miss is allowed for each.
-    private static async Task<int> ReadLostAsync(InstanceMoveFleet fleet, string[] keys, string when, List<string> wrong)
-    {
-        var current = 0;
-        for (var i = 0; i < keys.Length; i++)
-        {
-            for (var node = 0; node < 2; node++)
-            {
-                var read = await fleet.Cache(node).GetAsync(keys[i], Ct);
-                if (read is not null && (i == 0 || read.Name != "last"))
-                {
-                    wrong.Add($"{when}: node {node} read {read.Name} under {keys[i]}");
-                }
-
-                current += read?.Name == "last" ? 1 : 0;
-            }
         }
 
         return current;

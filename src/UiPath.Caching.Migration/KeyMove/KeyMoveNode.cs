@@ -257,6 +257,10 @@ internal sealed partial class KeyMoveNode
     internal Task<DoneSweep.Work?> SweepWorkAsync(string group, StateRecord state, CancellationToken cancellationToken) =>
         _wiring is { } wiring ? wiring.DoneSweep.WorkAsync(group, state, cancellationToken) : Task.FromResult<DoneSweep.Work?>(null);
 
+    /// <summary>The generation of the primary a sweep confirms its deletes on: with the id of the mark where this node proves by marks.</summary>
+    internal Task<ServerGeneration?> PrimaryGenerationAsync(IServer server, CancellationToken cancellationToken) =>
+        DoneSweep.GenerationAsync(server, _wiring?.Marks, cancellationToken);
+
     // Everything that holds a connection, built over the connector's current one; rebuilt when the connector replaces it.
     /// <summary>The stored state of <paramref name="group"/>, for the mover; null before the node is started or when none is stored.</summary>
     internal Task<StateRecord?> ReadStateAsync(string group, CancellationToken cancellationToken) =>
@@ -344,7 +348,7 @@ internal sealed partial class KeyMoveNode
         await Versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
     }
 
-    internal RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection, string prefix)
+    internal RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection, string prefix, MoveMarks? marks = null)
     {
         if (Setup.RouterClaimKey is not { } key || connection is null)
         {
@@ -352,13 +356,13 @@ internal sealed partial class KeyMoveNode
         }
 
         var state = Setup.State;
-        var store = new ClaimStore(connection.GetDatabase(database.Database), prefix + key, true, version)
+        var store = new ClaimStore(connection.GetDatabase(database.Database), prefix + key, true, version, mark: marks?.Key.Prepend(prefix))
         {
             BarrierRetries = state.BarrierRetries,
             BarrierTimeout = state.BarrierWait,
         };
         var tokens = new StateAcquisitionTokens(scripts, database, names.State);
-        var topology = BindRouterTopology(connection, database.Database, store, key);
+        var topology = BindRouterTopology(connection, SideConnections.Prefixed(connection.GetDatabase(database.Database), prefix), store, key, marks);
         return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology, names.State);
     }
 
@@ -421,7 +425,7 @@ internal sealed partial class KeyMoveNode
     {
         var connector = _connector!;
         var database = connector.Database;
-        var connection = Setup.RouterClaimKey is null || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, Setup.State, cancellationToken).ConfigureAwait(false);
+        var connection = (Setup.RouterClaimKey is null && MarkNode is null) || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, Setup.State, cancellationToken).ConfigureAwait(false);
         try
         {
             return Wire(database, connector.Version, connection);
@@ -460,8 +464,9 @@ internal sealed partial class KeyMoveNode
         var sampler = new ControlSampler(control, names, topology);
         void Report(string kind, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
         var records = new ControlRecordReader(control, names);
-        var claim = instance is null ? WireClaim(control, names, stateScripts, version, claimConnection, prefix) : null;
-        var mode = instance is null ? InPlace(control, names, stateScripts, sampler, topology, records, claim, Report) : WireInstance(instance, sampler, Report);
+        var marks = instance is null ? MarksOf(claimConnection, database.Database, names, prefix) : instance.Placement.Marks;
+        var claim = instance is null ? WireClaim(control, names, stateScripts, version, claimConnection, prefix, marks) : null;
+        var mode = instance is null ? InPlace(control, names, stateScripts, sampler, topology, records, claim, marks, Report) : WireInstance(instance, sampler, Report);
         var store = mode.Store;
         stateScripts = mode.StateScripts;
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
@@ -482,7 +487,7 @@ internal sealed partial class KeyMoveNode
             mode.Sequence,
             records,
             mode.Upkeep,
-            new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise, database: database, connectorPrefix: prefix, ledger: new PurgeLedger(topology, names, state, _time)),
+            new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise, database: database, connectorPrefix: prefix, ledger: new PurgeLedger(topology, names, state, _time, marks?.Key)),
             new KeyInventory(inventoryScanner, Setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, Setup.Values),
             new StuckGateReopener(records, controlScripts, control, names, state, _time),
             new MarkerSweeper(control, controlScripts, names, state, _time),
@@ -498,16 +503,30 @@ internal sealed partial class KeyMoveNode
             scanner,
             mode.Claim ?? Setup.Claim,
             claimConnection,
-            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time) { Replicas = mode.Replicas },
+            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time) { Replicas = mode.Replicas, Marks = marks },
             mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, Setup.Caches, _time),
             mode.Monitored,
             mode.Pause,
             mode.Gates,
             mode.Replicas,
-            mode.MirrorClaim);
+            mode.MirrorClaim,
+            marks);
     }
 
-    private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
+    // The marks of a key move, on its own connection: both forms of a key are on one server.
+    private MoveMarks? MarksOf(IConnectionMultiplexer? connection, int database, MoveKeyNames names, string prefix)
+    {
+        if (MarkNode is not { } node || connection is null)
+        {
+            return null;
+        }
+
+        MoveMarks.RequireOneSlot(names);
+        var local = SideConnections.Prefixed(connection.GetDatabase(database), prefix);
+        return new MoveMarks(_ => local, names.Mark, node, _time);
+    }
+
+    private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, IDatabase database, ClaimStore store, string key, MoveMarks? marks)
     {
         if (Setup.RouterClaimTopology is not { } topology)
         {
@@ -523,15 +542,17 @@ internal sealed partial class KeyMoveNode
         var configured = connections.Barrier(side);
         var other = connections.Barrier(side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src);
         var endpoints = local.GetEndPoints(configuredOnly: true);
-        if (database != configured.Database ||
+        if (database.Database != configured.Database ||
             !endpoints.Intersect(configured.Multiplexer.GetEndPoints(configuredOnly: true)).Any() ||
             endpoints.Intersect(other.Multiplexer.GetEndPoints(configuredOnly: true)).Any())
         {
             throw new InvalidOperationException("The router connection does not match the local side of its claim topology.");
         }
 
-        var peer = new ClaimStore(other, key, useScripts: true, serverVersion: null);
-        var generations = new GenerationReader(requested => requested == side ? local : other.Multiplexer);
+        var peer = new ClaimStore(other, key, useScripts: true, serverVersion: null, marks?.Key);
+        IGenerationSource generations = marks is null
+            ? new GenerationReader(requested => requested == side ? local : other.Multiplexer)
+            : new MoveMarks(requested => requested == side ? database : other, marks.Key, MarkNode!, _time).Generations;
         var evidence = side == RecordSide.Src
             ? new InstanceClaimEvidence(store, peer, generations)
             : new InstanceClaimEvidence(peer, store, generations);
@@ -915,7 +936,8 @@ internal sealed partial class KeyMoveNode
         InstanceMovePass? Pause,
         InstanceGateInputs? Gates,
         ReplicaRules? Replicas,
-        Func<string, CancellationToken, Task<ClaimValue?>>? MirrorClaim)
+        Func<string, CancellationToken, Task<ClaimValue?>>? MirrorClaim,
+        MoveMarks? Marks)
     {
         /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
         public bool Instance => Sequence is InstanceTransitionSequence;

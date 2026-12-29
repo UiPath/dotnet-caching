@@ -51,6 +51,12 @@ public sealed partial class InstanceExitPublicationTests
         kit.Generations.Change(RecordSide.Dst);
         var pair = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
         pair.Should().NotBeNull();
+        if (kit.Kit.Marked)
+        {
+            // With a mark the change above is on the server, so the scan and the fences both see it; this one is between them.
+            kit.ChangeServer(RecordSide.Dst);
+        }
+
         var logical = kit.LibraryPrefix + "rolled-after-the-scan";
         SeedRolledKey(kit, logical, RecordSide.Src, "failover-token");
 

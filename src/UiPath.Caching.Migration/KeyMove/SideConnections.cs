@@ -58,7 +58,7 @@ internal sealed class SideConnections(
     {
         ArgumentNullException.ThrowIfNull(placement);
         ArgumentNullException.ThrowIfNull(caps);
-        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.UseScripts(SideCapabilities.Label(side)), caps.Version)
+        return new ClaimStore(Barrier(side), placement.Claim(side).Key, caps.UseScripts(SideCapabilities.Label(side)), caps.Version, mark: placement.Marks?.Key)
         {
             AllowScriptFallback = false,
             BarrierRetries = _options.BarrierRetries,

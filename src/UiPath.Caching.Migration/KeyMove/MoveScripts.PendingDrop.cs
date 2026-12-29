@@ -34,7 +34,7 @@ internal sealed partial class MoveScripts
         RedisValue[] args = [fence?.Token ?? string.Empty, id, epoch, .. marks.Select(static mark => (RedisValue)mark)];
         return new RecordOp(
             key,
-            transaction => transaction.ScriptEvaluateAsync(DropPendingScript, KeysOf(key, fence), args, Master),
+            new ScriptCall(DropPendingScript, KeysOf(key, fence), args),
             held => PlanDropPending(key, held, id, epoch, marks, fence),
             static held => held.Length == 0,
             fence);

@@ -7,6 +7,12 @@ internal sealed partial class ServerBarrier
     internal async Task<RecordWrite> WriteAdmittedControlsAsync(
         IReadOnlyList<RecordOp> ops, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
+        // A server that refuses scripts has no mark, so nothing can show that it lost no write.
+        if (_marked is not null)
+        {
+            return Refused(MoveScripts.ControlGenerationChanged);
+        }
+
         if (await BeginRunAsync().ConfigureAwait(false) is not { } read)
         {
             return Refused(RecordWrite.NoCode);
@@ -35,6 +41,11 @@ internal sealed partial class ServerBarrier
     internal async Task<RecordWrite> WriteBoundPublicationAsync(
         BoundPublication publication, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
+        if (_marked is not null)
+        {
+            return Refused(MoveScripts.DurableOwnerChanged);
+        }
+
         if (await BeginRunAsync().ConfigureAwait(false) is not { } read)
         {
             return Refused(RecordWrite.NoCode);

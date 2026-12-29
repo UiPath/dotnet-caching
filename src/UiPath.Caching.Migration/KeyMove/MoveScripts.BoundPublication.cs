@@ -6,7 +6,9 @@ internal sealed partial class MoveScripts
 {
     internal const int DurableGenerationArgument = 4;
 
-    private const string BoundDurableScript = """
+    private const string BoundDurableScript = BoundPublicationCheck + BoundGeneration + BoundLease + DurableMutation;
+
+    private const string BoundPublicationCheck = """
         -- bound publication
         local pending = redis.call('HMGET', KEYS[1], 'id', 'ep', 'st', 'dir', 'nPop', 'cmt', 'wr:fresh')
         if pending[1] ~= ARGV[1] or pending[2] ~= ARGV[8] or pending[3] ~= ARGV[9] or pending[4] ~= ARGV[10] or pending[5] ~= ARGV[11] or
@@ -14,7 +16,7 @@ internal sealed partial class MoveScripts
         local control = redis.call('HMGET', KEYS[2], 'id', 'ep', 'dur', 'st', 'dir', 'np')
         if control[1] ~= ARGV[1] or control[2] ~= ARGV[8] or control[3] ~= '1' or
             control[4] ~= ARGV[9] or control[5] ~= ARGV[10] or control[6] ~= ARGV[11] then return 0 end
-        """ + "\n" + BoundGeneration + BoundLease + DurableMutation;
+        """ + "\n";
 
     // A Dst with several masters reports one generation per master, so the primary that runs the script must be one of them.
     private const string BoundGeneration = """
@@ -48,14 +50,14 @@ internal sealed partial class MoveScripts
 
     internal static RecordOp BoundDurableOp(BoundPublication publication) => new(
         publication.State,
-        transaction => transaction.ScriptEvaluateAsync(
+        new ScriptCall(
             BoundDurableScript,
             publication.Fence is { } fence ? [publication.State, publication.Control, fence.Key] : [publication.State, publication.Control],
             [
                 .. DurableArguments(publication.Id, publication.Release, publication.Fence, stage: false, publication.Generation.ControlProof(), string.Empty, deadline: 0),
                 publication.Epoch, publication.Stage, publication.Direction, publication.NPop, publication.Fresh ? "1" : "0",
             ],
-            Master),
+            MarkedBoundDurable),
         _ => new ConditionPlan(DurableGenerationUnverified, [], null),
         held => Field(held, StateFields.Id) == publication.Id && Field(held, StateFields.Durable) == "1" &&
             (publication.Release.Length == 0 || Field(held, StateFields.Release) == publication.Release),

@@ -35,7 +35,7 @@ internal sealed partial class MoveScripts
         var script = gate is null ? BoundTransitScript : GatedTransitScript;
         return new RecordOp(
             state,
-            t => t.ScriptEvaluateAsync(script, GateKeys(keys, gate), arguments, Master),
+            new ScriptCall(script, GateKeys(keys, gate), arguments),
             _ => new ConditionPlan(ExitPublicationRefused, [], null),
             held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id &&
                 (Field(held, StateFields.Durable) == "1" || Field(held, StateFields.Prev) == target.Prev),

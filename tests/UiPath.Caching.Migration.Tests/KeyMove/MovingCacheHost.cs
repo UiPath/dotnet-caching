@@ -62,6 +62,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly bool _versioned;
     private readonly bool _mixed;
     private readonly bool _nodeClaim;
+    private readonly bool _marked;
     private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
     private string _connection = string.Empty;
@@ -72,11 +73,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed, bool nodeClaim, int replicas)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed, bool nodeClaim, int replicas, bool marked)
     {
         _versioned = versioned;
         _mixed = mixed;
         _nodeClaim = nodeClaim;
+        _marked = marked;
         _driverOptions = _driverOptions with { Leftovers = leftovers ?? _driverOptions.Leftovers };
         _redis = redis;
         Clock = clock;
@@ -187,7 +189,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false, bool nodeClaim = false)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false, bool nodeClaim = false, bool marked = false)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -220,7 +222,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed, nodeClaim, cluster ? 0 : await ReplicasAsync(redis));
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed, nodeClaim, cluster ? 0 : await ReplicasAsync(redis), marked);
         try
         {
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
@@ -970,6 +972,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder.MoverOptions = MoverKit.Quick with { MoverPassInterval = MoverPassPause };
                 builder.MoverSchedule = _moverSchedule;
                 builder.MoverClock = MoverClock;
+                builder.MarkNode = _marked ? "n1" : null;
                 if (!failInitialVersionStamp)
                 {
                     builder.UseCutoverWhen(_ => _cutOver);
