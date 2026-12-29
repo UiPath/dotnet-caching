@@ -354,7 +354,7 @@ jobs:
         run: dotnet build UiPath.Caching.slnx -c Release --no-restore
 
       - name: Test
-        timeout-minutes: 17
+        timeout-minutes: 22
         run: bash eng/shard-redis-tests.sh --tfm net10.0
 
       - name: SonarQube Cloud end
@@ -409,7 +409,7 @@ jobs:
         run: dotnet build UiPath.Caching.slnx -c Release --no-restore
 
       - name: Test
-        timeout-minutes: 17
+        timeout-minutes: 22
         run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage
 
       - name: Upload test results

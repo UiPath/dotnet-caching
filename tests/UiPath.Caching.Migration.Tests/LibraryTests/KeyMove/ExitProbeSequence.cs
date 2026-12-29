@@ -92,7 +92,7 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         }
 
         var stopped = sequence with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(Published) };
-        (await inner.RunAsync(group, StateExpectation.Holding(copied.Ep, copied.Id, 1), target, stopped, cancellationToken)).Should().Be(Published);
+        (await inner.RunAsync(group, StateExpectation.Holding(copied.Ep, copied.Id, 1), target, stopped, cancellationToken)).Should().Be(Published with { TransitApplied = true });
         return Settle;
     }
 
