@@ -38,5 +38,9 @@ internal sealed class MeterCollector : IDisposable
 
     public int Count(string name, string tag, string value) => _measurements.Count(m => m.Name == name && m.Tags.GetValueOrDefault(tag) == value);
 
+    /// <summary>Every measurement with its tags but the cache name, in an order that does not depend on when it was made.</summary>
+    public IReadOnlyList<string> Summary() =>
+        [.. _measurements.Select(m => $"{m.Name} {string.Join(',', m.Tags.Where(tag => tag.Key != "cache").OrderBy(tag => tag.Key, StringComparer.Ordinal).Select(tag => $"{tag.Key}={tag.Value}"))}").Order(StringComparer.Ordinal)];
+
     public void Dispose() => _listener.Dispose();
 }

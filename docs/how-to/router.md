@@ -122,6 +122,8 @@ A cache whose in-place source is moved by a key move clears its source only whil
 
 ### Reads and unavailable stores
 
+On the source path a batch read (`ICache<T>.GetAsync` with several keys) sends one `ISourceCache<T>.GetAsync` per key. Override `ISourceCache<T>.ReadManyAsync` to answer all the keys that have no local copy in one call, with one result per key in input order. Return `Unreadable` or `Unavailable` for a single bad key, so the others keep their answers. After an exception or a reply of another length the router reads each key by itself. After a null reply, which is the default, it does the same and does not ask that source for a batch again.
+
 A routed cache call never throws because a store cannot answer. See [what a call answers during a move](key-move.md#what-a-call-answers-during-a-move) for the answers while keys move. Outside a move, on the library path:
 
 | Situation | Result |

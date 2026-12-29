@@ -191,6 +191,11 @@ internal sealed partial class RoutedCache<T>
             return sourceBatch;
         }
 
+        if (_batchSource is { } batchSource && await TryPlainSourceBatchAsync(batchSource, cacheKeys, keys, token).ConfigureAwait(false) is { } plainSourceBatch)
+        {
+            return plainSourceBatch;
+        }
+
         if (await TryPlainBatchAsync(keys, static (batch, names, ct) => batch.GetAsync(names, ct), token).ConfigureAwait(false) is { } plain)
         {
             var found = new KeyValuePair<CacheKey, T?>[cacheKeys.Length];

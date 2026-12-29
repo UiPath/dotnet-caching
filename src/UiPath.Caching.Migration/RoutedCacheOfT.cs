@@ -36,6 +36,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private readonly ConcurrentDictionary<string, VersionTopic> _versionTopics = new(StringComparer.Ordinal);
     private readonly VersionDeleteRetries? _versionDeletes;
     private IVersionSweep? _sweep;
+    /// <summary>The plain source while it may answer a batch read; null once it answered that it has none, and for an in-place source, which has its own.</summary>
+    private volatile ISourceCache<T>? _batchSource;
     private volatile IPathClient<T> _library = UnavailablePathClient<T>.Instance;
     private volatile CacheEventPublisher? _publisher;
     private IDisposable? _subscription;
@@ -61,6 +63,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _cutover = core.CutoverFor(registration.Group);
         _source = new SourcePathClient<T>(registration.Source ?? RetiredSource<T>.Instance, core.Clock, registration.CacheNulls, registration.SourcePolicy);
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
+        _batchSource = _inPlaceSource is null ? registration.Source : null;
         _eventName = RouterTopics.EventName(registration.Name, version);
         _topic = RouterTopics.Of(_eventName);
         _pending = new PendingMutations(core, registration.Name, (key, cause) => AnnounceChangeAsync(key, ClearRoute, cause), DetachKey);
@@ -775,8 +778,6 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<Loaded> ReadAsync(string key, LocalKey local, Route route, FillMark mark, bool pointRead, CancellationToken cancellationToken)
     {
-        var name = _registration.Name;
-        var group = _registration.Group;
         var readStart = _core.Clock.GetUtcNow();
         PathRead<T> first;
         try
@@ -826,18 +827,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             second = PathRead<T>.Of(ReadOutcome.Unavailable);
         }
 
-        var firstUnavailable = first.Kind == ReadOutcome.Unavailable;
-        switch (second.Kind)
+        if (TryOtherHit(second, local, route, mark, readStart, out var value))
         {
-            case ReadOutcome.Found:
-                return new Loaded(Hit(second, local, mark, readStart, route.Other, Route.OtherClientRead, route.Tier && !second.Uncached), route, Found: true, Expiration: second.Expiration);
-            case ReadOutcome.Unreadable:
-                RouterTelemetry.CountUnreadable(name, group, route.Other, Route.OtherClientUnreadable);
-                break;
-            case ReadOutcome.Unavailable:
-                RouterTelemetry.CountUnavailable(name, group, route.Other, Route.OtherClientRead);
-                break;
+            return new Loaded(value, route, Found: true, Expiration: second.Expiration);
         }
+
+        var firstUnavailable = first.Kind == ReadOutcome.Unavailable;
 
         // The library could not answer and the source gave no answer either, or one that cannot be told from a miss.
         if (NeitherClientAnswered(firstUnavailable, second))
@@ -847,6 +842,26 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
         // The library just failed, so what the factory makes goes to the source first; the library stays the fallback when the source refuses to send.
         return new Loaded(null, firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead, Tier: route.Tier) : route, Stale: second.Stale, Evidence: first.Evidence);
+    }
+
+    // The answer of the client a call is not routed to, asked after its own client gave none.
+    private bool TryOtherHit(PathRead<T> second, LocalKey local, Route route, FillMark mark, DateTimeOffset readStart, out T? value)
+    {
+        value = null;
+        switch (second.Kind)
+        {
+            case ReadOutcome.Found:
+                value = Hit(second, local, mark, readStart, route.Other, Route.OtherClientRead, route.Tier && !second.Uncached);
+                return true;
+            case ReadOutcome.Unreadable:
+                RouterTelemetry.CountUnreadable(_registration.Name, _registration.Group, route.Other, Route.OtherClientUnreadable);
+                break;
+            case ReadOutcome.Unavailable:
+                RouterTelemetry.CountUnavailable(_registration.Name, _registration.Group, route.Other, Route.OtherClientRead);
+                break;
+        }
+
+        return false;
     }
 
     private void CountFirstReadFailure(ReadOutcome outcome, Route route)
