@@ -254,6 +254,7 @@ internal sealed class InstanceInventoryReader(
     // One primary at a time, so a failure or a cancellation leaves no other INFO read in flight.
     private async Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken)
     {
+        var recordSide = side.IsDestination ? RecordSide.Dst : RecordSide.Src;
         var generations = new ServerGeneration[primaries.Count];
         for (var i = 0; i < generations.Length; i++)
         {
@@ -261,7 +262,7 @@ internal sealed class InstanceInventoryReader(
             {
                 var generation = marks is null
                     ? RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(primaries[i], cancellationToken).ConfigureAwait(false))
-                    : await marks.ReadPrimaryAsync(side.IsDestination ? RecordSide.Dst : RecordSide.Src, primaries[i], cancellationToken).ConfigureAwait(false);
+                    : await marks.ReadPrimaryAsync(recordSide, primaries[i], cancellationToken).ConfigureAwait(false);
                 generations[i] = generation ?? throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
             }
             catch (Exception ex) when (ex is RedisCommandException or RedisServerException or TimeoutException)
