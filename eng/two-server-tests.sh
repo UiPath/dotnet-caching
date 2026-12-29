@@ -16,7 +16,7 @@ for c in AdmissionRecordingClaimTests FormatMoveEnableTests GenerationReaderTest
          MoveViewsTwoServerTests StageDriverInstanceExitTests StageDriverReviewTests StreamDrainGateTests TwoServerLeaseTests TwoServerStateReaderTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c")
 done
-for c in InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
+for c in InstanceMoveBatchReadRedisTests InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
          InstanceMoveClientOperationsTests InstanceMoveClientSourceTests InstanceMoveClientTests InstanceMoveEndToEndTests \
          InstanceMoveEvidenceRedisTests InstanceMoveFillCompactionTests InstanceMoveFillCopiesTests InstanceMoveFillLoadTests InstanceMoveFillTests \
          InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \

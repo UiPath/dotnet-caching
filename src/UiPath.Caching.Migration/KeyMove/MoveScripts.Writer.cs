@@ -13,6 +13,9 @@ internal sealed partial class MoveScripts
     /// <summary>PGET: a plain read of a one-copy state, from the primary.</summary>
     internal Task<RedisValue> PlainGetAsync(RedisKey key) => _db.StringGetAsync(key, Master);
 
+    /// <summary>PMGET: as <see cref="PlainGetAsync"/> for many keys in one command; on a cluster they share a slot.</summary>
+    internal Task<RedisValue[]> PlainGetManyAsync(RedisKey[] keys) => _db.StringGetAsync(keys, Master);
+
     /// <summary>The identity a control record holds, from the primary.</summary>
     internal Task<RedisValue> ControlIdAsync(RedisKey control) => _db.HashGetAsync(control, StateFields.Id, Master);
 

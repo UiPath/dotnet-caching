@@ -341,6 +341,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
         var mark = ReadMark(local, route);
         var read = await ReadAsync(key, local, route, mark, pointRead: true, cancellationToken).ConfigureAwait(false);
+        return PointValue(read, local, mark, route, allowStale, cancellationToken);
+    }
+
+    // What a point read gives its caller: the value read, else a copy the policy serves past its life, else a miss.
+    private T? PointValue(in Loaded read, LocalKey local, FillMark mark, Route route, bool allowStale, CancellationToken cancellationToken)
+    {
         if (allowStale && !read.Found && TryServeSourceStale(read.Stale, local, mark, pointRead: true, cancellationToken, out var stale))
         {
             RouterTelemetry.CountStale(_registration.Name, _registration.Group, route);
@@ -789,38 +795,53 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             first = PathRead<T>.Of(ReadOutcome.Unavailable);
         }
 
+        return TryAnswer(first, local, route, mark, readStart, out var loaded)
+            ? loaded
+            : await ReadOtherAsync(first, local, route, mark, readStart, pointRead, cancellationToken).ConfigureAwait(false);
+    }
+
+    // What the answer of the call's own client gives; false when the other client is asked next.
+    private bool TryAnswer(in PathRead<T> first, LocalKey local, Route route, FillMark mark, DateTimeOffset readStart, out Loaded loaded)
+    {
         if (first.Kind == ReadOutcome.Found)
         {
-            return new Loaded(Hit(first, local, mark, readStart, route.Path, route.Reason, route.Tier && !first.Uncached), route, Found: true, Expiration: first.Expiration);
+            loaded = new Loaded(Hit(first, local, mark, readStart, route.Path, route.Reason, route.Tier && !first.Uncached), route, Found: true, Expiration: first.Expiration);
+            return true;
         }
 
         if (first.Kind == ReadOutcome.Absent)
         {
-            return new Loaded(null, route, Stale: first.Stale, Evidence: first.Evidence);
+            loaded = new Loaded(null, route, Stale: first.Stale, Evidence: first.Evidence);
+            return true;
         }
 
         CountFirstReadFailure(first.Kind, route);
-        if (first.Kind != ReadOutcome.Unreadable && route.Path == RoutePath.Source)
-        {
-            return new Loaded(null, route);
-        }
 
         // In bypass the library is not asked, whatever the source said.
-        if (route.Bypass)
+        if (route.Bypass || (first.Kind != ReadOutcome.Unreadable && route.Path == RoutePath.Source))
         {
-            return new Loaded(null, route);
+            loaded = new Loaded(null, route);
+            return true;
         }
 
         // A group that has cut over has no other client: an answer that is not one, from the library, is no answer. The source is asked again whether it may be taken, as the state may have expired or changed since admission.
         if (route.NoFallback || !MayFallBack(route))
         {
-            return new Loaded(null, route, NoAnswer: first.Kind == ReadOutcome.Unavailable, Evidence: first.Evidence);
+            loaded = new Loaded(null, route, NoAnswer: first.Kind == ReadOutcome.Unavailable, Evidence: first.Evidence);
+            return true;
         }
 
+        loaded = default;
+        return false;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<Loaded> ReadOtherAsync(PathRead<T> first, LocalKey local, Route route, FillMark mark, DateTimeOffset readStart, bool pointRead, CancellationToken cancellationToken)
+    {
         PathRead<T> second;
         try
         {
-            second = await ReadPathAsync(Client(route.Other), key, pointRead, cancellationToken).ConfigureAwait(false);
+            second = await ReadPathAsync(Client(route.Other), local.Key, pointRead, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Faulted(ex, route, cancellationToken))
         {

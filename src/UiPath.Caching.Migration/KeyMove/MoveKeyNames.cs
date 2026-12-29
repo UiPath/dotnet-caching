@@ -97,6 +97,29 @@ internal sealed class MoveKeyNames
     /// <summary>The slot of the physical key.</summary>
     public int SlotOf(string logicalKey) => HashSlot.Of(ConnectorPrefix, logicalKey);
 
+    /// <summary>The positions of the keys by slot, for commands of many keys; null when one slot holds them all or the server does not keep slots apart.</summary>
+    public int[][]? SlotGroups(string[] logicalKeys)
+    {
+        if (!Cluster || _prefixSlot.HasValue || logicalKeys.Length < 2)
+        {
+            return null;
+        }
+
+        var groups = new Dictionary<int, List<int>>();
+        for (var i = 0; i < logicalKeys.Length; i++)
+        {
+            var slot = SlotOf(logicalKeys[i]);
+            if (!groups.TryGetValue(slot, out var group))
+            {
+                groups[slot] = group = [];
+            }
+
+            group.Add(i);
+        }
+
+        return groups.Count == 1 ? null : [.. groups.Values.Select(group => group.ToArray())];
+    }
+
     /// <summary>G(K): the forward fence, in the standard key's slot.</summary>
     public RedisKey ForwardFence(string standardKey) => SameSlot(standardKey, Keyspace + ":" + standardKey);
 
