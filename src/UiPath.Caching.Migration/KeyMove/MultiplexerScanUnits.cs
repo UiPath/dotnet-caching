@@ -40,15 +40,15 @@ internal sealed class MultiplexerScanUnits(Func<IConnectionMultiplexer> multiple
         var units = new List<ScanUnit>();
         foreach (var node in nodes.Where(n => !n.IsReplica && n.HasSlots))
         {
-            var primary = connected.FirstOrDefault(s => EndPointMatch.Same(s.EndPoint, node.EndPoint))
+            var primary = EndPointMatch.Find(connected, node.EndPoint)
                 ?? throw new RedisException($"The master {node.EndPoint} is not connected, so its keys cannot be scanned.");
             var replica = nodes.Where(n => n.IsReplica && !n.IsFail && n.ParentNodeId == node.NodeId)
-                .Select(n => connected.FirstOrDefault(s => EndPointMatch.Same(s.EndPoint, n.EndPoint)))
+                .Select(n => EndPointMatch.Find(connected, n.EndPoint))
                 .FirstOrDefault(s => s is not null);
 
             // A replica the configuration names but the connection cannot reach, or one flagged failed, stays in the list so the health reads it as down.
             var known = nodes.Where(n => n.IsReplica && n.ParentNodeId == node.NodeId)
-                .Select(n => new ScanReplica(n.NodeId, n.IsFail ? null : connected.FirstOrDefault(s => EndPointMatch.Same(s.EndPoint, n.EndPoint))))
+                .Select(n => new ScanReplica(n.NodeId, n.IsFail ? null : EndPointMatch.Find(connected, n.EndPoint)))
                 .ToArray();
             units.Add(new ScanUnit(node.NodeId, primary, replica) { Replicas = known });
         }

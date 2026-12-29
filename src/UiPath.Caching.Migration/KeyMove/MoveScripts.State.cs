@@ -334,6 +334,11 @@ internal sealed partial class MoveScripts
         }
     }
 
+    /// <summary>Whether INFO in a script names the run id and the replication id; a refusal and a failed call throw.</summary>
+    internal static async Task<bool> ReadsGenerationAsync(IDatabase database, RedisKey key, CancellationToken cancellationToken) =>
+        (long)await database.ScriptEvaluateAsync(GuardedActivationProbe, [key], flags: Master | CommandFlags.NoRedirect | CommandFlags.NoScriptCache)
+            .WaitAsync(cancellationToken).ConfigureAwait(false) == Written;
+
     internal async Task<long> ServerMicrosecondsAsync(RedisKey key)
     {
         var endpoint = await _db.IdentifyEndpointAsync(key, Master).ConfigureAwait(false)

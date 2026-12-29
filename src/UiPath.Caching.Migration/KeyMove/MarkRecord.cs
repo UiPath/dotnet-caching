@@ -38,18 +38,11 @@ internal sealed class MarkRecord(IDatabase database, RedisKey key)
     }
 
     /// <summary>The id of the mark on the server behind a connection, whoever owns it; null when that server has none.</summary>
-    public async Task<string?> IdOnAsync(IServer server, CancellationToken cancellationToken)
-    {
-        if (await PrefixAsync(cancellationToken).ConfigureAwait(false) is not { } prefix)
-        {
-            return null;
-        }
+    public async Task<string?> IdOnAsync(IServer server, CancellationToken cancellationToken) => (string?)await LookAsync(server, MarkScripts.IdField, cancellationToken).ConfigureAwait(false);
 
-        object[] arguments = [key.Prepend(prefix), MarkScripts.IdField];
-        var look = server.ExecuteAsync(database.Database, "HGET", arguments, Pinned);
-        look.Forget();
-        return (string?)await look.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
+    /// <summary>Whether the server behind a connection has the token of a receipt; a raise writes it, and only that one.</summary>
+    public async Task<bool> HasOnAsync(IServer server, MarkReceipt receipt, CancellationToken cancellationToken) =>
+        (string?)await LookAsync(server, receipt.Field, cancellationToken).ConfigureAwait(false) == receipt.Token;
 
     /// <summary>The time of the last raise as stored; null when there is no mark.</summary>
     public Task<RedisValue> RaisedAtAsync(CancellationToken cancellationToken) =>
@@ -63,6 +56,19 @@ internal sealed class MarkRecord(IDatabase database, RedisKey key)
         : null;
 
     private static bool IsId(string id) => id.StartsWith('m') && MoveKeyNames.IsNonce(id.AsSpan(1));
+
+    private async Task<RedisResult?> LookAsync(IServer server, string field, CancellationToken cancellationToken)
+    {
+        if (await PrefixAsync(cancellationToken).ConfigureAwait(false) is not { } prefix)
+        {
+            return null;
+        }
+
+        object[] arguments = [key.Prepend(prefix), field];
+        var look = server.ExecuteAsync(database.Database, "HGET", arguments, Pinned);
+        look.Forget();
+        return await look.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     // A server call takes the key as it is, so the prefix of the connection is added here. Without a known prefix nothing is sent.
     private async Task<RedisValue[]?> SendRaiseAsync(IServer owner, string runId, MarkReceipt? receipt, RedisValue seen, RedisValue held, CancellationToken cancellationToken)

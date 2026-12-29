@@ -5,29 +5,10 @@ using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-/// <summary>Where the mark of a side may live, and which primary its generation is read from.</summary>
+/// <summary>Which primary the generation of a side is read from.</summary>
 public sealed class MoveMarksTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    [Theory]
-    [InlineData("app:", true, true)]
-    [InlineData("", true, true)]
-    [InlineData("{app}:", true, false)]
-    [InlineData("app:", false, false)]
-    public void Records_that_can_be_in_another_slot_than_the_mark_are_refused(string prefix, bool cluster, bool refused)
-    {
-        var check = FluentActions.Invoking(() => MoveMarks.RequireOneSlot(new MoveKeyNames(prefix, "lib:", cluster)));
-
-        if (refused)
-        {
-            check.Should().Throw<InvalidOperationException>().WithMessage($"*'{prefix}' has no hash tag*");
-        }
-        else
-        {
-            check.Should().NotThrow();
-        }
-    }
 
     [Fact]
     [Trait("Category", "Integration")]

@@ -163,6 +163,7 @@ public class InstanceWholeMoveTests(TwoServerFixture fixture)
     public async Task A_replica_lost_in_the_middle_of_a_move_holds_it_until_it_returns(bool source)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas != "0", OnlyWithReplicas);
+        EvidenceRun.StrongOnly("the clock of the fleet stands while a barrier waits, so no ticker keeps the mark of the other server fresh.");
         // With no count set, only the stored mode of the side can hold the move.
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UnsetReplicaCount = true, LocalCap = LocalCap, RouterSettings = ShortBarrierWait });
         var history = new InstanceMoveHistory();

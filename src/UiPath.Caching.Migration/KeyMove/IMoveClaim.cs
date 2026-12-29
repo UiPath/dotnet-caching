@@ -40,4 +40,7 @@ internal interface IMoveClaim
 
     /// <summary>Deletes this move's own pend of <paramref name="token"/> after a gate refused the start it was taken for.</summary>
     Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken) => Task.FromResult(true);
+
+    /// <summary>Gives the marks of the move their expiry while no group moves; nothing where the claim keeps no mark. False while the claim of the group stands or cannot be read.</summary>
+    Task<bool> ExpireMarksAsync(string group, CancellationToken cancellationToken) => Task.FromResult(true);
 }

@@ -62,7 +62,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly bool _versioned;
     private readonly bool _mixed;
     private readonly bool _nodeClaim;
-    private readonly bool _marked;
+    private readonly bool _simple;
     private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
     private string _connection = string.Empty;
@@ -73,12 +73,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed, bool nodeClaim, int replicas, bool marked)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed, bool nodeClaim, int replicas, FailoverEvidence evidence)
     {
         _versioned = versioned;
         _mixed = mixed;
         _nodeClaim = nodeClaim;
-        _marked = marked;
         _driverOptions = _driverOptions with { Leftovers = leftovers ?? _driverOptions.Leftovers };
         _redis = redis;
         Clock = clock;
@@ -87,6 +86,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         _inventoryRetryClock = new ManualTimeProvider(clock.GetUtcNow());
         _dryRunAt = clock.GetUtcNow();
         _versionFormat = new SegmentVersionFormat($"n:{_name}~", ",c:");
+        _simple = evidence == FailoverEvidence.Simple;
         _in_place = new InPlaceSource(redis, versioned ? _name + "~v2" : _name, CountSourceCall);
         _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
@@ -99,6 +99,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             UpkeepInterval = Timeout.InfiniteTimeSpan,
             ClockSkewBound = clockSkewBound,
             ClockSkewCheckInterval = clockSkewInterval,
+            FailoverEvidence = evidence,
         };
         Names = new MoveKeyNames(string.Empty, Prefix, cluster);
         var version = RedisFixture.GetPrimaryVersion(redis);
@@ -109,7 +110,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             Group,
             true,
             false,
-            acceptRefill,
+
+            // A simple move takes a cache without an origin only when its lost entries may be filled again.
+            acceptRefill || _simple,
             null,
             InPlace("*"),
             InPlace,
@@ -163,9 +166,16 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public IReadOnlyList<string> UnionOthers => ((RoutedCache<List<long>>)Cache).Versions!.Others;
 
+    public KeyMoveNode Node => _router.KeyMove!;
+
+    public KeyMoveRuntime Runtime => Node.Runtime!;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private string Prefix => _name + ":";
+
+    // What a state of a running move holds besides its stage: the failover evidence it was started with.
+    private HashEntry[] Mode => _simple ? [new(StateFields.FailoverEvidence, StateFields.SimpleEvidence)] : [];
 
     private KeyMoveCache Registration { get; }
 
@@ -181,15 +191,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private ICache Library => _services!.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
 
-    private KeyMoveNode Node => _router.KeyMove!;
-
-    private KeyMoveRuntime Runtime => Node.Runtime!;
-
     private StageDriver Driver => Runtime.Driver!;
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false, bool nodeClaim = false, bool marked = false)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false, bool nodeClaim = false, FailoverEvidence? evidence = null)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -222,7 +228,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed, nodeClaim, cluster ? 0 : await ReplicasAsync(redis), marked);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed, nodeClaim, cluster ? 0 : await ReplicasAsync(redis), evidence ?? EvidenceRun.Mode);
         try
         {
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
@@ -325,7 +331,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await ApplyStateAsync();
         var state = await StateAsync();
         StepOutcome? step = null;
-        for (var i = 0; i < steps && !HasArrived(state); i++)
+        // A transition whose proof was missed on a busy machine is written and not durable yet: a later step of the leader finishes it.
+        for (var i = 0; !HasArrived(state) && i < (state.State == target && !state.Durable ? steps + 5 : steps); i++)
         {
             if (state is { State: "S3" } && target == "S4")
             {
@@ -340,7 +347,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
         state.State.Should().Be(target, $"{step?.Plan} {step?.Result} {Diagnostics()}");
         state.Direction.Should().Be(direction);
-        state.Durable.Should().BeTrue();
+        state.Durable.Should().BeTrue($"{step?.Plan} {step?.Result} {Diagnostics()}");
         if (target == "S3")
         {
             state.AllAck.Should().Be(state.Id);
@@ -471,7 +478,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     /// <summary>Writes a durable state straight into Redis, as a restore to another copy does.</summary>
     public Task PutStateAsync(string state, string direction, long ep) =>
-        Db.HashSetAsync(Names.State(Group), [new("st", state), new("dir", direction), new("ep", ep), new("id", "restored-" + state), new("dur", "1")]).WaitAsync(Ct);
+        Db.HashSetAsync(Names.State(Group), [new("st", state), new("dir", direction), new("ep", ep), new("id", "restored-" + state), new("dur", "1"), .. Mode]).WaitAsync(Ct);
 
     public Task LoseStateAsync() => Db.KeyDeleteAsync(Names.State(Group)).WaitAsync(Ct);
 
@@ -494,6 +501,22 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     {
         await LoseRecordsAsync();
         await Db.HashSetAsync(Record, record).WaitAsync(Ct);
+    }
+
+    /// <summary>The look at the failover evidence, which builds the services of the node again when the mode has to change. Their leader steps only when the test says so.</summary>
+    public async Task FollowEvidenceAsync()
+    {
+        // The clock stands, so this waits for an upkeep that has the group and never gives up.
+        (await Node.Groups.TryEnterAsync(Group, TimeSpan.FromMinutes(1), Clock, Ct)).Should().BeTrue();
+        try
+        {
+            await Node.FollowEvidenceNowAsync();
+            await Driver.StopAsync();
+        }
+        finally
+        {
+            Node.Groups.Exit(Group);
+        }
     }
 
     /// <summary>Marks the stored transition uncommitted, as a leader that stopped before the commit leaves it.</summary>
@@ -855,7 +878,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             Group,
             noOrigin,
             false,
-            false,
+            noOrigin && _simple,
             null,
             inPlace + "*",
             key => key switch { StrayKey => InPlace("kept"), OneWayKey => $"{inPlace}{OneWayKey}#", _ => inPlace + key },
@@ -972,7 +995,6 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder.MoverOptions = MoverKit.Quick with { MoverPassInterval = MoverPassPause };
                 builder.MoverSchedule = _moverSchedule;
                 builder.MoverClock = MoverClock;
-                builder.MarkNode = _marked ? "n1" : null;
                 if (!failInitialVersionStamp)
                 {
                     builder.UseCutoverWhen(_ => _cutOver);

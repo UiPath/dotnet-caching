@@ -28,9 +28,15 @@ internal static partial class StepPlanner
             && agreed.All(IsValidCacheName)
             && (state.State != KeyMoveStates.Switching || !i.Facts.InstanceMove(i.Group) || i.Facts.HasNoOrigin(i.Group, agreed))
             && i.Flag.Lowered is not <= 2;
-        return rebuildable
-            ? (new StepPlan(StepKind.RebuildCaches, Caches: StateRecord.EncodeCaches(agreed!)), [alert])
-            : (null, [alert]);
+        if (!rebuildable)
+        {
+            return (null, [alert]);
+        }
+
+        // The start refused such a cache for a move in the simple mode, so the move does not take one in later either.
+        return EvidenceMode.Of(state) == FailoverEvidence.Simple && i.Facts.CachesWithoutRefill(i.Group, agreed!) is { Count: > 0 } kept
+            ? (null, [alert, new StageAlert(KeyMoveGateIds.StartSimpleNeedsOrigin, string.Join(',', kept))])
+            : (new StepPlan(StepKind.RebuildCaches, Caches: StateRecord.EncodeCaches(agreed!)), [alert]);
     }
 
     private static bool IsValidCacheName(string name)

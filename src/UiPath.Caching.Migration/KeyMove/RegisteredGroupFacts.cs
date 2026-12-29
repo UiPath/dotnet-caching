@@ -37,6 +37,10 @@ internal sealed class RegisteredGroupFacts(
     public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) =>
         cacheIds.Count > 0 && cacheIds.All(id => caches.Any(c => c.Group == group && c.Name == id && Refills(c)));
 
+    /// <summary>The caches that are not known to come back from an origin or by an accepted refill, with those this node does not register.</summary>
+    public IReadOnlyList<string> CachesWithoutRefill(string group, IReadOnlyList<string> cacheIds) =>
+        [.. cacheIds.Except(Managed(group, cacheIds).Where(c => !c.AtMostOnce && (!c.NoOrigin || c.AcceptRefill)).Select(c => c.Name), StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
     // Between instances a claim that is swept cannot be refilled: a second creator would win it.
     private bool Refills(KeyMoveCache cache) => cache.AcceptRefill && !(cache.AtMostOnce && InstanceMove(cache.Group));
 

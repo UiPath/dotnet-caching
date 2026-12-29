@@ -27,6 +27,9 @@ internal sealed record StepInput(
     /// <summary>The source node list of an instance move group, read on this pass; null when the group reads none or the read failed. <see cref="Advertised"/> is the destination's.</summary>
     public IReadOnlyList<NodeAdvert>? SourceAdvertised { get; init; }
 
+    /// <summary>The failover evidence a start would write; null leaves it unchecked.</summary>
+    public StartEvidence? Evidence { get; init; }
+
     /// <summary>The text that goes with <see cref="Conflict"/> when the conflict has a known cause and fix; null for a plain one.</summary>
     public string? ConflictDetail { get; init; }
 

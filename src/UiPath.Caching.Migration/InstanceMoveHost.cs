@@ -71,8 +71,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var barriers = owned.Add(await SideConnections.OpenAsync(src, dst, node.Setup.State, views.SourcePrefix, views.DestinationPrefix, cancellationToken).ConfigureAwait(false));
             barriers.Attach(views.Changes);
             var prefix = node.Setup.LibraryPrefix;
-            var marks = node.MarkNode is { } name ? new MoveMarks(barriers.Barrier, MoveKeyNames.MarkOf(prefix), name, time) : null;
-            IGenerationSource generations = marks is null ? barriers.Generations() : marks.Generations;
+            await node.SettleEvidenceAsync(barriers, cancellationToken).ConfigureAwait(false);
+            var generations = new EvidenceGenerations(barriers.Generations(), node.MarksOn(barriers), node.Evidence);
 
             // Only the source's slot probe runs inside its connector prefix. A destination probed outside it before, so probing it inside
             // could change its record names under a move already running. A source with an untagged prefix could not move before.
@@ -84,13 +84,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var probed = await ReadCapabilitiesAsync(barriers, cancellationToken).ConfigureAwait(false);
             var srcCaps = probed.Source;
             var dstCaps = probed.Destination;
-            var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src)) { Marks = marks };
+            var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src)) { Evidence = generations };
             RefuseSplitSourceControl(placement.Names(RecordSide.Src));
-            if (marks is not null)
-            {
-                MoveMarks.RequireOneSlot(placement.Names(RecordSide.Dst));
-            }
-
             var reads = owned.Add(await Connections.OpenPairAsync(src, dst, views, null, cancellationToken).ConfigureAwait(false));
             var effects = owned.Add(await Connections.OpenPairAsync(src, dst, views, node.Setup.State, cancellationToken).ConfigureAwait(false));
             var readScripts = SideScripts.On(reads, srcCaps, dstCaps);

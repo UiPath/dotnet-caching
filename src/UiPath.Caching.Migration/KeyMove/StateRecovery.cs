@@ -8,6 +8,11 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
 
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
 
+    internal WiredEvidence? Evidence { get; init; }
+
+    /// <summary>The caches of a group that a move in the simple mode must not hold.</summary>
+    internal Func<string, IReadOnlyList<string>, IReadOnlyList<string>>? WithoutRefill { get; init; }
+
     public async Task<RecoveryResult> RecreateAsync(string group, IReadOnlyList<PeerIdentity> peers, IReadOnlyList<string> registeredCaches, ClaimFields? claim, CancellationToken cancellationToken, SequenceOptions? sequenceOptions = null)
     {
         if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not null)
@@ -48,7 +53,12 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
         }
 
         claim ??= await ClaimAsync(group, cancellationToken).ConfigureAwait(false);
-        var target = RecreatedTarget(identity, sample, caches, recorded, claim);
+        var target = BindEvidence(RecreatedTarget(identity, sample, caches, recorded, claim), null);
+        if (EvidenceRefusal(group, target, null) is { } weaker)
+        {
+            return weaker;
+        }
+
         if (records is InstanceRecordReader)
         {
             var (guarded, refusal) = await CheckRecreateWitnessesAsync(group, identity, sample?.Ep ?? identity.Ep, moved, target, before, cancellationToken).ConfigureAwait(false);
@@ -78,6 +88,11 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
 
         // Read the CAS expectation first so a concurrent state change rejects stale evidence.
         var stored = await store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
+        if (EvidenceMissing(stored))
+        {
+            return new RecoveryResult(RecoveryOutcome.StateChanged, Detail: EvidenceMode.LostHold);
+        }
+
         var before = await ReadAdmissionGenerationAsync(cancellationToken).ConfigureAwait(false);
         var (read, admission, readFailure) = await ReadRecoveryControlsAsync(group, before, cancellationToken, rebuild: request.Rebuild is not null).ConfigureAwait(false);
         if (readFailure is not null)
@@ -113,9 +128,9 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
         }
 
         var (target, claimRefusal) = await TargetOfAsync(request, evidence, stored, found, cancellationToken).ConfigureAwait(false);
-        if (claimRefusal is not null)
+        if ((claimRefusal ?? EvidenceRefusal(group, target, stored)) is { } refused)
         {
-            return claimRefusal;
+            return refused;
         }
 
         if (records is InstanceRecordReader)
@@ -603,11 +618,23 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
     {
         // A rebuild reads the claims of both sides itself.
         var claim = request.Rebuild is null ? request.Claim ?? await ClaimAsync(request.Group, cancellationToken).ConfigureAwait(false) : null;
-        var target = ReassertedTarget(evidence, stored, found, claim, request.Rebuild?.Id ?? MoveScripts.NewNonce());
+        var target = BindEvidence(ReassertedTarget(evidence, stored, found, claim, request.Rebuild?.Id ?? MoveScripts.NewNonce()), stored);
         return request.Rebuild is { } rebuild
             ? await RebuiltTargetAsync(request.Group, rebuild, target, evidence, found, cancellationToken).ConfigureAwait(false)
             : (target, null);
     }
+
+    // The control records do not name the failover evidence. A recovered state names the one this node proves the recovery with, which is that of the move for a node that saw its state before the loss.
+    private StateTarget BindEvidence(StateTarget target, StateRecord? stored) => Evidence is { } evidence ? WiredEvidence.Bind(target, evidence.Simple, stored) : target;
+
+    private bool EvidenceMissing(StateRecord? stored) => stored is not null && Evidence?.Judge(stored) is EvidenceVerdict.Wait or EvidenceVerdict.Lost;
+
+    // No start in the simple mode takes these caches, so a move that held one was a strong one: only a node that proves with the strong evidence may bring its state back.
+    private RecoveryResult? EvidenceRefusal(string group, StateTarget target, StateRecord? stored) =>
+        Evidence is { Simple: true } && target.State != KeyMoveStates.Off && (target.Caches?.Caches ?? stored?.Caches) is { } caches &&
+        WithoutRefill?.Invoke(group, StateRecord.DecodeCaches(caches)) is { Count: > 0 } kept
+            ? new RecoveryResult(RecoveryOutcome.StateChanged, Detail: $"{KeyMoveGateIds.StartSimpleNeedsOrigin}:{string.Join(',', kept)}")
+            : null;
 
     private StateTarget ReassertedTarget(in RecoveryEvidence evidence, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, ClaimFields? claim, string newId)
     {

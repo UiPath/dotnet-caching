@@ -95,14 +95,12 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
         var (state, unavailable) = await ReadStepStateOrUnavailableAsync(group, cancellationToken).ConfigureAwait(false);
-        var claimState = state;
-        if (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && services.CompleteSweep is not null && memory.ConfirmedSweep != state.Id)
+        if (state is not null && !await EvidenceAllowsAsync(group, state).ConfigureAwait(false))
         {
-            // A marker can appear on the state master before its WAIT succeeds.
-            claimState = state with { Swept = string.Empty };
+            return null;
         }
 
-        var claimRecovery = await services.Claim.RefreshAsync(group, claimState, Fence(group), cancellationToken).ConfigureAwait(false);
+        var claimRecovery = await services.Claim.RefreshAsync(group, ClaimStateOf(state, memory), Fence(group), cancellationToken).ConfigureAwait(false);
         if (state is null)
         {
             stability.Reset(group);
@@ -120,6 +118,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         if (claimRecovery != ClaimOutcome.Done)
         {
+            services.Evidence?.Mode.Doubt();
             return await WaitForClaimRecoveryAsync(group, state, claimRecovery).ConfigureAwait(false);
         }
 
@@ -162,9 +161,17 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
+        await FollowEvidenceAsync(group, state, result, memory, cancellationToken).ConfigureAwait(false);
         await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
+
         return new StepOutcome(plan, result);
     }
+
+    // A marker of the sweep can appear on the state master before its WAIT succeeds.
+    private StateRecord? ClaimStateOf(StateRecord? state, GroupMemory memory) =>
+        state is { State: KeyMoveStates.Done } && state.Swept == state.Id && services.CompleteSweep is not null && memory.ConfirmedSweep != state.Id
+            ? state with { Swept = string.Empty }
+            : state;
 
     // The retire sweep runs before the step decides, so the retire gate sees what it removed. A sweep that fails is reported and the step goes on: the gate stays closed.
     private async Task RetireSweepAsync(string group, StateRecord state, CancellationToken cancellationToken)
@@ -450,6 +457,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         {
             StreamsLeft = services.Streams?.For(group, state, cancellationToken, nodes),
             SourceAdvertised = source,
+            Evidence = services.Evidence?.Start,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
@@ -528,6 +536,12 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     // The reasons a step that takes no step waits for, stored for any node to read, and cleared by the step that is taken. Written only when they change.
     private async Task RecordBlockedAsync(string group, StateRecord state, StepPlan plan)
     {
+        if (plan.AlertList.Any(alert => alert.Code is StartBlockedAlert or InstanceGateRefusedAlert))
+        {
+            // A server that gave the evidence before can refuse it now, and a start may see that only as a gate that stays closed.
+            services.Evidence?.Mode.Doubt();
+        }
+
         var reasons = plan.Kind is StepKind.None or StepKind.RunDryRun ? string.Join('\n', plan.AlertList.Select(a => $"{a.Code}:{StartGates.WithoutTiming(a.Detail)}").Distinct(StringComparer.Ordinal)) : string.Empty;
         if (reasons == state.Field(StateFields.Blocked))
         {

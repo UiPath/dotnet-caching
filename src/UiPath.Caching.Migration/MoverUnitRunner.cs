@@ -139,7 +139,7 @@ internal sealed class MoverUnitRunner
         string? runId;
         try
         {
-            runId = await ServerInfo.RunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
+            runId = await ServerInfo.BoundRunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException || RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
         {

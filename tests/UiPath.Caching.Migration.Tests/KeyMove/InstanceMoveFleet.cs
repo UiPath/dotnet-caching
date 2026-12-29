@@ -186,6 +186,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
         Assert.SkipWhen(fixture.Marked && options is { SourceWithoutScripts: true } or { DestinationWithoutScripts: true }, "The raise of the mark is a script.");
+        if (options is { SourceWithoutScripts: true })
+        {
+            EvidenceRun.StrongOnly("the mark of a server needs scripts, so no group is enrolled next to one that runs none.");
+        }
+
         using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         var fleet = new InstanceMoveFleet(options ?? new FleetOptions(), fixture.Marked, await KeyMoveKit.ServerTimeAsync(dst.GetDatabase()));
         try
@@ -294,6 +299,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     public IKeyMoveOperations OperationsOf(int node) => _providers[node].GetRequiredService<IKeyMoveOperations>();
+
+    public EvidenceMode EvidenceOf(int node) => _nodes[node].KeyMove!.Evidence;
 
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
@@ -966,6 +973,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
         }
 
+        EvidenceRun.AddTo(settings, Section + ":KeyMove");
+        if (_marked)
+        {
+            settings[KeyMove + EvidenceRun.Setting] = nameof(FailoverEvidence.Simple);
+        }
         settings[KeyMove + "Mover:StartKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:MaxKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:StartBytesPerSecond"] = "1000000000000";
@@ -1026,7 +1038,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(WithMark(WithScanPace(router), name)
+            router => WithHashCache(WithStringCaches(WithScanPace(router)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
@@ -1053,12 +1065,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             router.MoverOptions = new MoverOptions { MinScanInterval = TimeSpan.Zero };
         }
 
-        return router;
-    }
-
-    private RouterBuilder WithMark(RouterBuilder router, string node)
-    {
-        router.MarkNode = _marked ? node : null;
         return router;
     }
 

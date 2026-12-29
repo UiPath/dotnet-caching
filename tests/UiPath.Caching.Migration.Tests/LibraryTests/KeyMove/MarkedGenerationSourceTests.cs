@@ -245,6 +245,50 @@ public sealed class MarkedGenerationSourceTests
     }
 
     [Theory]
+    [InlineData("same process", true)]
+    [InlineData("new primary that raised", false)]
+    [InlineData("new primary with the last mark of the old one", false)]
+    [InlineData("new primary with the last mark of the old one, whose clock went back", false)]
+    [InlineData("old primary that became a replica of the new one", false)]
+    [InlineData("no mark", false)]
+    [InlineData("refused", false)]
+    public async Task A_connection_of_a_caller_is_on_the_process_of_a_run_id_only_when_it_shows_a_raise_of_now_as_a_primary(string seen, bool expected)
+    {
+        var own = new FakeMarkServer(_time);
+        var source = Source(own);
+        await source.ReadAsync(RecordSide.Dst, Ct);
+        var other = new FakeMarkServer(_time, "run2");
+        if (seen != "no mark")
+        {
+            other.Replicate(own);
+        }
+
+        _time.Advance(TimeSpan.FromMilliseconds(seen.EndsWith("went back", StringComparison.Ordinal) ? -1 : 1));
+        switch (seen)
+        {
+            case "new primary that raised":
+                await Source(other).ReadAsync(RecordSide.Dst, Ct);
+                break;
+            case "old primary that became a replica of the new one":
+                other.Before = command =>
+                {
+                    if (command == "TOKEN")
+                    {
+                        other.Replicate(own);
+                        other.Role = FakeRoles.Unknown();
+                    }
+                };
+                break;
+            case "refused":
+                other.Before = _ => throw Refusal();
+                break;
+        }
+
+        (await source.IsProcessAsync(RecordSide.Dst, seen == "same process" ? own.Server : other.Server, "run1", Ct)).Should().Be(expected);
+        (await source.IsProcessAsync(RecordSide.Dst, own.Server, "run0", Ct)).Should().BeFalse("the move reads another run id now");
+    }
+
+    [Theory]
     [InlineData("standalone")]
     [InlineData("replica")]
     [InlineData("refused")]

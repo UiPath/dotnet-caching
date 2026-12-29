@@ -29,4 +29,5 @@ internal sealed record StageDriverServices(
     InstanceStreamDrain? Streams = null,
     InstanceGateInputs? Gates = null,
     GroupGate? Groups = null,
-    ReplicaRules? Replicas = null);
+    ReplicaRules? Replicas = null,
+    WiredEvidence? Evidence = null);

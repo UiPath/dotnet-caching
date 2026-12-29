@@ -90,6 +90,10 @@ internal static class StateFields
     /// <summary>The replica modes a start approved, as <c>id:source:destination</c>; up to the commit marker a leader that opens its claim raises a side approved as <c>confirmed</c> back to it.</summary>
     public const string ApprovedReplicaModes = "approvedReplicaModes";
 
+    /// <summary>The failover evidence of the move, written by its start: <see cref="SimpleEvidence"/>, or no field for the strong one. The leader removes it when the move is over.</summary>
+    public const string FailoverEvidence = "fe";
+    public const string SimpleEvidence = "s";
+
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";

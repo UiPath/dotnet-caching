@@ -27,7 +27,7 @@ internal sealed partial class KeyMoveNode
 
     /// <summary>One mover step of an instance group: null when the node runs no mover for it or does not lead it.</summary>
     internal Task<InstanceMoverStep?> StepMoverAsync(string group, CancellationToken cancellationToken) =>
-        _instanceRun?.Movers.GetValueOrDefault(group) is { } mover ? mover.StepAsync(HoldsLease(group), cancellationToken) : Task.FromResult<InstanceMoverStep?>(null);
+        _instanceRun?.Movers.GetValueOrDefault(group) is { } mover ? mover.StepAsync(HoldsLease(group) && AllowsEvidence(group), cancellationToken) : Task.FromResult<InstanceMoverStep?>(null);
 
     private static async Task<IReadOnlyList<PrimaryMemory>> HeadroomAsync(SideConnections connections, RecordSide side, CancellationToken cancellationToken)
     {
@@ -82,7 +82,7 @@ internal sealed partial class KeyMoveNode
         moving.Witness,
         moving.Sides,
         OwnershipOf(group),
-        cancellationToken => ReadStateAsync(group, cancellationToken),
+        cancellationToken => ReadMovableStateAsync(group, cancellationToken),
         moving.EffectChanges,
         Setup.State.MarkerOrphanAfter,
         _time,
@@ -94,7 +94,7 @@ internal sealed partial class KeyMoveNode
     private (InstanceMover Mover, InstanceSweeper Sweeper) BuildMover(string group, InstanceNodeParts parts, InstanceMoverParts moving)
     {
         void Report(string kind, string detail) => Alert(group, kind, detail);
-        Task<StateRecord?> ReadAsync(CancellationToken cancellationToken) => ReadStateAsync(group, cancellationToken);
+        Task<StateRecord?> ReadAsync(CancellationToken cancellationToken) => ReadMovableStateAsync(group, cancellationToken);
         var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges) { MaxHashFields = HashCap(group) })
         {
             Report = Report,
@@ -128,7 +128,7 @@ internal sealed partial class KeyMoveNode
     // A marker sweep pass runs once per upkeep interval, so an orphan marker can stand up to one interval past the orphan time.
     private IEnumerable<Task> MoverLoops(CancellationToken cancellationToken) =>
         _instanceRun is { } run
-            ? run.Movers.Select(pair => Task.Run(() => pair.Value.LoopAsync(() => HoldsLease(pair.Key), Setup.State.PollInterval, _time, cancellationToken), CancellationToken.None))
+            ? run.Movers.Select(pair => Task.Run(() => pair.Value.LoopAsync(() => HoldsLease(pair.Key) && AllowsEvidence(pair.Key), Setup.State.PollInterval, _time, cancellationToken), CancellationToken.None))
                 .Concat(run.Markers.Select(pair => Task.Run(
                     () => pair.Value.LoopAsync(() => HoldsLease(pair.Key), Setup.State.PollInterval, Setup.State.UpkeepInterval, cancellationToken), CancellationToken.None)))
             : [];

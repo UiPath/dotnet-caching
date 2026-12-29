@@ -51,7 +51,10 @@ internal sealed class SimulatedFleet(StateStore store, string group) : IAdvertSo
                 group: group,
                 readers: n.Readers,
                 formatSettled: n.FormatSettled,
-                instanceClaim: n.InstanceClaim) with { Age = n.Age }),
+                instanceClaim: n.InstanceClaim)).Zip(Nodes, Finish),
         ];
     }
+
+    private static NodeAdvert Finish(NodeAdvert advert, FleetNode node) =>
+        advert with { Age = node.Age, Tokens = node.SimpleEvidence ? [.. advert.Tokens, NodeAdvert.SimpleEvidence] : advert.Tokens };
 }

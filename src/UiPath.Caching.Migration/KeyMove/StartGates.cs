@@ -48,6 +48,7 @@ internal static class StartGates
             failures.Add(new GateFailure(KeyMoveGateIds.SetsNewSideBeforeDone, newSide));
         }
 
+        AddEvidenceFailures(i, failures);
         return failures;
     }
 
@@ -291,6 +292,41 @@ internal static class StartGates
     }
 
     private static string Nodes(StepInput i, Func<NodeAdvert, bool> predicate) => string.Join(',', i.Fresh.Where(predicate).Select(a => a.Node));
+
+    // The state of a start names its failover evidence, and every node of the fleet has to use that one until the move is over.
+    private static void AddEvidenceFailures(StepInput i, List<GateFailure> failures)
+    {
+        if (i.Evidence is not { } evidence)
+        {
+            return;
+        }
+
+        if (evidence.Unsettled is { } unsettled)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartEvidenceUnknown, unsettled));
+        }
+
+        if (!evidence.Simple)
+        {
+            return;
+        }
+
+        var nodes = i.Advertised.Concat(i.SourceAdvertised ?? []).Where(a => !a.KnowsSimpleEvidence).Select(a => a.Node).Distinct(StringComparer.Ordinal);
+        if (string.Join(',', nodes) is { Length: > 0 } unknown)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSimpleUnknownNodes, unknown));
+        }
+
+        if (i.Facts.CachesWithoutRefill(i.Group, i.State.CacheIds) is { Count: > 0 } kept)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSimpleNeedsOrigin, string.Join(',', kept)));
+        }
+
+        if (!evidence.OneSlot)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartSimpleNeedsOneSlot, "no_hash_tag"));
+        }
+    }
 
     private static void AddSnapshotFailures(StepInput i, List<GateFailure> failures)
     {

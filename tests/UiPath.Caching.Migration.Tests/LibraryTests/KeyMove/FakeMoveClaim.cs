@@ -23,6 +23,8 @@ internal sealed class FakeMoveClaim : IMoveClaim
 
     public ClaimOutcome Idle { get; set; } = ClaimOutcome.Done;
 
+    public ClaimOutcome ExpireMarks { get; set; } = ClaimOutcome.Done;
+
     public ClaimStatus? ForcedStatus { get; set; }
 
     public string? AcquiredToken { get; set; }
@@ -90,6 +92,8 @@ internal sealed class FakeMoveClaim : IMoveClaim
         _opened = false;
         return outcome;
     }
+
+    public async Task<bool> ExpireMarksAsync(string group, CancellationToken cancellationToken) => await Record("expire-marks", ExpireMarks, null) == ClaimOutcome.Done;
 
     public Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken)
     {

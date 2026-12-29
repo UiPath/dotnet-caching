@@ -20,6 +20,10 @@ internal static class EndPointMatch
         return Port(a) == Port(b) && Addresses(a).Intersect(Addresses(b)).Any();
     }
 
+    /// <summary>The server at an endpoint. The endpoint itself comes first, since a host name can stand for several nodes.</summary>
+    public static IServer? Find(IReadOnlyList<IServer> servers, EndPoint? endpoint) =>
+        servers.FirstOrDefault(server => server.EndPoint.Equals(endpoint)) ?? servers.FirstOrDefault(server => Same(server.EndPoint, endpoint));
+
     private static int Port(EndPoint endpoint) => endpoint switch
     {
         IPEndPoint ip => ip.Port,

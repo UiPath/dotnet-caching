@@ -71,6 +71,7 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
     [Fact]
     public async Task Done_data_stays_standard_after_control_repair_and_a_lowered_stage_request()
     {
+        EvidenceRun.StrongOnly("the refused abandon needs a cache with data that no origin brings back, and the simple mode refuses the start of such a group.");
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         var ledger = await SeedLedgerAsync(host);
         await DriveToAsync(host, "S5");
