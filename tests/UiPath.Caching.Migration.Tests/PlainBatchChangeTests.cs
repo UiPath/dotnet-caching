@@ -206,6 +206,18 @@ public sealed class PlainBatchChangeTests : RouterTestBase
         Stored("hit").Should().BeNull();
     }
 
+    [Fact]
+    public async Task A_batch_that_fails_before_its_generator_gives_its_own_error()
+    {
+        var node = NewBatchNode();
+        node.LibraryBackend.BatchFails = new OperationCanceledException("the read ended");
+
+        var load = () => LoadAsync(node, Entries("a", "b"));
+
+        (await load.Should().ThrowAsync<OperationCanceledException>()).WithMessage("the read ended");
+        node.LibraryBackend.BatchStores.Should().BeEmpty();
+    }
+
     // A state that is there twice belongs to its first key, so "y" is loaded for its second place.
     [Theory]
     [InlineData(0, false)]
@@ -214,6 +226,7 @@ public sealed class PlainBatchChangeTests : RouterTestBase
     [InlineData(0, true)]
     [InlineData(20, true)]
     [InlineData(70, true)]
+    [InlineData(RecentFills.Capacity + 100, true)]
     public async Task Only_the_removed_key_is_left_out_of_a_batch_of_any_size(int others, bool late)
     {
         var node = NewBatchNode();

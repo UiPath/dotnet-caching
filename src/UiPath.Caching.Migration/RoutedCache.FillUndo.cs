@@ -325,7 +325,7 @@ internal sealed partial class RoutedCache<T>
         public void Settle(RecentFills? stored)
         {
             _ended = true;
-            if (stored is not null)
+            if (stored is not null && _heard is not null)
             {
                 Remember(stored);
             }
@@ -333,25 +333,36 @@ internal sealed partial class RoutedCache<T>
             _owner!._batchLoads.Close(this);
         }
 
-        // Every key is remembered before the changes are read, so a change that is told in between is found by one of the two.
+        // What was heard so far is told with each key, since the later keys of a large batch can push it out of the record. The changes are read again once every key is remembered, so a change that is told in between is found by one of the two.
         private void Remember(RecentFills stored)
         {
-            ForEachStored(stored, null);
-            if (Array.Exists(_heard!, static heard => heard != PeerChangeKinds.None))
+            ForEachStored(stored, HeardByRedisKey(), remembers: true);
+            if (HeardByRedisKey() is { } heard)
             {
-                var heard = new Dictionary<string, PeerChangeKinds>(StringComparer.Ordinal);
-                var redisKeys = _redisKeys ??= RedisKeys();
-                for (var i = 0; i < redisKeys.Length; i++)
-                {
-                    heard[redisKeys[i]] = heard.GetValueOrDefault(redisKeys[i]) | _heard![i];
-                }
-
-                ForEachStored(stored, heard);
+                ForEachStored(stored, heard, remembers: false);
             }
         }
 
-        /// <summary>Remembers each key the library stored, or tells the record what was <paramref name="heard"/> of its Redis key.</summary>
-        private void ForEachStored(RecentFills stored, Dictionary<string, PeerChangeKinds>? heard)
+        /// <summary>What was heard of each Redis key, for all its places together; null when nothing was.</summary>
+        private Dictionary<string, PeerChangeKinds>? HeardByRedisKey()
+        {
+            if (Array.TrueForAll(_heard!, static heard => heard == PeerChangeKinds.None))
+            {
+                return null;
+            }
+
+            var heard = new Dictionary<string, PeerChangeKinds>(StringComparer.Ordinal);
+            var redisKeys = _redisKeys ??= RedisKeys();
+            for (var i = 0; i < redisKeys.Length; i++)
+            {
+                heard[redisKeys[i]] = heard.GetValueOrDefault(redisKeys[i]) | _heard![i];
+            }
+
+            return heard;
+        }
+
+        /// <summary>Remembers each key the library stored, if <paramref name="remembers"/>, and tells the record what was <paramref name="heard"/> of its Redis key.</summary>
+        private void ForEachStored(RecentFills stored, Dictionary<string, PeerChangeKinds>? heard, bool remembers)
         {
             var made = _made is { Length: > ScannedStates } || _entries.Length > ScannedStates ? MadeStates() : null;
             for (var i = 0; i < _entries.Length; i++)
@@ -362,11 +373,12 @@ internal sealed partial class RoutedCache<T>
                     continue;
                 }
 
-                if (heard is null)
+                if (remembers)
                 {
                     stored.Add(_entries[i].Key, won: false, overwrites: true);
                 }
-                else
+
+                if (heard is not null)
                 {
                     stored.Hear(_entries[i].Key, heard[_redisKeys![i]]);
                 }

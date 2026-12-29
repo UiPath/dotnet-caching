@@ -507,6 +507,11 @@ internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> stor
         owner.LastBatchExpiry = expiry;
         if (owner.StoresBatchLoads)
         {
+            if (owner.BatchFails is { } failure)
+            {
+                throw failure;
+            }
+
             var keyed = owner.BatchRedisKey is null ? entries : Array.ConvertAll(entries, entry => new KeyValuePair<string, TState>(RedisKeyOf(entry.Key), entry.Value));
             return AllStored(keyed) ?? await LoadAsync(keyed, generator, cancellationToken);
         }

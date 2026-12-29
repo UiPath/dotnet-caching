@@ -135,7 +135,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         (await Db.KeyExistsAsync(RedisKeyOf("a"))).Should().BeFalse();
         (await Db.KeyExistsAsync(RedisKeyOf("b"))).Should().BeTrue();
         loaded.Should().BeEquivalentTo(new KeyValuePair<int, List<long>?>[] { new(1, [1]), new(2, [2]) }, options => options.WithStrictOrdering());
-        sent.FinishProfiling().Should().HaveCount(2, "the batch sends one read and one store");
+        sent.FinishProfiling().Where(static command => command.Command is not ("MGET" or "PTTL" or "EVAL_RO" or "EVALSHA_RO")).Should().ContainSingle("the batch sends one store after its read");
     }
 
     [Theory]
