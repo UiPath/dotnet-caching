@@ -138,6 +138,25 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         framed.Should().BeLessThanOrEqualTo(unframed + head + NoiseBytes, $"the unframed read allocated {unframed} B and the framed one {framed} B");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_framed_read_through_a_custom_proxy_that_reads_memory_does_not_copy_the_value(bool valueSerializer)
+    {
+        SkipUnlessAllocationsAreMeasured();
+        var inner = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(LongValue);
+        var unframedHits = await StoreAsync(Node(proxy: new SpanJsonProxy(), valueSerializer: Registered()), null, inner, Unframed);
+        var framedHits = await StoreAsync(Node(FrameClock.Client, proxy: new SpanJsonProxy(), valueSerializer: Registered()), null, inner, DeadlineFrame);
+
+        var (unframed, framed) = await TotalPerHitAsync(unframedHits, framedHits);
+        var head = HeadInReply(inner.Length);
+
+        output.WriteLine($"{RuntimeTfm()}: unframed custom hit {unframed} B, framed custom hit {framed} B, deadline head in the reply {head} B");
+        framed.Should().BeLessThanOrEqualTo(unframed + head + NoiseBytes, $"the unframed read allocated {unframed} B and the framed one {framed} B");
+
+        PassthroughValueSerializer? Registered() => valueSerializer ? new PassthroughValueSerializer(FastFormatId) : null;
+    }
+
     public void Dispose()
     {
         foreach (var node in _nodes)
@@ -317,9 +336,15 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         return [.. values.Select(value => (byte[]?)value)];
     }
 
-    private ICache Node(FrameClock frameClock = FrameClock.Server, ICacheValueSerializer? valueSerializer = null)
+    private ICache Node(FrameClock frameClock = FrameClock.Server, ICacheValueSerializer? valueSerializer = null, ISerializerProxy<byte[]>? proxy = null)
     {
-        var node = new ServiceCollection()
+        var services = new ServiceCollection();
+        if (proxy is not null)
+        {
+            services.AddSingleton(proxy);
+        }
+
+        var node = services
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))
             .AddLogging()
             .WithoutResilience()
@@ -347,4 +372,20 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
 
     /// <summary>The keys of one node, each holding <see cref="LongValue"/>, with the policy that reads them.</summary>
     private sealed record Hits(ICache Cache, CachePolicy? Policy, CacheKey[] Keys);
+
+    /// <summary>An application's own JSON proxy, marked so that a registered value serializer does not change how its values are read.</summary>
+    private sealed class SpanJsonProxy : IMemorySerializerProxy, IHeaderFreeSerializerProxy
+    {
+        public byte[]? Serialize(object? value) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value);
+
+        public ReadOnlyMemory<byte> SerializeToMemory<T>(T? value) => Serialize(value);
+
+        public T? Deserialize<T>(byte[]? value) => DeserializeFromMemory<T>(value);
+
+        public T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value) => System.Text.Json.JsonSerializer.Deserialize<T>(value.Span);
+
+        public bool TryDeserialize<T>(string? value, out T? result) => throw new NotSupportedException();
+
+        public bool TryDeserialize<T>(object? value, out T? result) => throw new NotSupportedException();
+    }
 }

@@ -8,4 +8,6 @@ internal sealed class HeaderFreeMemoryEnvelope(IMemorySerializerProxy inner) : H
         var bytes = inner.SerializeToMemory(value);
         return StartsWithHeaderByte(bytes.Span) ? throw HeaderByte(bytes.Span[0]) : bytes;
     }
+
+    public T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value) => inner.DeserializeFromMemory<T>(value);
 }

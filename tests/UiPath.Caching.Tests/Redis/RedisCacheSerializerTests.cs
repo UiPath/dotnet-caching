@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
@@ -80,6 +81,43 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         await sut.SetAsync("k", "hello", TimeSpan.FromMinutes(1), policy: null, Token);
 
         captured.Should().ContainSingle().Which.Should().Equal(Header(0x10, "hello"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_framed_value_is_lent_to_a_memory_serializer_in_place(bool withRegistry)
+    {
+        var proxy = new RecordingMemoryProxy();
+        var sut = Create(withRegistry ? FastRegistry() : ValueSerializerRegistry.Empty, proxy);
+        var policy = withRegistry ? ResolvedPolicy(FastRegistry(), "fast") : null;
+        var stored = EntryFrame.WriteDeadline("\"v\""u8, DateTimeOffset.UnixEpoch.AddDays(30), null, 0);
+        _database.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((RedisValue)stored);
+
+        var value = await sut.GetAsync<string>("k", policy, Token);
+
+        value.Should().Be("v");
+        proxy.ArrayReads.Should().Be(0);
+        MemoryMarshal.TryGetArray(proxy.LastMemory, out var lent).Should().BeTrue();
+        lent.Array.Should().BeSameAs(stored);
+        lent.AsSpan().ToArray().Should().Equal("\"v\""u8.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_memory_serializer_that_throws_on_a_framed_value_is_a_miss(bool withRegistry)
+    {
+        var proxy = new RecordingMemoryProxy { Failure = new InvalidOperationException("x") };
+        var sut = Create(withRegistry ? FastRegistry() : ValueSerializerRegistry.Empty, proxy);
+        var policy = withRegistry ? ResolvedPolicy(FastRegistry(), "fast") : null;
+        var stored = EntryFrame.WriteDeadline("\"v\""u8, DateTimeOffset.UnixEpoch.AddDays(30), null, 0);
+        _database.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((RedisValue)stored);
+
+        var value = await sut.GetAsync<string>("k", policy, Token);
+
+        value.Should().BeNull();
+        proxy.MemoryReads.Should().Be(1);
     }
 
     [Fact]

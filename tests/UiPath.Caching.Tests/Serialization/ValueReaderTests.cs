@@ -421,6 +421,130 @@ public class ValueReaderTests
         outcome.UnreadableFormat.Should().Be(0x11);
     }
 
+    [Fact]
+    public void A_slice_is_lent_to_a_memory_serializer_in_place()
+    {
+        var proxy = new RecordingMemoryProxy();
+        var sut = Reader(proxy);
+
+        var outcome = sut.Read<string>(Part(TextJson, offset: 2, after: 3, out var array));
+
+        outcome.Value.Should().Be("text");
+        proxy.ArrayReads.Should().Be(0);
+        proxy.MemoryReads.Should().Be(1);
+        MemoryMarshal.TryGetArray(proxy.LastMemory, out var lent).Should().BeTrue();
+        lent.Array.Should().BeSameAs(array);
+        lent.Offset.Should().Be(2);
+        lent.Count.Should().Be(TextJson.Length);
+    }
+
+    [Fact]
+    public void A_whole_array_goes_to_Deserialize_of_a_memory_serializer()
+    {
+        var proxy = new RecordingMemoryProxy();
+        var sut = Reader(proxy);
+        var array = TextJson.ToArray();
+
+        sut.Read<string>(array).Value.Should().Be("text");
+
+        proxy.MemoryReads.Should().Be(0);
+        proxy.LastArray.Should().BeSameAs(array);
+    }
+
+    [Fact]
+    public void A_memory_serializer_without_the_member_is_given_a_copy_of_the_slice()
+    {
+        var proxy = new ArrayOnlyMemoryProxy();
+        var sut = Reader(proxy);
+
+        sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _)).Value.Should().Be("text");
+
+        proxy.LastRead.Should().Equal(TextJson);
+    }
+
+    [Fact]
+    public void A_plain_proxy_is_given_a_copy_of_the_slice()
+    {
+        var proxy = new RecordingProxy();
+        var sut = Reader(proxy);
+
+        sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _)).Value.Should().Be("text");
+
+        proxy.LastRead.Should().Equal(TextJson);
+    }
+
+    [Fact]
+    public void A_subclass_that_overrides_only_Deserialize_has_it_called_for_a_slice()
+    {
+        var proxy = new RecordingJsonSubclass();
+        var sut = Reader(proxy);
+
+        sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _)).Value.Should().Be("text");
+
+        proxy.Reads.Should().Be(1);
+        proxy.LastRead.Should().Equal(TextJson);
+    }
+
+    [Fact]
+    public void A_subclass_that_implements_Deserialize_through_the_interface_has_it_called_for_a_slice()
+    {
+        var sut = Reader(new InterfaceJsonSubclass());
+
+        sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _)).Value.Should().Be("decoded");
+    }
+
+    [Fact]
+    public void A_subclass_that_overrides_DeserializeFromMemory_has_it_called_for_a_slice()
+    {
+        var proxy = new LendingJsonSubclass();
+        var sut = Reader(proxy);
+
+        sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _)).Value.Should().Be("text");
+
+        proxy.MemoryReads.Should().Be(1);
+    }
+
+    [Fact]
+    public void The_raw_proxy_does_not_hand_out_a_view_of_a_slice()
+    {
+        var sut = Reader(new RawByteSerializerProxy());
+        var part = Part([0x7B, 1, 2], offset: 2, after: 3, out var array);
+
+        var bytes = sut.Read<byte[]>(part).Value!;
+        var memory = sut.Read<ReadOnlyMemory<byte>>(part).Value;
+        array.AsSpan().Clear();
+
+        bytes.Should().Equal(0x7B, 1, 2);
+        memory.ToArray().Should().Equal(0x7B, 1, 2);
+    }
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(JsonException))]
+    public void An_exception_from_DeserializeFromMemory_surfaces_as_one_from_Deserialize(Type failure)
+    {
+        var thrown = (Exception)Activator.CreateInstance(failure, "x")!;
+        var proxy = new RecordingMemoryProxy { Failure = thrown };
+        var sut = Reader(proxy);
+
+        var read = () => sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _));
+
+        read.Should().Throw<Exception>().Which.Should().BeSameAs(thrown);
+        proxy.MemoryReads.Should().Be(1);
+    }
+
+    [Fact]
+    public void An_out_of_memory_from_DeserializeFromMemory_is_a_failed_read()
+    {
+        var proxy = new RecordingMemoryProxy { Failure = new OutOfMemoryException() };
+        var sut = Reader(proxy);
+
+        var outcome = sut.Read<string>(Part(TextJson, offset: 2, after: 3, out _));
+
+        outcome.IsMiss.Should().BeTrue();
+        proxy.MemoryReads.Should().Be(1);
+    }
+
     /// <summary>The memory of <paramref name="value"/> inside a longer array, with other bytes before and after it.</summary>
     private static ReadOnlyMemory<byte> Part(byte[] value, int offset, int after, out byte[] array)
     {
@@ -493,6 +617,42 @@ public class ValueReaderTests
             LastRead = value;
             return base.Deserialize<T>(value);
         }
+    }
+
+    private sealed class InterfaceJsonSubclass : SystemJsonByteSerializerProxy, ISerializerProxy<byte[]>
+    {
+        T? ISerializerProxy<byte[]>.Deserialize<T>(byte[]? value)
+            where T : default => (T)(object)"decoded";
+    }
+
+    private sealed class LendingJsonSubclass : SystemJsonByteSerializerProxy
+    {
+        public int MemoryReads { get; private set; }
+
+        public override T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value)
+            where T : default
+        {
+            MemoryReads++;
+            return base.DeserializeFromMemory<T>(value);
+        }
+    }
+
+    /// <summary>A memory serializer written before <c>DeserializeFromMemory</c>.</summary>
+    private sealed class ArrayOnlyMemoryProxy : IMemorySerializerProxy
+    {
+        private readonly RecordingProxy _inner = new();
+
+        public byte[]? LastRead => _inner.LastRead;
+
+        public byte[]? Serialize(object? value) => throw new NotSupportedException();
+
+        public ReadOnlyMemory<byte> SerializeToMemory<T>(T? value) => throw new NotSupportedException();
+
+        public T? Deserialize<T>(byte[]? value) => _inner.Deserialize<T>(value);
+
+        public bool TryDeserialize<T>(string? value, out T? result) => throw new NotSupportedException();
+
+        public bool TryDeserialize<T>(object? value, out T? result) => throw new NotSupportedException();
     }
 
     /// <summary>Records where the body it is given lies, to tell a view of the stored bytes from a copy.</summary>

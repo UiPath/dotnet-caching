@@ -4,4 +4,7 @@ namespace UiPath.Caching;
 public interface IMemorySerializerProxy : ISerializerProxy<byte[]>
 {
     ReadOnlyMemory<byte> SerializeToMemory<T>(T? value);
+
+    /// <summary>The memory is borrowed: it is valid only until the call returns, so the result must not keep it. The default copies it into an array for <c>Deserialize</c>.</summary>
+    T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value) => Deserialize<T>(value.ToArray());
 }
