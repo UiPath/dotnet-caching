@@ -18,6 +18,7 @@ public sealed class ServerBarrierMarkTests : ServerBarrierTests
 
         fake.Mark.Commands.Should().Equal("CLIENT ID", "INFO server", "HGET mark", "EXEC", "WAIT", "RAISE", "CLIENT ID", "INFO server");
         fake.Mark.RunIds.Should().Equal(Fake.Run);
+        fake.Mark.BoundIds.Should().Equal([FakeMark.IdOf(Fake.Repl)], "a proof must not replace the mark that another primary made since its write");
         fake.Roles.Should().Be(2);
     }
 

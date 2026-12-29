@@ -3,15 +3,19 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>The scripts of the mark: one hash per server with an id that stands for "no write was lost since this id was made".</summary>
 internal static class MarkScripts
 {
+    public const string IdField = "g";
+
     public const string RaisedAtField = "t";
 
-    // KEYS 1 mark. ARGV 1 the run id its caller read, 2 the id to take when the stored one cannot stay, 3 receipt field or empty, 4 receipt value, 5 the time a ticker saw, or empty for a read of a generation.
+    // KEYS 1 mark. ARGV 1 the run id its caller read, 2 the id to take when the stored one cannot stay, 3 receipt field or empty, 4 receipt value, 5 the time a ticker saw, or empty for a read of a generation, 6 the id a proof saw at its write, or empty.
     // The id stays only for the same run id and at most 10 seconds after the last raise. A raise of a ticker writes nothing when the mark is gone or has another time, and leaves its expiry alone.
+    // A raise for a proof writes nothing when the mark has another id: a new primary made that one, and replacing it would count one failover as two.
     public const string Raise = Fresh + """
 
         local mark = redis.call('HMGET', KEYS[1], 'g', 'r', 't')
         local ticker = ARGV[5] ~= ''
         if ticker and mark[3] ~= ARGV[5] then return {'', mark[3] or '', 0} end
+        if ARGV[6] ~= '' and mark[1] ~= ARGV[6] then return {mark[1] or '', mark[3] or '', 0} end
         local fresh, now = markfresh(mark[3])
         local id = mark[1]
         local kept = fresh and id and #id == 33 and string.find(id, '^m[0-9a-f]+$') and mark[2] == ARGV[1]

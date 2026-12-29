@@ -1,6 +1,7 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Migration.KeyMove;
+using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
@@ -25,6 +26,33 @@ public sealed class MoveMarksTests
         else
         {
             check.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task A_connection_that_is_still_on_another_server_at_the_same_address_gives_no_generation()
+    {
+        Assert.SkipUnless(new TwoServerFixture().Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
+        await using var marking = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst + ",allowAdmin=true");
+        await using var caller = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await using var elsewhere = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var prefix = $"marks{Guid.NewGuid():N}:";
+        var names = new MoveKeyNames(prefix, "lib:", cluster: false);
+        var database = marking.GetDatabase().WithKeyPrefix(prefix);
+        var marks = new MoveMarks(_ => database, names.Mark, "n1", new ManualTimeProvider());
+        var address = marking.GetServers().Single().EndPoint;
+        var old = InterceptingProxy.Wrap(elsewhere.GetServers().Single(), (method, _) => method.Name == "get_" + nameof(IServer.EndPoint) ? address : InterceptingProxy.Proceed);
+        try
+        {
+            var side = await marks.Generations.ReadAsync(RecordSide.Dst, Ct);
+
+            (await marks.ReadPrimaryAsync(RecordSide.Dst, caller.GetServers().Single(), Ct)).Should().Be(side).And.NotBeNull();
+            (await marks.ReadPrimaryAsync(RecordSide.Dst, old, Ct)).Should().BeNull("a scan over it reads the data of the other server");
+        }
+        finally
+        {
+            await database.KeyDeleteAsync(names.Mark);
         }
     }
 

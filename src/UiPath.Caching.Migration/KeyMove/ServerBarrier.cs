@@ -648,7 +648,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         var server = target.Server;
         var now = _marked is null
             ? await ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false)
-            : await _marked.CloseAsync(server, sent.Proof.RunId, target.MasterRole is null).ConfigureAwait(false);
+            : await _marked.CloseAsync(server, sent.Proof, target.MasterRole is null).ConfigureAwait(false);
         if (now is not { } bound || bound.Proof != sent.Proof)
         {
             return false;

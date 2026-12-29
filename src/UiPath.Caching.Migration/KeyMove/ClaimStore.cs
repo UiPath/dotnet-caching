@@ -264,7 +264,7 @@ internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Ve
     {
         var now = _marked is null
             ? await ProofOf(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false)
-            : (await _marked.CloseAsync(server, sent.RunId, roleDenied: false).ConfigureAwait(false))?.Proof;
+            : (await _marked.CloseAsync(server, sent, roleDenied: false).ConfigureAwait(false))?.Proof;
         return now == sent && await server.RoleAsync().ConfigureAwait(false) is Role.Master;
     }
 

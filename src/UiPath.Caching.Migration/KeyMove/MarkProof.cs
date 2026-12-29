@@ -5,19 +5,17 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>The proof of a write on a server that shows no replication id: the connection, the process and the id of the mark, read with the write and again after a raise that follows its WAIT.</summary>
 internal sealed class MarkProof(IDatabase database, RedisKey mark)
 {
-    private const string IdField = "g";
-
     private readonly MarkRecord _record = new(database, mark);
 
     /// <summary>Sends the reads of the connection right before a write and does not wait for them, so they cost no round trip. The role is asked only where ROLE is denied.</summary>
     public Opened Open(IServer server, bool roleDenied) => new(this, server, Reads.Send(server, roleDenied));
 
-    /// <summary>Raises the mark on the server of the write with the run id read before it, then reads the connection again; null when a part did not answer. A server that does not own the mark refuses the raise.</summary>
-    public async Task<Proven?> CloseAsync(IServer server, string runId, bool roleDenied)
+    /// <summary>Raises the mark of the write on its server with the run id read before it, then reads the connection again; null when a part did not answer. A server that does not own the mark refuses the raise, and another mark stays as it is.</summary>
+    public async Task<Proven?> CloseAsync(IServer server, ConnectionProof sent, bool roleDenied)
     {
         try
         {
-            return await _record.RaiseAsync(server, runId, null, CancellationToken.None).ConfigureAwait(false) is { } raise
+            return await _record.RaiseHeldAsync(server, sent.RunId, sent.ReplicationId, CancellationToken.None).ConfigureAwait(false) is { } raise
                 ? await Reads.Send(server, roleDenied).ProofAsync(raise.Id).ConfigureAwait(false)
                 : null;
         }
@@ -33,7 +31,7 @@ internal sealed class MarkProof(IDatabase database, RedisKey mark)
     private (Task<EndPoint?> RanOn, Task<RedisValue> Id) Queue(ITransaction transaction, RedisKey key)
     {
         var ranOn = transaction.IdentifyEndpointAsync(key, CommandFlags.DemandMaster);
-        var id = transaction.HashGetAsync(mark, IdField, CommandFlags.DemandMaster);
+        var id = transaction.HashGetAsync(mark, MarkScripts.IdField, CommandFlags.DemandMaster);
         ranOn.Forget();
         id.Forget();
         return (ranOn, id);

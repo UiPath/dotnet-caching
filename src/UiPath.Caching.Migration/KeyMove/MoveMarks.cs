@@ -38,10 +38,18 @@ internal sealed class MoveMarks
         Guard(side, group, await Generations.ReadAsync(side, cancellationToken).ConfigureAwait(false));
 
     /// <summary>The generation of one primary, asked on the connection of the mark, since the caller's may not send INFO. A primary of a cluster that does not own the mark has <see cref="MarkedGenerationSource.NoMark"/> in the place of its id.</summary>
-    public Task<ServerGeneration?> ReadPrimaryAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
+    public async Task<ServerGeneration?> ReadPrimaryAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
     {
-        var known = Array.Find(_databases(side).Multiplexer.GetServers(), candidate => EndPointMatch.Same(candidate.EndPoint, server.EndPoint));
-        return Generations.ReadPrimaryAsync(side, known ?? server, cancellationToken);
+        // A host name can stand for several primaries of a cluster, so the address itself comes first.
+        var servers = _databases(side).Multiplexer.GetServers();
+        var known = Array.Find(servers, candidate => candidate.EndPoint.Equals(server.EndPoint)) ?? Array.Find(servers, candidate => EndPointMatch.Same(candidate.EndPoint, server.EndPoint)) ?? server;
+        if (await Generations.ReadPrimaryAsync(side, known, cancellationToken).ConfigureAwait(false) is not { } generation)
+        {
+            return null;
+        }
+
+        return generation.ReplicationId == MarkedGenerationSource.NoMark || ReferenceEquals(known.Multiplexer, server.Multiplexer) ||
+            await Generations.IsOnAsync(side, server, generation, cancellationToken).ConfigureAwait(false) ? generation : null;
     }
 
     /// <summary>The generation of a primary that holds a record of the move; unknown for one that does not own the mark, since nothing would show that it lost a write.</summary>

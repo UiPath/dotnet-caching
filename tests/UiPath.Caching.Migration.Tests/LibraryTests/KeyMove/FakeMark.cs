@@ -24,6 +24,9 @@ internal sealed class FakeMark(Func<EndPoint?> owner, Func<int, string> raisedId
     /// <summary>The run id each raise carried.</summary>
     public List<string> RunIds { get; } = [];
 
+    /// <summary>The id each raise was bound to; empty for one that may make a new id.</summary>
+    public List<string> BoundIds { get; } = [];
+
     /// <summary>What the server and the transaction ran, in order.</summary>
     public List<string> Commands { get; } = [];
 
@@ -67,6 +70,7 @@ internal sealed class FakeMark(Func<EndPoint?> owner, Func<int, string> raisedId
         call[..3].Should().Equal(MarkScripts.Raise, 1, Key);
         Commands.Add("RAISE");
         RunIds.Add(call[3].ToString()!);
+        BoundIds.Add(call[8].ToString()!);
         string id;
         try
         {

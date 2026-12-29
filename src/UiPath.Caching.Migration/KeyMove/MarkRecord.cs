@@ -20,19 +20,35 @@ internal sealed class MarkRecord(IDatabase database, RedisKey key)
 
     /// <summary>The raise of a read, on the server itself: sets the time of the mark, with a new id when the stored one no longer proves anything, removes the expiry, and writes the receipt when one is given. Null when the reply cannot be read.</summary>
     public async Task<MarkRaise?> RaiseAsync(IServer owner, string runId, MarkReceipt? receipt, CancellationToken cancellationToken) =>
-        await SendRaiseAsync(owner, runId, receipt, RedisValue.EmptyString, cancellationToken).ConfigureAwait(false) is [var id, var raisedAt, var created] && IsId(id.ToString())
-            ? new MarkRaise(id.ToString(), raisedAt, created == 1)
-            : null;
+        RaiseOf(await SendRaiseAsync(owner, runId, receipt, RedisValue.EmptyString, RedisValue.EmptyString, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>The raise that closes a proof, only while the mark still has the <paramref name="id"/> the write saw. Otherwise nothing is written and the raise names the id there is, so a late proof cannot replace the mark that a new primary made. Null without a mark.</summary>
+    public async Task<MarkRaise?> RaiseHeldAsync(IServer owner, string runId, string id, CancellationToken cancellationToken) =>
+        RaiseOf(await SendRaiseAsync(owner, runId, null, RedisValue.EmptyString, id, cancellationToken).ConfigureAwait(false));
 
     /// <summary>The raise of a ticker, only while the time of the mark is still <paramref name="seen"/>. The time the mark has then, <see cref="RedisValue.Null"/> without a mark, or null when the reply cannot be read.</summary>
     public async Task<RedisValue?> RaiseSeenAsync(IServer owner, string runId, RedisValue seen, CancellationToken cancellationToken)
     {
-        if (await SendRaiseAsync(owner, runId, null, seen, cancellationToken).ConfigureAwait(false) is not [_, var raisedAt, _])
+        if (await SendRaiseAsync(owner, runId, null, seen, RedisValue.EmptyString, cancellationToken).ConfigureAwait(false) is not [_, var raisedAt, _])
         {
             return null;
         }
 
         return raisedAt.IsNullOrEmpty ? RedisValue.Null : raisedAt;
+    }
+
+    /// <summary>The id of the mark on the server behind a connection, whoever owns it; null when that server has none.</summary>
+    public async Task<string?> IdOnAsync(IServer server, CancellationToken cancellationToken)
+    {
+        if (await PrefixAsync(cancellationToken).ConfigureAwait(false) is not { } prefix)
+        {
+            return null;
+        }
+
+        object[] arguments = [key.Prepend(prefix), MarkScripts.IdField];
+        var look = server.ExecuteAsync(database.Database, "HGET", arguments, Pinned);
+        look.Forget();
+        return (string?)await look.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The time of the last raise as stored; null when there is no mark.</summary>
@@ -42,17 +58,21 @@ internal sealed class MarkRecord(IDatabase database, RedisKey key)
     /// <summary>Lets the mark go one hour from now, unless a generation is read before.</summary>
     public Task ExpireAsync(CancellationToken cancellationToken) => database.KeyExpireAsync(key, LifeAfterMove, Pinned).WaitAsync(cancellationToken);
 
+    private static MarkRaise? RaiseOf(RedisValue[]? reply) => reply is [var id, var raisedAt, var created] && IsId(id.ToString())
+        ? new MarkRaise(id.ToString(), raisedAt, created == 1)
+        : null;
+
     private static bool IsId(string id) => id.StartsWith('m') && MoveKeyNames.IsNonce(id.AsSpan(1));
 
     // A server call takes the key as it is, so the prefix of the connection is added here. Without a known prefix nothing is sent.
-    private async Task<RedisValue[]?> SendRaiseAsync(IServer owner, string runId, MarkReceipt? receipt, RedisValue seen, CancellationToken cancellationToken)
+    private async Task<RedisValue[]?> SendRaiseAsync(IServer owner, string runId, MarkReceipt? receipt, RedisValue seen, RedisValue held, CancellationToken cancellationToken)
     {
         if (await PrefixAsync(cancellationToken).ConfigureAwait(false) is not { } prefix)
         {
             return null;
         }
 
-        object[] arguments = [MarkScripts.Raise, 1, key.Prepend(prefix), runId, "m" + MoveScripts.NewNonce(), receipt?.Field ?? string.Empty, receipt?.Token ?? string.Empty, seen];
+        object[] arguments = [MarkScripts.Raise, 1, key.Prepend(prefix), runId, "m" + MoveScripts.NewNonce(), receipt?.Field ?? string.Empty, receipt?.Token ?? string.Empty, seen, held];
         var raise = owner.ExecuteAsync(database.Database, "EVAL", arguments, Pinned);
         raise.Forget();
         return (RedisValue[]?)await raise.WaitAsync(cancellationToken).ConfigureAwait(false);

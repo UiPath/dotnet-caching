@@ -214,6 +214,37 @@ public sealed class MarkedGenerationSourceTests
     }
 
     [Theory]
+    [InlineData("same server", true)]
+    [InlineData("server from before a failover", false)]
+    [InlineData("no mark", false)]
+    [InlineData("replica", false)]
+    [InlineData("refused", false)]
+    public async Task A_connection_of_a_caller_is_on_the_server_of_a_generation_only_when_it_shows_its_mark_as_a_primary(string seen, bool expected)
+    {
+        var server = new FakeMarkServer(_time);
+        var source = Source(server);
+        var generation = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        var before = new FakeMarkServer(_time, "run0");
+        if (seen == "server from before a failover")
+        {
+            (await Source(before).ReadAsync(RecordSide.Dst, Ct)).Should().NotBeNull();
+            generation = (await RotateAsync())!.Value;
+        }
+
+        server.Role = seen == "replica" ? FakeRoles.Unknown() : server.Role;
+        server.Before = _ => ThrowOn(seen == "refused", Refusal());
+
+        (await source.IsOnAsync(RecordSide.Dst, seen is "server from before a failover" or "no mark" ? before.Server : server.Server, generation, Ct)).Should().Be(expected);
+
+        // The fakes count their ids, so the new primary has to make a second one.
+        async Task<ServerGeneration?> RotateAsync()
+        {
+            server.RunId = "run2";
+            return await source.ReadAsync(RecordSide.Dst, Ct);
+        }
+    }
+
+    [Theory]
     [InlineData("standalone")]
     [InlineData("replica")]
     [InlineData("refused")]
