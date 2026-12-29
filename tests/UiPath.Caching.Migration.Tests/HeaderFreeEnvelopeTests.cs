@@ -45,6 +45,18 @@ public sealed class HeaderFreeEnvelopeTests
     }
 
     [Fact]
+    public void A_slice_is_forwarded_to_the_memory_envelope_without_a_copy()
+    {
+        var inner = new MemoryEnvelope([0x7B, 0x7D]);
+        var wrapped = (IMemorySerializerProxy)HeaderFreeEnvelope.Wrap(inner);
+        var slice = new byte[] { 0, 0x7B, 0x7D, 0 }.AsMemory(1, 2);
+
+        wrapped.DeserializeFromMemory<string>(slice);
+
+        inner.LastMemory.Equals(slice).Should().BeTrue();
+    }
+
+    [Fact]
     public void A_write_that_would_read_back_as_a_header_fails()
     {
         var wrapped = HeaderFreeEnvelope.Wrap(new MemoryEnvelope([0x1F, 0x00]));
@@ -117,11 +129,19 @@ public sealed class HeaderFreeEnvelopeTests
 
     private sealed class MemoryEnvelope(byte[] bytes) : IMemorySerializerProxy
     {
+        public ReadOnlyMemory<byte> LastMemory { get; private set; }
+
         public byte[]? Serialize(object? value) => bytes;
 
         public ReadOnlyMemory<byte> SerializeToMemory<T>(T? value) => bytes;
 
         public T? Deserialize<T>(byte[]? value) => default;
+
+        public T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value)
+        {
+            LastMemory = value;
+            return default;
+        }
 
         public bool TryDeserialize<T>(string? value, out T? result)
         {

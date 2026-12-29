@@ -17,6 +17,9 @@ public class SystemJsonByteSerializerProxy(JsonSerializerOptions? options = null
     public virtual T? Deserialize<T>(byte[]? value) =>
         DeserializeSpan<T>(value);
 
+    public virtual T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value) =>
+        GetType() == typeof(SystemJsonByteSerializerProxy) ? DeserializeSpan<T>(value.Span) : ((ISerializerProxy<byte[]>)this).Deserialize<T>(value.ToArray());
+
     public bool TryDeserialize<T>(string? value, out T? result)
     {
         if (string.IsNullOrWhiteSpace(value))

@@ -343,3 +343,4 @@ UiPath.Caching.Policies.ResilienceOptions.TelemetryEnabled.get -> bool
 UiPath.Caching.Policies.ResilienceOptions.TelemetryEnabled.set -> void
 static UiPath.Caching.Redis.RedisCacheBase.RemovalPipeline(UiPath.Caching.Policies.IResiliencePipeline! write) -> UiPath.Caching.Policies.IResiliencePipeline!
 UiPath.Caching.HashCache<T>.TryGetAsync(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.SnapshotRead<System.Collections.Generic.IDictionary<string!, T?>!>>
+virtual UiPath.Caching.SystemJsonByteSerializerProxy.DeserializeFromMemory<T>(System.ReadOnlyMemory<byte> value) -> T?

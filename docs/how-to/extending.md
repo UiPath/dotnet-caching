@@ -226,15 +226,24 @@ You can register `RawByteSerializerProxy` app-wide to get raw byte storage every
 
 ### Lending memory: `IMemorySerializerProxy`
 
-`IMemorySerializerProxy` refines `ISerializerProxy<byte[]>` with one member:
+`IMemorySerializerProxy` refines `ISerializerProxy<byte[]>` with two members:
 
 ```csharp
 ReadOnlyMemory<byte> SerializeToMemory<T>(T? value);
+T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value);
 ```
 
-It exists for a serializer that can hand back memory without materializing an array, above all a caller's own `ReadOnlyMemory<byte>` returned as it is. `RedisCache` and `RedisHashCache` call it instead of `Serialize` when the configured serializer offers it, which is how a buffer handed to the `IDistributedCache` adapter reaches the wire with no array in between. Both shipped serializers implement it. `SystemJsonByteSerializerProxy` returns its array output wrapped (a byte payload is still base64 inside JSON, so the wire format does not depend on which member a tier calls). `RawByteSerializerProxy` passes `ReadOnlyMemory<byte>` and `Memory<byte>` through untouched. The member is generic so that a struct value is not boxed on the way in.
+`SerializeToMemory` exists for a serializer that can hand back memory without materializing an array, above all a caller's own `ReadOnlyMemory<byte>` returned as it is. `RedisCache` and `RedisHashCache` call it instead of `Serialize` when the configured serializer offers it, which is how a buffer handed to the `IDistributedCache` adapter reaches the wire with no array in between. Both shipped serializers implement it. `SystemJsonByteSerializerProxy` returns its array output wrapped (a byte payload is still base64 inside JSON, so the wire format does not depend on which member a tier calls). `RawByteSerializerProxy` passes `ReadOnlyMemory<byte>` and `Memory<byte>` through untouched. The member is generic so that a struct value is not boxed on the way in.
 
-Implementing it is optional. A serializer that implements only `ISerializerProxy<byte[]>` keeps the array path everywhere. If you do implement it, the memory you return is borrowed: it may alias the input, and the caller reclaims it as soon as the operation completes. The Redis provider never retains it. The connection copies the value into its own buffer as the command is written, and the write is awaited to completion before the caller is told it is done. That await is also a contract on `IResiliencePipeline`: `ExecuteAsync` must not complete before its callback has, so a timeout has to be cooperative. The Polly pipeline this library ships is cooperative. A custom pipeline that returned around a callback still in flight would let the connection send a buffer that has since been reused.
+`DeserializeFromMemory` reads a value without an array of its own. A value stored behind an entry head, as every string value is with `FrameClock.Client`, is a part of the reply, and `Deserialize` needs a copy of that part on each read from Redis. The method is optional: its default makes the copy and calls `Deserialize`. Implement it when your format can read memory or a span:
+
+```csharp
+public T? DeserializeFromMemory<T>(ReadOnlyMemory<byte> value) => JsonSerializer.Deserialize<T>(value.Span, _options);
+```
+
+`RedisCache` calls it only for a value that does not fill its own array. Any other value goes to `Deserialize`, so both must read the same format. The memory is borrowed and valid only until the call returns, so the result must not keep it. `SystemJsonByteSerializerProxy` reads it in place. A subclass of it gets `Deserialize` with a copy unless it overrides this method too.
+
+Implementing the interface is optional. A serializer that implements only `ISerializerProxy<byte[]>` keeps the array path everywhere. If you do implement it, the memory you return from `SerializeToMemory` is borrowed: it may alias the input, and the caller reclaims it as soon as the operation completes. The Redis provider never retains it. The connection copies the value into its own buffer as the command is written, and the write is awaited to completion before the caller is told it is done. That await is also a contract on `IResiliencePipeline`: `ExecuteAsync` must not complete before its callback has, so a timeout has to be cooperative. The Polly pipeline this library ships is cooperative. A custom pipeline that returned around a callback still in flight would let the connection send a buffer that has since been reused.
 
 `ReadOnlyMemory<byte>` is itself a cacheable value type, for the same reason the raw serializer can pass it through. Its default is empty memory, which the tiers already read as absent, so an empty value is indistinguishable from a miss, as a zero-length payload is. The memory tiers keep whatever value they are handed, as they keep a `byte[]`, so a caller writing a pooled buffer to one of them copies it first. The adapter does.
 

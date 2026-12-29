@@ -391,17 +391,12 @@ internal sealed partial class RedisCache
         return _formats.Reader!.Read<T>(inPlace, readable);
     }
 
-    /// <summary>A value with no header, read in place by the default JSON proxy and through the array by any other.</summary>
+    /// <summary>A value with no header, read in place by the default JSON proxy and by a memory serializer, and through an array by any other.</summary>
     private T? DeserializeHeaderless<T>(in RedisValue value)
     {
-        if (_defaultProxy is not { } proxy)
-        {
-            return _serializer.Deserialize<T>(value);
-        }
-
         // The memory of a reply is a view of it, where an array of a frame's inner bytes would be a copy.
         ReadOnlyMemory<byte> inPlace = value;
-        return proxy.DeserializeSpan<T>(inPlace.Span);
+        return _defaultProxy is { } proxy ? proxy.DeserializeSpan<T>(inPlace.Span) : ValueReader.Deserialize<T>(_serializer, _memorySerializer, inPlace);
     }
 
     private void OfferRewriteWhenWanted<T, TFormat>(RedisKey key, byte[] stored, TFormat format, T? deserialized)
