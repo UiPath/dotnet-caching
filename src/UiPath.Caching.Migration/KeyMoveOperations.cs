@@ -52,6 +52,26 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
         return await EnableResultAsync(name, result, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<KeyMoveRebuildResult> RebuildStateAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default)
+    {
+        var name = Registered(group);
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        if (confirm != ApprovalKinds.RebuildStateConfirmation)
+        {
+            throw new ArgumentException($"A rebuild of the state needs exactly this text: \"{ApprovalKinds.RebuildStateConfirmation}\".", nameof(confirm));
+        }
+
+        _ = Runtime();
+        var result = await router.KeyMove!.RebuildStateAsync(name, operatorId, reason, cancellationToken).ConfigureAwait(false);
+        if (result == KeyMoveRebuildResult.Rebuilt)
+        {
+            await RefreshAsync(name, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
     public Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);

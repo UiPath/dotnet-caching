@@ -25,4 +25,13 @@ internal enum RecoveryOutcome
     NoRecords,
 
     Quarantined,
+
+    /// <summary>The stored state is durable and the newest: a rebuild writes nothing.</summary>
+    NotNeeded,
+
+    /// <summary>An operator's rebuild is stored and not durable yet: the leader finishes it.</summary>
+    RebuildPending,
+
+    /// <summary>An operator's rebuild is stored and durable, and its replica wait is repeated before the answer.</summary>
+    RebuildStored,
 }

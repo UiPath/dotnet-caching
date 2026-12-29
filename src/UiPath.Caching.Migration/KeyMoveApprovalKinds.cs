@@ -26,6 +26,9 @@ public static class KeyMoveApprovalKinds
     /// <summary>The force init of an instance move group after a total loss, which <see cref="IKeyMoveOperations.ForceInitializeAsync"/> sends; not an approval to store.</summary>
     public const string ForceInitialize = ApprovalKinds.ForceInit;
 
+    /// <summary>The rebuild of a lost state record, which <see cref="IKeyMoveOperations.RebuildStateAsync"/> sends; not an approval to store.</summary>
+    public const string RebuildState = ApprovalKinds.RebuildState;
+
     /// <summary>Goes on without a replica's confirmation, which <see cref="IKeyMoveOperations.AcceptUnconfirmedWritesAsync"/> sends; not an approval to store.</summary>
     public const string UnconfirmedWrites = ApprovalKinds.UnconfirmedWrites;
 

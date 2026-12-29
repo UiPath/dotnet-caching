@@ -19,6 +19,12 @@ internal static class StateFields
     public const string ForceInitReason = "forceInitReason";
     public const string ForceInitAt = "forceInitAt";
 
+    /// <summary>The identity an operator's rebuild gave the state; the operator, the reason and the time of that rebuild stand beside it.</summary>
+    public const string RebuildIdentity = "rebuildId";
+    public const string RebuildOperator = "rebuildBy";
+    public const string RebuildReason = "rebuildReason";
+    public const string RebuildAt = "rebuildAt";
+
     public const string RecoveryHoldIdentity = "wr:recovery";
 
     public const string State = "st";

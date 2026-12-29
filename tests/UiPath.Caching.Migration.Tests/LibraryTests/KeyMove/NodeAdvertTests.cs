@@ -81,6 +81,36 @@ public class NodeAdvertTests
         list.Should().Equal("km", "kmb", "km_floor", "im_claim", "im_lsb", "im_rfl", "kmg=g1", "km_readers=g1", "ca=g1:a,b", "fl=g1:4", "g1@6:ab:S3f", "pi=g1:1", "rc=g1:6", "snap=0");
     }
 
+    // A state that was rolled back takes the acknowledgement away, and with it the only sign of how far the node went.
+    [Fact]
+    public async Task A_node_that_took_its_acknowledgement_back_still_advertises_the_last_durable_epoch_it_acted_on()
+    {
+        var gate = new EpochGate();
+        var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        var poller = new StageFlagPoller(new Flags(null), _ => true, new KeyMoveStateOptions(), _time);
+        var tokens = new KeyMoveAdvertTokens([new GroupRegistration(Group, false, true)], _ => ["a"], poller, monitor, gate, monitor);
+        _reader.State = FakeStateReader.Record("S3", 6, "ab", nPop: 1);
+        await monitor.StepAsync(Group, CancellationToken.None);
+        new AckCoordinator(monitor, gate, new StageDriverOptions(), _time).Tick(Group);
+        Tokens().Should().Contain("g1@6:ab:S3f").And.NotContain(token => token.StartsWith("ld=", StringComparison.Ordinal), "the identity tells it");
+
+        _reader.State = FakeStateReader.Record("S2", 5, "aa");
+        await monitor.StepAsync(Group, CancellationToken.None);
+
+        Tokens().Should().Contain("g1@0").And.Contain("ld=g1:6");
+        new NodeAdvert("n", TimeSpan.Zero, Tokens()).LastDurableOf(Group).Should().Be(6);
+        new NodeAdvert("n", TimeSpan.Zero, ["ld=g1:x"]).LastDurableOf(Group).Should().BeNull();
+        new NodeAdvert("n", TimeSpan.Zero, ["ld=g10:6"]).LastDurableOf(Group).Should().BeNull();
+
+        List<string> Tokens()
+        {
+            var list = new List<string>();
+            tokens.AddTo(list);
+            return list;
+        }
+    }
+
     [Fact]
     public void A_pod_that_has_not_read_the_flag_advertises_no_fl_and_one_not_acknowledging_advertises_at_0()
     {

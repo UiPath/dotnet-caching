@@ -710,6 +710,52 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
         }
     }
 
+    // The mirror may hold a claim of its own, so a destination that did not answer is not taken for one that holds none.
+    [Fact]
+    public async Task A_rebuild_whose_mirror_claim_cannot_be_read_writes_nothing()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        var gone = InterceptingProxy.Wrap(kit.RawDst, (method, _) => method.Name == nameof(IDatabase.HashGetAllAsync)
+            ? Task.FromException<HashEntry[]>(new RedisException("gone"))
+            : InterceptingProxy.Proceed);
+        var reader = new InstanceClaimReader(rk.SrcClaim, new ClaimStore(gone, rk.DstClaim.Key, true, kit.DstCapabilities.Version));
+        var recovery = new StateRecovery(rk.Store, rk.StateReader, rk.Records, kit.Sequence, kit.Time, reader, rk.Recovery, kit.AllowedRecords);
+
+        var result = await recovery.RebuildAsync(kit.Group, new StateRebuild(MoveScripts.NewNonce(), "operator", "lost", 0), new SequenceOptions(), TestContext.Current.CancellationToken);
+
+        result.Should().Be((KeyMoveRebuildResult.Refused, KeyMoveNode.RedisUnavailable));
+        (await kit.RawDst.KeyExistsAsync(kit.StateKey)).Should().BeFalse();
+    }
+
+    // A failover took the state and the lease after the write, and the records it wrote are still there.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_rebuilt_state_lost_again_after_its_write_applied_is_unknown(bool leaseLost)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        var rebuild = new StateRebuild(MoveScripts.NewNonce(), "operator", "lost", 0);
+        var written = false;
+        var failover = new SequenceOptions(BeforeCommit: async _ =>
+        {
+            written = await kit.RawDst.HashGetAsync(kit.StateKey, StateFields.Id) == rebuild.Id;
+            await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+            return leaseLost ? new TransitionResult(TransitionOutcome.LeaseLost) : null;
+        });
+
+        var result = await rk.StateRecovery.RebuildAsync(kit.Group, rebuild, failover, TestContext.Current.CancellationToken);
+
+        result.Should().Be((KeyMoveRebuildResult.Unknown, null));
+        written.Should().BeTrue();
+        (await kit.RawDst.KeyExistsAsync(kit.StateKey)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Reassert_refuses_evidence_that_moves_on_every_read()
     {

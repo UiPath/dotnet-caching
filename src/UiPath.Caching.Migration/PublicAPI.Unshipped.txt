@@ -504,6 +504,15 @@ UiPath.Caching.Migration.KeyMoveEnableResult.Refused = 3 -> UiPath.Caching.Migra
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.EnableInstanceMove = "enable_instance_move" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.ForceInitialize = "force_init" -> string!
 UiPath.Caching.Migration.IKeyMoveOperations.ForceInitializeAsync(string! group, string! confirm, string! operatorId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveEnableResult>!
+const UiPath.Caching.Migration.KeyMoveApprovalKinds.RebuildState = "rebuild_state" -> string!
+UiPath.Caching.Migration.IKeyMoveOperations.RebuildStateAsync(string! group, string! confirm, string! operatorId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveRebuildResult>!
+UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.Unknown = 0 -> UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.Rebuilt = 1 -> UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.NotNeeded = 2 -> UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.NoRecords = 3 -> UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.LeaseBusy = 4 -> UiPath.Caching.Migration.KeyMoveRebuildResult
+UiPath.Caching.Migration.KeyMoveRebuildResult.Refused = 5 -> UiPath.Caching.Migration.KeyMoveRebuildResult
 UiPath.Caching.Migration.KeyMove.IMigrationStageSource
 UiPath.Caching.Migration.KeyMove.IMigrationStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
 UiPath.Caching.Migration.KeyMove.IntFlagStageSource

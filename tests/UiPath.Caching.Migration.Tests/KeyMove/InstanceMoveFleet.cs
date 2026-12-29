@@ -14,6 +14,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 /// <summary>Routers on two real servers that move one group from the source to the destination through UseInstanceMove.</summary>
 internal sealed class InstanceMoveFleet : IAsyncDisposable
 {
+    public const string NodeList = "caching:nodes";
     public const string Group = "g1";
     public const string CacheName = "items";
     public const string HashCacheName = "fields";
@@ -23,7 +24,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
     private const string Section = "RouterCaching";
-    private const string NodeList = "caching:nodes";
     private const string UserPassword = "pw";
     private const string Acl = "ACL";
     private const string FormatMoveField = "rt:";
@@ -79,7 +79,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public Router Leader => _nodes[0];
 
-    public IKeyMoveOperations Operations => _providers[0].GetRequiredService<IKeyMoveOperations>();
+    public IKeyMoveOperations Operations => OperationsOf(0);
 
     // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
     public string LibraryPrefix => $"lib{_id}:";
@@ -101,6 +101,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default) => new(
         new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
         libraryPrefix => MoveCache(name, libraryPrefix, durable));
+
+    public static async Task ClearNodeListAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+        await mux.GetDatabase().KeyDeleteAsync(NodeList);
+    }
 
     /// <summary>Writes the server's data to its disk, which is what it keeps through <see cref="LoseUnsavedWritesAsync"/>.</summary>
     public static async Task SaveAsync(string endpoint)
@@ -190,11 +196,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task<InitResult> EnableAsync()
     {
         // The first state is written under a lease of its own, so no node may hold the group's lease then.
-        foreach (var node in _nodes)
-        {
-            await node.KeyMove!.ReleaseLeaseAsync(Group);
-        }
-
+        await ReleaseLeaseAsync();
         var result = await LeaderNode.Runtime!.Store.EnableInstanceMoveAsync(Group, Ct);
         await ApplyAsync();
         return result;
@@ -244,6 +246,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             await UntilAsync(async () => await connection.GetDatabase().PingAsync() >= TimeSpan.Zero, "the connection answers");
         }
     }
+
+    public IKeyMoveOperations OperationsOf(int node) => _providers[node].GetRequiredService<IKeyMoveOperations>();
 
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
@@ -360,11 +364,34 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return held;
     }
 
+    /// <summary>The group's control record on one of the two servers, with the database that adds the key prefix of that server.</summary>
+    public (IDatabase Db, RedisKey Key) ControlRecord(RecordSide side)
+    {
+        var placement = LeaderNode.InstanceParts!.Placement;
+        return (placement.Claim(side).Db, placement.Control(side, Group).Should().ContainSingle().Which.Key);
+    }
+
+    /// <summary>Has each node give the leader lease up, so that any of them can take it.</summary>
+    public async Task ReleaseLeaseAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            await node.KeyMove!.ReleaseLeaseAsync(Group);
+        }
+    }
+
     /// <summary>Deletes the state record, as a lost destination write would.</summary>
     public async Task DropStateAsync()
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         (await dst.GetDatabase().KeyDeleteAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group))).Should().BeTrue();
+    }
+
+    /// <summary>The state record as it stands, for <see cref="RestoreStateAsync"/>.</summary>
+    public async Task<HashEntry[]> CopyStateAsync()
+    {
+        var (destination, key) = LeaderNode.InstanceParts!.Placement.State(Group);
+        return await destination.HashGetAllAsync(key);
     }
 
     public async Task RestoreStateAsync(HashEntry[] held)
@@ -578,6 +605,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return [(await source.HashGetAsync(sourceKey, "im:" + Group)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Group)).ToString()];
     }
 
+    /// <summary>Writes the group's instance claim on the source and its mirror on the destination, or deletes the one that is null.</summary>
+    public async Task PutClaimsAsync(string? source, string? mirror)
+    {
+        var (src, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        var (dst, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
+        await PutAsync(src, sourceKey, "im:" + Group, source);
+        await PutAsync(dst, destinationKey, "imd:" + Group, mirror);
+
+        static Task PutAsync(IDatabase database, RedisKey key, string field, string? value) =>
+            value is null ? database.HashDeleteAsync(key, field) : database.HashSetAsync(key, field, value);
+    }
+
     /// <summary>Opens the source claim of another group of the application, which keeps the replica modes stored until <see cref="CloseOtherClaimAsync"/>.</summary>
     public async Task OpenOtherClaimAsync()
     {
@@ -741,12 +780,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             node.Groups.Exit(Group);
         }
-    }
-
-    private static async Task ClearNodeListAsync(string endpoint)
-    {
-        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
-        await mux.GetDatabase().KeyDeleteAsync(NodeList);
     }
 
     private static bool At(StateRecord state, string target, string direction) =>

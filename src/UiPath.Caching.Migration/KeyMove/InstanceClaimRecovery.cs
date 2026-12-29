@@ -96,6 +96,10 @@ internal sealed class InstanceClaimRecovery(
     private static bool ReleasedOff(StateRecord state, string token, long epoch, string cert) =>
         state is { Durable: true, State: KeyMoveStates.Off } && state.Claim == token && state.Ep == epoch && state.Release == $"{token}:{cert}";
 
+    // The state that certified the claim was lost, and the one rebuilt in its place has a later epoch and ends the claim under it.
+    private static bool RebuiltOff(StateRecord state, string token, long certified) =>
+        state.Field(StateFields.RebuildIdentity) == state.Id && state.Ep > certified && ReleasedOff(state, token, state.Ep, $"{state.Ep}:{KeyMoveStates.Off}");
+
     private static bool IsPendingFor(ClaimValue? value, string token) =>
         value is { Status: ClaimGrammar.Pending } && value.Token == token;
 
@@ -371,7 +375,7 @@ internal sealed class InstanceClaimRecovery(
         if (!swept)
         {
             // A certificate can survive a failed DURABLE write. Release requires the matching published state.
-            if (state is not null && ReleasedOff(state, field.Token, certEp, field.Cert))
+            if (state is not null && (ReleasedOff(state, field.Token, certEp, field.Cert) || RebuiltOff(state, field.Token, certEp)))
             {
                 await CertifyFromStateAsync(group, field.Token, state, cancellationToken).ConfigureAwait(false);
             }

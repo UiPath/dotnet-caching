@@ -38,6 +38,16 @@ public interface IKeyMoveOperations
     /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
     Task<KeyMoveEnableResult> ForceInitializeAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default);
 
+    /// <summary>Rebuilds the lost or rolled back state record of a group from the control records that survive, holds the group there, and records the operator and the reason.</summary>
+    /// <remarks>
+    /// The stage and the caches come from the records alone; the values are not touched. The answer is <see cref="KeyMoveRebuildResult.Refused"/>, with the reason in a <c>rebuild_refused</c> alert, when the records disagree, a node knows a later stage than they show, or nothing that survives shows the claim of the group or whether its abandon had ended.
+    /// The hold is the one <see cref="HoldAsync"/> sets: it keeps the group at the rebuilt stage until <see cref="ResumeAsync"/>, and a step back to the in-place keys still runs.
+    /// </remarks>
+    /// <param name="confirm">The exact text <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/> returns for <see cref="KeyMoveApprovalKinds.RebuildState"/>.</param>
+    /// <exception cref="ArgumentException">The group is not a key move group of this application, the confirm text is not the one the command needs, or the operator or reason is empty.</exception>
+    /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
+    Task<KeyMoveRebuildResult> RebuildStateAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default);
+
     /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>
     /// <param name="reason">Why, as it appears in the status and the alerts.</param>
     /// <returns>False when the group has no state.</returns>

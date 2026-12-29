@@ -225,6 +225,10 @@ internal sealed class RouterMoveClaim(
     public Task<ClaimOutcome> ReleaseIdleAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         WriteAsync(fence, () => store.IdleAsync(Field(group), token), cancellationToken);
 
+    /// <summary>The group's claim whatever token it holds; null when there is none.</summary>
+    public async Task<ClaimValue?> ReadAsync(string group, CancellationToken cancellationToken) =>
+        ClaimGrammar.Parse(await store.ReadFieldAsync(Field(group), cancellationToken).ConfigureAwait(false));
+
     public async Task<ClaimStatus> StatusAsync(string group, string token, CancellationToken cancellationToken)
     {
         try
