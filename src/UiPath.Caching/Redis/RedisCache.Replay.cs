@@ -6,6 +6,7 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisCache : IReplayTier
 {
     // ARGV: operation, write stamp, guard (ms), TTL (ms, 0 for none), bytes to store, inner bytes of a set. Answers 1 written, 2 lost, 3 same.
+    // The hex stamp is read in two halves: Redis on Windows, which Azure Cache for Redis runs, reads at most 32 bits with a base of 16.
     internal const string ReplayScript = """
         local OFFSET = 140737488355328
         local function stampOf(v)
@@ -15,7 +16,7 @@ internal sealed partial class RedisCache : IReplayTier
             if not colon then return nil end
             local digits = string.sub(v, colon + 1, colon + 12)
             if #digits < 12 or not string.find(digits, '^%x+$') then return nil end
-            local n = tonumber(digits, 16)
+            local n = tonumber(string.sub(digits, 1, 6), 16) * 16777216 + tonumber(string.sub(digits, 7), 16)
             if n < OFFSET then return nil end
             return n - OFFSET, nil
           end

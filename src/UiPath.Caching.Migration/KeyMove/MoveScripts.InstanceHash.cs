@@ -30,7 +30,7 @@ internal sealed partial class MoveScripts
             local h = redis.sha1hex(#entries[i] .. ':' .. entries[i] .. #entries[i + 1] .. ':' .. entries[i + 1])
             for w = 1, 5 do words[w] = (words[w] + tonumber(string.sub(h, w * 8 - 7, w * 8), 16)) % 4294967296 end
           end
-          return string.format('h2:%d:%08x%08x%08x%08x%08x', #entries / 2, words[1], words[2], words[3], words[4], words[5])
+          return string.format('h2:%.0f:%08x%08x%08x%08x%08x', #entries / 2, words[1], words[2], words[3], words[4], words[5])
         end
         local function digest_count(digest)
           if type(digest) ~= 'string' then return 0 end

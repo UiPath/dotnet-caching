@@ -69,6 +69,18 @@ public sealed class SideProbeSafetyTests(RedisContainerFixture fixture)
         side.ScannedDatabases.Should().Equal(5, 5, 5);
     }
 
+    [Fact]
+    public async Task A_server_before_6_2_that_reads_NOMKSTREAM_as_an_id_has_streams()
+    {
+        var side = new FakeSide(new FakePrimary(A));
+        side.KeyCommandFaults["XADD"] = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR Invalid stream ID specified as stream command argument");
+
+        var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", timeProvider: new ManualTimeProvider(DateTimeOffset.UnixEpoch), cancellationToken: TestContext.Current.CancellationToken);
+
+        caps.Streams.Should().BeTrue();
+        caps.Denied.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("TYPE", "LOADING")]
     [InlineData("TYPE", "BUSY")]
