@@ -313,6 +313,41 @@ public sealed class InstanceInventoryScopeTests
         inventory.Invalid.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task The_mark_of_a_server_is_a_library_key_that_blocks_no_start(bool source, bool tagged)
+    {
+        var prefix = tagged ? "{app}:" : AppPrefix;
+        var names = new MoveKeyNames(prefix, Library, cluster: tagged);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [names.Mark.Prepend(prefix)] = "hash" };
+
+        var inventory = await ReadAsync(primary, source ? RecordSide.Src : RecordSide.Dst, connectorPrefix: prefix, claimKey: source ? null : "lib:mx:{mine}");
+
+        inventory.Invalid.Should().Be(0);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.UnclaimedLeftovers.Count.Should().Be(0);
+        inventory.Classes.Should().ContainSingle().Which.Should().Be(new KeyValuePair<InstanceKeyClass, long>(InstanceKeyClass.Claim, 1));
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("lib:mg:mark", "string")]
+    [InlineData("lib:mg:mark2", "hash")]
+    [InlineData("lib:mg:{mark}:x", "hash")]
+    public async Task A_key_that_only_resembles_the_mark_still_counts(string name, string type)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + name] = type };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, claimKey: "lib:mx:{mine}");
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().NotBeNull();
+    }
+
     [Fact]
     public async Task An_allowed_key_is_compared_by_bytes_so_a_key_that_is_not_utf8_is_never_taken_for_it()
     {

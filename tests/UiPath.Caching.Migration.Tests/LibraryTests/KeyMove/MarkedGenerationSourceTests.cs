@@ -1,0 +1,243 @@
+using System.Net;
+using StackExchange.Redis;
+using UiPath.Caching.Migration.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+
+/// <summary>The generation read from the mark: the run id and the id of the mark, and unknown for anything the bracket cannot show.</summary>
+public sealed class MarkedGenerationSourceTests
+{
+    private const string Group = "g1";
+
+    private readonly ManualTimeProvider _time = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task The_generation_is_the_run_id_and_the_id_of_the_mark_inside_one_bracket()
+    {
+        var server = new FakeMarkServer(_time);
+
+        var generation = await Source(server).ReadAsync(RecordSide.Dst, Ct);
+
+        generation.Should().Be(new ServerGeneration("run1", server.Id!));
+        server.Commands.Should().Equal("OWNER", "CLIENT ID", "INFO server", "RAISE", "CLIENT ID", "INFO server", "ROLE", "OWNER");
+        generation!.Value.ReplicationId.Should().MatchRegex("^m[0-9a-f]{32}$", "the stored texts split on : | , and #");
+        generation.Value.Includes("run1", server.Id!).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_healthy_server_reads_the_same_from_every_node()
+    {
+        var server = new FakeMarkServer(_time);
+
+        var first = await Source(server, "n1").ReadAsync(RecordSide.Dst, Ct);
+        _time.Advance(TimeSpan.FromSeconds(9));
+
+        (await Source(server, "n2").ReadAsync(RecordSide.Dst, Ct)).Should().Be(first).And.NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_gap_in_the_raises_reads_as_another_generation()
+    {
+        var server = new FakeMarkServer(_time);
+        var source = Source(server);
+
+        var first = await source.ReadAsync(RecordSide.Dst, Ct);
+        _time.Advance(TimeSpan.FromSeconds(11));
+
+        (await source.ReadAsync(RecordSide.Dst, Ct)).Should().NotBeNull().And.NotBe(first);
+    }
+
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("restart")]
+    [InlineData("owner moved")]
+    [InlineData("no owner")]
+    [InlineData("replica")]
+    public async Task A_change_inside_the_bracket_is_unknown(string change)
+    {
+        var server = new FakeMarkServer(_time);
+        server.Before = command =>
+        {
+            if (command == "RAISE")
+            {
+                Change(server, change);
+            }
+        };
+
+        (await Source(server).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("OWNER")]
+    [InlineData("CLIENT ID")]
+    [InlineData("INFO server")]
+    [InlineData("RAISE")]
+    public async Task A_command_that_is_refused_or_times_out_is_unknown(string failing)
+    {
+        foreach (Exception fault in new Exception[] { Refusal(), new TimeoutException(), new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"), new RedisCommandException("admin mode") })
+        {
+            var server = new FakeMarkServer(_time) { Before = command => ThrowOn(command == failing, fault) };
+
+            (await Source(server).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task A_server_that_names_no_run_id_is_unknown_and_gets_no_mark()
+    {
+        var server = new FakeMarkServer(_time, runId: string.Empty);
+
+        (await Source(server).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
+        server.Raises.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("master", true)]
+    [InlineData("slave", false)]
+    public async Task INFO_gives_the_role_when_ROLE_is_refused(string role, bool known)
+    {
+        var server = new FakeMarkServer(_time) { InfoRole = role, Before = command => ThrowOn(command == "ROLE", Refusal()) };
+
+        (await Source(server).ReadAsync(RecordSide.Dst, Ct)).HasValue.Should().Be(known);
+    }
+
+    [Fact]
+    public async Task A_receipt_is_written_with_the_last_raise_and_names_the_expected_mark()
+    {
+        var server = new FakeMarkServer(_time);
+        var source = Source(server);
+        var expected = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        server.Commands.Clear();
+
+        var first = await source.TakeReceiptAsync(RecordSide.Dst, Group, expected, Ct);
+        var other = await source.TakeReceiptAsync(RecordSide.Dst, "g2", expected, Ct);
+        var second = await source.TakeReceiptAsync(RecordSide.Dst, Group, expected, Ct);
+
+        first!.Id.Should().Be(expected.ReplicationId);
+        first.Field.Should().Be("p:n1:g1");
+        second!.Token.Should().NotBe(first.Token);
+        server.Fields[first.Field].Should().Be(second.Token, "a new receipt replaces the last one of the node and the group");
+        server.Fields[other!.Field].Should().Be(other.Token, "the receipts of two groups are apart");
+        server.Commands.Take(8).Should().Equal("OWNER", "CLIENT ID", "INFO server", "RAISE", "CLIENT ID", "INFO server", "ROLE", "OWNER");
+    }
+
+    [Theory]
+    [InlineData("id")]
+    [InlineData("run")]
+    [InlineData("reconnect")]
+    [InlineData("restart")]
+    [InlineData("owner moved")]
+    public async Task No_receipt_is_given_for_a_generation_that_is_not_the_expected_one_or_not_shown(string change)
+    {
+        var server = new FakeMarkServer(_time);
+        var source = Source(server);
+        var expected = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        expected = change switch
+        {
+            "id" => expected with { ReplicationId = "m" + new string('f', 32) },
+            "run" => expected with { RunId = "run0" },
+            _ => expected,
+        };
+        server.Before = command =>
+        {
+            if (command == "RAISE")
+            {
+                Change(server, change);
+            }
+        };
+
+        (await source.TakeReceiptAsync(RecordSide.Dst, Group, expected, Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_receipt_is_refused_after_a_gap()
+    {
+        var server = new FakeMarkServer(_time);
+        var source = Source(server);
+        var expected = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        _time.Advance(TimeSpan.FromSeconds(11));
+
+        (await source.TakeReceiptAsync(RecordSide.Dst, Group, expected, Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task The_owner_of_the_mark_reads_as_the_generation_of_the_side_whatever_address_names_it()
+    {
+        var server = new FakeMarkServer(_time) { Type = ServerType.Cluster };
+        var entry = new FakeMarkServer(_time, host: "entry") { Type = ServerType.Cluster };
+        var source = Source(server);
+
+        var side = await source.ReadAsync(RecordSide.Dst, Ct);
+
+        (await source.ReadPrimaryAsync(RecordSide.Dst, server.Server, Ct)).Should().Be(side).And.NotBeNull();
+        (await source.ReadPrimaryAsync(RecordSide.Dst, entry.Server, Ct)).Should().Be(side, "its run id says that it is the owner");
+    }
+
+    [Fact]
+    public async Task Another_primary_of_a_cluster_has_no_mark_and_is_never_part_of_the_side()
+    {
+        var server = new FakeMarkServer(_time) { Type = ServerType.Cluster };
+        var other = new FakeMarkServer(_time, "run2") { Type = ServerType.Cluster };
+        var source = Source(server);
+
+        var generation = await source.ReadPrimaryAsync(RecordSide.Dst, other.Server, Ct);
+
+        generation.Should().Be(new ServerGeneration("run2", MarkedGenerationSource.NoMark));
+        other.Raises.Should().Be(0);
+        (await source.ReadAsync(RecordSide.Dst, Ct))!.Value.Includes("run2", MarkedGenerationSource.NoMark).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("replica")]
+    [InlineData("refused")]
+    [InlineData("side unknown")]
+    public async Task A_primary_that_cannot_be_shown_is_unknown(string reason)
+    {
+        var server = new FakeMarkServer(_time) { Type = ServerType.Cluster, Before = _ => ThrowOn(reason == "side unknown", new TimeoutException()) };
+        var other = new FakeMarkServer(_time, "run2")
+        {
+            Type = reason == "standalone" ? ServerType.Standalone : ServerType.Cluster,
+            Role = reason == "replica" ? FakeRoles.Unknown() : FakeRoles.Master(1),
+            Before = _ => ThrowOn(reason == "refused", Refusal()),
+        };
+
+        (await Source(server).ReadPrimaryAsync(RecordSide.Dst, other.Server, Ct)).Should().BeNull();
+    }
+
+    private static void Change(FakeMarkServer server, string change)
+    {
+        switch (change)
+        {
+            case "reconnect":
+                server.ClientId++;
+                break;
+            case "restart":
+                server.RunId = "run2";
+                break;
+            case "owner moved":
+                server.Owner = new DnsEndPoint("other", 6379);
+                break;
+            case "no owner":
+                server.Owner = null;
+                break;
+            case "replica":
+                server.Role = FakeRoles.Unknown();
+                break;
+        }
+    }
+
+    private static void ThrowOn(bool fails, Exception fault)
+    {
+        if (fails)
+        {
+            throw fault;
+        }
+    }
+
+    private static RedisServerException Refusal() => new(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM this user has no permissions to run the command");
+
+    private MarkedGenerationSource Source(FakeMarkServer server, string node = "n1") => new(_ => server.Mark, node, _time);
+}
