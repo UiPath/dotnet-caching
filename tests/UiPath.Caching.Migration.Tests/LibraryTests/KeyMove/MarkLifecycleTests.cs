@@ -2,7 +2,7 @@ using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-/// <summary>The end of the last instance move removes the marks of both servers.</summary>
+/// <summary>The end of the last instance move sets an expiry on the marks of both servers, and deletes none: a next move may have read them.</summary>
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
 public sealed class MarkLifecycleTests(TwoServerFixture fixture)
@@ -14,7 +14,7 @@ public sealed class MarkLifecycleTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_marks_go_with_the_last_move_and_stay_while_another_one_is_open(bool onSource)
+    public async Task The_marks_expire_with_the_last_move_and_not_while_another_one_is_open(bool onSource)
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var kit = rk.Kit;
@@ -29,17 +29,17 @@ public sealed class MarkLifecycleTests(TwoServerFixture fixture)
 
         (await steps.ReleaseIdleAsync(kit.Group, InstanceRecoveryKit.Token, null, Ct)).Should().Be(ClaimOutcome.Done);
 
-        (await CountAsync(marks)).Should().Be(2);
+        (await ExpiringAsync(kit)).Should().Equal(false, false);
 
         await kit.RawSrc.HashSetAsync(rk.SrcClaimKey, "im:" + second, other);
         await kit.RawDst.HashSetAsync(rk.DstClaimKey, "imd:" + second, other);
         (await steps.ReleaseIdleAsync(second, SecondToken, null, Ct)).Should().Be(ClaimOutcome.Done);
 
-        (await CountAsync(marks)).Should().Be(0);
+        (await ExpiringAsync(kit)).Should().Equal(true, true);
     }
 
     [Fact]
-    public async Task A_pend_that_is_given_back_removes_the_marks()
+    public async Task A_pend_that_is_given_back_lets_the_marks_expire()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         await rk.Kit.SeedAsync();
@@ -49,11 +49,11 @@ public sealed class MarkLifecycleTests(TwoServerFixture fixture)
 
         (await Steps(rk, marks).ReleasePendAsync(rk.Kit.Group, InstanceRecoveryKit.Token, Ct)).Should().BeTrue();
 
-        (await CountAsync(marks)).Should().Be(0);
+        (await ExpiringAsync(rk.Kit)).Should().Equal(true, true);
     }
 
     [Fact]
-    public async Task The_upkeep_of_a_settled_claim_leaves_the_mark_to_the_reads_of_the_next_start()
+    public async Task The_upkeep_of_a_settled_claim_sets_no_expiry()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var marks = Marks(rk.Kit);
@@ -61,11 +61,24 @@ public sealed class MarkLifecycleTests(TwoServerFixture fixture)
 
         await Steps(rk, marks).RemoveReplicaModesAsync(rk.Kit.Group, Ct);
 
-        (await CountAsync(marks)).Should().Be(2);
-        foreach (var mark in marks)
-        {
-            await mark.RemoveAsync(Ct);
-        }
+        (await ExpiringAsync(rk.Kit)).Should().Equal(false, false);
+    }
+
+    [Fact]
+    public async Task A_next_move_that_read_the_mark_before_the_last_one_ended_keeps_its_generation()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        await rk.Kit.SeedAsync();
+        var marks = Marks(rk.Kit);
+        IGenerationSource next = new MarkedGenerationSource(side => marks[side == RecordSide.Src ? 0 : 1], "n1", rk.Kit.Time);
+        (await rk.SeedPendAsync(rk.Kit.Group, InstanceRecoveryKit.Token, "inst", null, Ct)).Should().Be(ClaimOutcome.Done);
+        var before = await next.ReadPairAsync(Ct);
+
+        (await Steps(rk, marks).ReleaseIdleAsync(rk.Kit.Group, InstanceRecoveryKit.Token, null, Ct)).Should().Be(ClaimOutcome.Done);
+
+        (await ExpiringAsync(rk.Kit)).Should().Equal(true, true);
+        (await next.ReadPairAsync(Ct)).Should().Be(before).And.NotBeNull();
+        (await ExpiringAsync(rk.Kit)).Should().Equal(false, false);
     }
 
     private static MarkRecord[] Marks(TwoServerKit kit) =>
@@ -78,13 +91,22 @@ public sealed class MarkLifecycleTests(TwoServerFixture fixture)
     {
         foreach (var mark in marks)
         {
-            (await mark.RaiseAsync("run1", null, null, Ct)).Should().NotBeNull();
+            var owner = await mark.OwnerAsync(Ct);
+            (await mark.RaiseAsync(owner!, "run1", null, Ct)).Should().NotBeNull();
         }
     }
 
-    private static async Task<int> CountAsync(MarkRecord[] marks)
+    // Per side, whether the mark has the expiry of one hour; null when it is gone.
+    private static async Task<bool?[]> ExpiringAsync(TwoServerKit kit)
     {
-        var times = await Task.WhenAll(marks.Select(mark => mark.RaisedAtAsync(Ct)));
-        return times.Count(time => !time.IsNull);
+        var states = new List<bool?>();
+        foreach (var (database, side) in new[] { (kit.RawSrc, RecordSide.Src), (kit.RawDst, RecordSide.Dst) })
+        {
+            var key = kit.Placement.Names(side).Mark;
+            var life = await database.KeyTimeToLiveAsync(key);
+            states.Add(await database.KeyExistsAsync(key) ? life is { } left && left > TimeSpan.FromMinutes(59) && left <= TimeSpan.FromHours(1) : null);
+        }
+
+        return [.. states];
     }
 }

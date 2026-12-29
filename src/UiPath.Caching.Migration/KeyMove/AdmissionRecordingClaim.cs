@@ -11,7 +11,7 @@ internal sealed class AdmissionRecordingClaim(
     IAcquisitionTokens? guard = null,
     IReplicaModes? modes = null) : IInstanceClaimSteps
 {
-    /// <summary>The marks of both sides, which the end of the last move removes; none where no mark is used.</summary>
+    /// <summary>The marks of both sides, which expire after the end of the last move; none where no mark is used.</summary>
     public IReadOnlyList<MarkRecord> Marks { get; init; } = [];
 
     public bool BindsPublication => inner.BindsPublication;
@@ -96,7 +96,7 @@ internal sealed class AdmissionRecordingClaim(
         var released = await inner.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
         if (released)
         {
-            await RemoveRecordsAsync(group, cancellationToken).ConfigureAwait(false);
+            await ClearModesAndExpireMarksAsync(group, cancellationToken).ConfigureAwait(false);
         }
 
         return released;
@@ -120,14 +120,14 @@ internal sealed class AdmissionRecordingClaim(
                 alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"the baselines could not be removed: {ex.GetType().Name}");
             }
 
-            await RemoveRecordsAsync(group, cancellationToken).ConfigureAwait(false);
+            await ClearModesAndExpireMarksAsync(group, cancellationToken).ConfigureAwait(false);
         }
 
         return outcome;
     }
 
-    // The marks go only here, not with every pass over a settled claim: a mark removed while a next start reads its evidence would look like a failover.
-    private async Task RemoveRecordsAsync(string group, CancellationToken cancellationToken)
+    // The marks are not deleted: the next move can pend after this check, and a mark that it already read must stay.
+    private async Task ClearModesAndExpireMarksAsync(string group, CancellationToken cancellationToken)
     {
         if (!await ClearModesAsync(group, cancellationToken).ConfigureAwait(false))
         {
@@ -138,11 +138,11 @@ internal sealed class AdmissionRecordingClaim(
         {
             try
             {
-                await mark.RemoveAsync(cancellationToken).ConfigureAwait(false);
+                await mark.ExpireAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
             {
-                alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"a mark could not be removed: {ex.GetType().Name}");
+                alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"a mark could not get its expiry: {ex.GetType().Name}");
             }
         }
     }

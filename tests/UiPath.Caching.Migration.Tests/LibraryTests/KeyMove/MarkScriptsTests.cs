@@ -1,6 +1,7 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Migration.KeyMove;
+using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
@@ -75,6 +76,7 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
     [InlineData("g", "")]
     [InlineData("g", "m-")]
     [InlineData("g", "m0123456789abcdef:123456789abcdef0")]
+    [InlineData("g", "m0123456789ABCDEF0123456789ABCDEF")]
     public async Task A_field_that_is_missing_or_unreadable_makes_a_new_id(string field, string? text)
     {
         await using var kit = await Kit.CreateAsync(fixture);
@@ -122,6 +124,120 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
         (await kit.CheckAsync(sameId ? raise.Id : "m" + new string('0', 32), Receipt, token)).Should().Be(-6);
 
         (await kit.CheckAsync(raise.Id, Receipt, "token")).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("-11000")]
+    [InlineData("20000")]
+    [InlineData("x")]
+    [InlineData("nan")]
+    [InlineData(null)]
+    public async Task A_receipt_of_a_mark_that_nobody_raised_in_time_is_refused_for_good(string? age)
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        var raise = await kit.RaiseAsync("run1", Receipt, "token");
+        _ = age is null
+            ? await kit.Db.HashDeleteAsync(kit.Key, "t")
+            : await kit.Db.HashSetAsync(kit.Key, "t", long.TryParse(age, out var offset) ? (long)raise.RaisedAt + offset : age);
+
+        (await kit.CheckAsync(raise.Id, Receipt, "token")).Should().Be(-6);
+
+        await kit.Db.HashSetAsync(kit.Key, "t", raise.RaisedAt);
+        (await kit.CheckAsync(raise.Id, Receipt, "token")).Should().Be(-6, "a refused receipt does not come back");
+    }
+
+    [Theory]
+    [InlineData(-7_000)]
+    [InlineData(7_000)]
+    public async Task A_receipt_passes_while_the_mark_is_within_ten_seconds(int offset)
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        var raise = await kit.RaiseAsync("run1", Receipt, "token");
+        await kit.Db.HashSetAsync(kit.Key, "t", (long)raise.RaisedAt + offset);
+
+        (await kit.CheckAsync(raise.Id, Receipt, "token")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task The_mark_lands_under_the_prefix_and_in_the_database_of_the_connection()
+    {
+        await using var kit = await Kit.CreateAsync(fixture, database: 3);
+
+        var generation = await kit.Source("n1").ReadAsync(RecordSide.Dst, Ct);
+
+        var physical = kit.Prefix + "lib:mg:mark";
+        (await kit.Mux.GetDatabase(3).HashGetAsync(physical, "g")).Should().Be(generation!.Value.ReplicationId);
+        (await kit.Mux.GetDatabase(0).KeyExistsAsync(physical)).Should().BeFalse();
+        (await kit.Mux.GetDatabase(3).KeyExistsAsync("lib:mg:mark")).Should().BeFalse();
+        (await kit.Record.RaisedAtAsync(Ct)).IsNull.Should().BeFalse("the look reads the same key");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_read_after_the_end_of_a_move_keeps_the_id_and_removes_the_expiry(bool receipt)
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        var source = kit.Source("n1");
+        var generation = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        await kit.Record.ExpireAsync(Ct);
+        (await kit.Db.KeyTimeToLiveAsync(kit.Key)).Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+
+        if (receipt)
+        {
+            (await source.TakeReceiptAsync(RecordSide.Dst, "g1", generation, Ct)).Should().NotBeNull();
+        }
+        else
+        {
+            (await source.ReadAsync(RecordSide.Dst, Ct)).Should().Be(generation);
+        }
+
+        (await kit.Db.HashGetAsync(kit.Key, "g")).Should().Be(generation.ReplicationId);
+        (await kit.Db.KeyTimeToLiveAsync(kit.Key)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(-3_000, true)]
+    [InlineData(-11_000, false)]
+    public async Task A_raise_of_a_ticker_keeps_the_expiry_with_the_old_id_and_with_a_new_one(int offset, bool kept)
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        var source = kit.Source("n1");
+        var generation = (await source.ReadAsync(RecordSide.Dst, Ct))!.Value;
+        var seen = (long)await kit.Record.RaisedAtAsync(Ct) + offset;
+        await kit.Db.HashSetAsync(kit.Key, "t", seen);
+        await kit.Record.ExpireAsync(Ct);
+
+        var raisedAt = await source.RaiseSeenAsync(RecordSide.Dst, seen, Ct);
+
+        ((long)raisedAt!.Value).Should().BeGreaterThan(seen);
+        (await kit.Db.HashGetAsync(kit.Key, "g") == generation.ReplicationId).Should().Be(kept);
+        (await kit.Db.KeyTimeToLiveAsync(kit.Key)).Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_raise_of_a_ticker_writes_nothing_when_the_mark_is_gone_or_another_one_raised_it(bool gone)
+    {
+        await using var kit = await Kit.CreateAsync(fixture);
+        await kit.Source("n0").ReadAsync(RecordSide.Dst, Ct);
+        var raisedAt = await kit.Record.RaisedAtAsync(Ct);
+        await kit.Db.HashSetAsync(kit.Key, "t", (long)raisedAt - 3_000);
+        var tickers = new List<MarkTicker>();
+        var between = Task.CompletedTask;
+        var slow = kit.Source("n1", beforeRaise: () => between = gone ? kit.Db.KeyDeleteAsync(kit.Key) : tickers[1].TickAsync(0, Ct));
+        tickers.Add(new MarkTicker(slow, [RecordSide.Dst], () => true, new ManualTimeProvider()));
+        tickers.Add(new MarkTicker(kit.Source("n2"), [RecordSide.Dst], () => true, new ManualTimeProvider()));
+        await tickers[0].TickAsync(0, Ct);
+        await tickers[1].TickAsync(0, Ct);
+
+        await tickers[0].TickAsync(0, Ct);
+        await between;
+
+        var after = await kit.Record.RaisedAtAsync(Ct);
+        after.Should().Be(gone ? RedisValue.Null : kit.LastEval[1]);
+        kit.LastEval.Should().Equal(RedisValue.EmptyString, gone ? RedisValue.EmptyString : after, 0);
     }
 
     [Fact]
@@ -191,14 +307,16 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
 
     private sealed class Kit : IAsyncDisposable
     {
-        private Kit(ConnectionMultiplexer mux)
+        private Kit(ConnectionMultiplexer mux, int database)
         {
             Mux = mux;
-            Db = mux.GetDatabase().WithKeyPrefix($"k{Guid.NewGuid():N}:");
+            Db = mux.GetDatabase(database).WithKeyPrefix(Prefix);
             Record = new MarkRecord(Db, Key);
         }
 
         public ConnectionMultiplexer Mux { get; }
+
+        public string Prefix { get; } = $"k{Guid.NewGuid():N}:";
 
         public IDatabase Db { get; }
 
@@ -206,16 +324,21 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
 
         public MarkRecord Record { get; }
 
-        public static async Task<Kit> CreateAsync(TwoServerFixture fixture)
+        /// <summary>The reply of the last raise that a source with a hook sent.</summary>
+        public RedisValue[] LastEval { get; private set; } = [];
+
+        public static async Task<Kit> CreateAsync(TwoServerFixture fixture, int database = 0)
         {
             Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
-            return new Kit(await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true"));
+            return new Kit(await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true"), database);
         }
 
-        public MarkedGenerationSource Source(string node) => new(_ => Record, node, new ManualTimeProvider());
+        /// <summary>A source of one node; the hook ends before its raise is sent.</summary>
+        public MarkedGenerationSource Source(string node, Func<Task>? beforeRaise = null) =>
+            new(_ => beforeRaise is null ? Record : new MarkRecord(Hooked(beforeRaise), Key), node, new ManualTimeProvider());
 
         public async Task<MarkRaise> RaiseAsync(string runId, string? field = null, string? token = null) =>
-            (await Record.RaiseAsync(runId, field, token, Ct))!.Value;
+            (await Record.RaiseAsync(Mux.GetServers().Single(), runId, field is null ? null : new MarkReceipt(string.Empty, field, token!), Ct))!.Value;
 
         public async Task<long> CheckAsync(string id, string field, string token) =>
             (long)await Db.ScriptEvaluateAsync(Guarded, [Key], [id, field, token]);
@@ -227,6 +350,22 @@ public sealed class MarkScriptsTests(TwoServerFixture fixture)
         {
             await Db.KeyDeleteAsync(Key);
             await Mux.DisposeAsync();
+        }
+
+        private IDatabase Hooked(Func<Task> beforeRaise)
+        {
+            var server = InterceptingProxy.Wrap(Mux.GetServers().Single(), (method, args) =>
+                method.Name == nameof(IServer.ExecuteAsync) && args is [int database, "EVAL", ICollection<object> call, CommandFlags flags] ? EvalAsync(database, call, flags) : InterceptingProxy.Proceed);
+            var connection = InterceptingProxy.Wrap<IConnectionMultiplexer>(Mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServer) ? server : InterceptingProxy.Proceed);
+            return InterceptingProxy.Wrap(Db, (method, _) => method.Name == "get_" + nameof(IDatabase.Multiplexer) ? connection : InterceptingProxy.Proceed);
+
+            async Task<RedisResult> EvalAsync(int database, ICollection<object> call, CommandFlags flags)
+            {
+                await beforeRaise();
+                var reply = await Mux.GetServers().Single().ExecuteAsync(database, "EVAL", call, flags);
+                LastEval = (RedisValue[])reply!;
+                return reply;
+            }
         }
     }
 }

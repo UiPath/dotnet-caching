@@ -32,16 +32,16 @@ internal sealed class MarkTicker(MarkedGenerationSource source, IReadOnlyList<Re
 
             var raisedAt = await source.RaisedAtAsync(sides[index], cancellationToken).ConfigureAwait(false);
 
-            // A missing mark is left to the next read of a generation, so no ticker brings back the one that the end of a move removed.
-            if (raisedAt.IsNull || raisedAt != _seen[index])
+            // A missing mark is left to the next read of a generation, so no ticker brings back one that is gone.
+            if (raisedAt.IsNullOrEmpty || raisedAt != _seen[index])
             {
                 _seen[index] = raisedAt;
                 return;
             }
 
-            if (await source.RaiseAsync(sides[index], cancellationToken).ConfigureAwait(false) is { } own)
+            if (await source.RaiseSeenAsync(sides[index], raisedAt, cancellationToken).ConfigureAwait(false) is { } now)
             {
-                _seen[index] = own;
+                _seen[index] = now;
             }
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)

@@ -73,7 +73,45 @@ public sealed class MarkTickerTests
         await RoundAsync(ticker);
         await RoundAsync(ticker);
 
-        server.Raises.Should().Be(0, "a ticker would bring back a mark that the end of the move removed");
+        server.Raises.Should().Be(0, "no ticker brings back a mark that is gone");
+    }
+
+    [Fact]
+    public async Task Two_tickers_that_saw_the_same_time_give_one_raise()
+    {
+        var server = new FakeMarkServer(_time);
+        List<MarkTicker> tickers = [Ticker(Source(server, "n1"), moving: true), Ticker(Source(server, "n2"), moving: true)];
+        await Source(server).ReadAsync(RecordSide.Dst, Ct);
+        await RoundAsync(tickers);
+        _time.Advance(MarkTicker.Interval);
+        var other = Task.CompletedTask;
+        OnceBefore(server, "RAISE", () => other = tickers[1].TickAsync(0, Ct));
+        var before = server.Writes;
+
+        await tickers[0].TickAsync(0, Ct);
+        await other;
+
+        (server.Writes - before).Should().Be(1);
+
+        // The first one remembers what the other wrote, so its next look is the one that raises.
+        _time.Advance(MarkTicker.Interval);
+        await tickers[0].TickAsync(0, Ct);
+        (server.Writes - before).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_mark_that_goes_between_the_look_and_the_raise_stays_gone()
+    {
+        var server = new FakeMarkServer(_time);
+        List<MarkTicker> ticker = [Ticker(Source(server), moving: true)];
+        await Source(server).ReadAsync(RecordSide.Dst, Ct);
+        await RoundAsync(ticker);
+        OnceBefore(server, "RAISE", server.Delete);
+
+        await RoundAsync(ticker);
+        await RoundAsync(ticker);
+
+        server.Fields.Should().BeEmpty();
     }
 
     [Theory]
@@ -150,10 +188,30 @@ public sealed class MarkTickerTests
         release.Set();
 
         await stop.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        server.Commands.Should().Equal("LOOK");
+        _time.PeriodicTimerCount(MarkTicker.Interval).Should().Be(0);
     }
 
     [Fact]
-    public async Task A_ticker_that_never_started_can_be_disposed() => await Ticker(Source(new FakeMarkServer(_time)), moving: true).DisposeAsync();
+    public async Task A_ticker_that_never_started_can_be_disposed()
+    {
+        var server = new FakeMarkServer(_time);
+        var ticker = Ticker(Source(server), moving: true);
+
+        await ticker.DisposeAsync();
+
+        server.Commands.Should().BeEmpty();
+        _time.HasTimers.Should().BeFalse();
+    }
+
+    private static void OnceBefore(FakeMarkServer server, string command, Action action) => server.Before = sent =>
+    {
+        if (sent == command)
+        {
+            server.Before = null;
+            action();
+        }
+    };
 
     // One look of every node, spread over the two seconds as nodes that started at different times.
     private async Task RoundAsync(List<MarkTicker> tickers)

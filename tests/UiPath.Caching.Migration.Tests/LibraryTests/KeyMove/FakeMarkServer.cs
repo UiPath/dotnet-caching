@@ -9,6 +9,8 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 internal sealed class FakeMarkServer
 {
     private const long Gap = 10_000;
+    private const int Database = 5;
+    private const string Prefix = "app:";
 
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, string> _mark = [];
@@ -28,6 +30,7 @@ internal sealed class FakeMarkServer
             (nameof(IServer.ExecuteAsync), ["CLIENT", object[] and ["ID"]]) => Answer("CLIENT ID", () => RedisResult.Create((RedisValue)ClientId)),
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["server"]]) => Answer("INFO server", () => RedisResult.Create((RedisValue)$"# Server\r\nredis_version:7.4.3\r\nrun_id:{RunId}\r\n")),
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["replication"]]) => Answer("INFO replication", () => RedisResult.Create((RedisValue)$"# Replication\r\nrole:{InfoRole}\r\n")),
+            (nameof(IServer.ExecuteAsync), [int database, "EVAL", ICollection<object> call, CommandFlags flags]) => Answer("RAISE", () => Raise(database, [.. call], flags)),
             (nameof(IServer.RoleAsync), _) => Answer("ROLE", () => Role),
             _ => InterceptingProxy.Proceed,
         });
@@ -35,10 +38,12 @@ internal sealed class FakeMarkServer
         multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => Equals(call.Arg<EndPoint>(), address) ? Server : Elsewhere(call.Arg<EndPoint>()));
         var database = Substitute.For<IDatabase>();
         database.Multiplexer.Returns(multiplexer);
+        database.Database.Returns(Database);
         var marked = InterceptingProxy.Wrap(database, (method, args) => (method.Name, args) switch
         {
             (nameof(IDatabase.IdentifyEndpointAsync), _) => Answer("OWNER", () => Owner),
-            (nameof(IDatabase.ScriptEvaluateAsync), [string, _, RedisValue[] values, CommandFlags flags]) => Answer("RAISE", () => Raise(values, flags)),
+            (nameof(IDatabase.ScriptEvaluateAsync), _) => Answer("ROUTED", () => RedisResult.Create([(RedisValue)("m" + new string('0', 32)), "1", 0])),
+            (nameof(IDatabase.ExecuteAsync), ["ECHO", ICollection<object> echoed, _]) => Task.FromResult(RedisResult.Create((RedisValue)(Prefix + echoed.Single()))),
             (nameof(IDatabase.HashGetAsync), _) => Answer("LOOK", () => (RedisValue)_mark.GetValueOrDefault("t")),
             _ => InterceptingProxy.Proceed,
         });
@@ -68,9 +73,14 @@ internal sealed class FakeMarkServer
 
     public int Raises => Commands.Count(command => command == "RAISE");
 
+    /// <summary>The raises that changed the mark.</summary>
+    public int Writes { get; private set; }
+
     public string? Id => _mark.GetValueOrDefault("g");
 
     public IReadOnlyDictionary<string, string> Fields => _mark;
+
+    public void Delete() => _mark.Clear();
 
     private static IServer Elsewhere(EndPoint endpoint)
     {
@@ -93,22 +103,32 @@ internal sealed class FakeMarkServer
         }
     }
 
-    private RedisResult Raise(RedisValue[] values, CommandFlags flags)
+    private RedisResult Raise(int database, object[] call, CommandFlags flags)
     {
         flags.Should().Be(CommandFlags.DemandMaster | CommandFlags.NoRedirect);
+        database.Should().Be(Database);
+        call[..3].Should().Equal(MarkScripts.Raise, 1, (RedisKey)(Prefix + "lib:mg:mark"));
+        var values = call[3..].Select(value => value.ToString()!).ToArray();
+        var at = _mark.GetValueOrDefault("t");
+        if (values[4].Length > 0 && values[4] != at)
+        {
+            return RedisResult.Create([RedisValue.EmptyString, at ?? string.Empty, 0]);
+        }
+
+        Writes++;
         var now = _clock.GetUtcNow().ToUnixTimeMilliseconds();
-        var kept = _mark.Count > 0 && _mark["r"] == values[0] && Math.Abs(now - long.Parse(_mark["t"], System.Globalization.CultureInfo.InvariantCulture)) <= Gap;
+        var kept = at is not null && _mark["r"] == values[0] && Math.Abs(now - long.Parse(at, System.Globalization.CultureInfo.InvariantCulture)) <= Gap;
         if (!kept)
         {
             _mark.Clear();
             _mark["g"] = "m" + (++_ids).ToString("x32", System.Globalization.CultureInfo.InvariantCulture);
-            _mark["r"] = values[0].ToString();
+            _mark["r"] = values[0];
         }
 
         _mark["t"] = now.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (values[2].ToString() is { Length: > 0 } field)
+        if (values[2].Length > 0)
         {
-            _mark[field] = values[3].ToString();
+            _mark[values[2]] = values[3];
         }
 
         return RedisResult.Create([(RedisValue)_mark["g"], _mark["t"], kept ? 0 : 1]);

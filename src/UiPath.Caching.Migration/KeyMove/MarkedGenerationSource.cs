@@ -11,7 +11,7 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
     private long _readAt = Never;
 
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken) =>
-        await ReadMarkedAsync(side, null, null, cancellationToken).ConfigureAwait(false);
+        await ReadMarkedAsync(side, null, cancellationToken).ConfigureAwait(false);
 
     /// <summary>The generation of one primary: that of the side for the owner of the mark, and its run id with <see cref="NoMark"/> for another primary of a cluster.</summary>
     public async Task<ServerGeneration?> ReadPrimaryAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
@@ -35,7 +35,7 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
     public async Task<MarkReceipt?> TakeReceiptAsync(RecordSide side, string group, ServerGeneration expected, CancellationToken cancellationToken)
     {
         var receipt = new MarkReceipt(expected.ReplicationId, $"p:{node}:{group}", MoveScripts.NewNonce());
-        return await ReadMarkedAsync(side, receipt.Field, receipt.Token, cancellationToken).ConfigureAwait(false) == expected ? receipt : null;
+        return await ReadMarkedAsync(side, receipt, cancellationToken).ConfigureAwait(false) == expected ? receipt : null;
     }
 
     /// <summary>Whether a generation was read in the last <paramref name="span"/>.</summary>
@@ -47,18 +47,22 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
 
     internal Task<RedisValue> RaisedAtAsync(RecordSide side, CancellationToken cancellationToken) => marks(side).RaisedAtAsync(cancellationToken);
 
-    /// <summary>Raises the mark for the ticker, which is no read of a generation; the stored time of the raise, or null when the bracket failed.</summary>
-    internal async Task<RedisValue?> RaiseAsync(RecordSide side, CancellationToken cancellationToken) =>
-        (await BracketAsync(marks(side), null, null, cancellationToken).ConfigureAwait(false))?.RaisedAt;
+    /// <summary>Raises the mark for the ticker, which is no read of a generation, if its time is still <paramref name="seen"/>. The time it has then, whoever raised it, or null when the bracket failed.</summary>
+    internal async Task<RedisValue?> RaiseSeenAsync(RecordSide side, RedisValue seen, CancellationToken cancellationToken)
+    {
+        var mark = marks(side);
+        return (await BracketAsync(mark, (owner, runId) => mark.RaiseSeenAsync(owner, runId, seen, cancellationToken), cancellationToken).ConfigureAwait(false))?.Raised;
+    }
 
-    // The raise between two reads of the connection and the process, all on the owner of the mark: only then did the raise reach the server that the run id names.
-    private static async Task<Marked?> BracketAsync(MarkRecord mark, string? field, string? token, CancellationToken cancellationToken)
+    // The raise between two reads of the connection and the process, all on the owner of the mark: only then is the mark that of the server that the run id names.
+    private static async Task<(string RunId, T Raised)?> BracketAsync<T>(MarkRecord mark, Func<IServer, string, Task<T?>> raise, CancellationToken cancellationToken)
+        where T : struct
     {
         try
         {
             if (await mark.OwnerAsync(cancellationToken).ConfigureAwait(false) is not { } owner ||
                 await ReadConnectionAsync(owner, cancellationToken).ConfigureAwait(false) is not { } before ||
-                await mark.RaiseAsync(before.RunId, field, token, cancellationToken).ConfigureAwait(false) is not { } raise)
+                await raise(owner, before.RunId).ConfigureAwait(false) is not { } raised)
             {
                 return null;
             }
@@ -66,7 +70,7 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
             var bound = await ReadConnectionAsync(owner, cancellationToken).ConfigureAwait(false) == before &&
                 await IsMasterAsync(owner, cancellationToken).ConfigureAwait(false) &&
                 Equals((await mark.OwnerAsync(cancellationToken).ConfigureAwait(false))?.EndPoint, owner.EndPoint);
-            return bound ? new Marked(new ServerGeneration(before.RunId, raise.Id), raise.RaisedAt) : null;
+            return bound ? (before.RunId, raised) : null;
         }
         catch (Exception ex) when (Unreadable(ex))
         {
@@ -122,18 +126,17 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
 
     private static bool Unreadable(Exception ex) => ex is RedisException or RedisCommandException or TimeoutException;
 
-    private async Task<ServerGeneration?> ReadMarkedAsync(RecordSide side, string? field, string? token, CancellationToken cancellationToken)
+    private async Task<ServerGeneration?> ReadMarkedAsync(RecordSide side, MarkReceipt? receipt, CancellationToken cancellationToken)
     {
-        var marked = await BracketAsync(marks(side), field, token, cancellationToken).ConfigureAwait(false);
-        if (marked is not null)
+        var mark = marks(side);
+        if (await BracketAsync(mark, (owner, runId) => mark.RaiseAsync(owner, runId, receipt, cancellationToken), cancellationToken).ConfigureAwait(false) is not { } read)
         {
-            Interlocked.Exchange(ref _readAt, time.GetTimestamp());
+            return null;
         }
 
-        return marked?.Generation;
+        Interlocked.Exchange(ref _readAt, time.GetTimestamp());
+        return new ServerGeneration(read.RunId, read.Raised.Id);
     }
 
     private readonly record struct Connection(long ClientId, string RunId);
-
-    private readonly record struct Marked(ServerGeneration Generation, RedisValue RaisedAt);
 }

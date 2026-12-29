@@ -76,12 +76,36 @@ public sealed class MarkedGenerationSourceTests
     [InlineData("RAISE")]
     public async Task A_command_that_is_refused_or_times_out_is_unknown(string failing)
     {
-        foreach (Exception fault in new Exception[] { Refusal(), new TimeoutException(), new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"), new RedisCommandException("admin mode") })
+        foreach (Exception fault in new Exception[] { Refusal(), new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "MOVED 5000 10.0.0.2:6379"), new TimeoutException(), new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"), new RedisCommandException("admin mode") })
         {
             var server = new FakeMarkServer(_time) { Before = command => ThrowOn(command == failing, fault) };
 
             (await Source(server).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
         }
+    }
+
+    [Fact]
+    public async Task The_raise_goes_to_the_inspected_server_while_the_client_routes_the_key_elsewhere()
+    {
+        var server = new FakeMarkServer(_time);
+        var home = server.Owner;
+        var owners = 0;
+        server.Before = command =>
+        {
+            // Another owner from the first answer to the closing check, which finds the first one again.
+            if (command == "RAISE" || command == "ROUTED")
+            {
+                server.Owner = new DnsEndPoint("other", 6379);
+            }
+            else if (command == "OWNER" && owners++ > 0)
+            {
+                server.Owner = home;
+            }
+        };
+
+        (await Source(server).ReadAsync(RecordSide.Dst, Ct)).Should().Be(new ServerGeneration("run1", server.Id!));
+
+        server.Commands.Should().Contain("RAISE").And.NotContain("ROUTED");
     }
 
     [Fact]
