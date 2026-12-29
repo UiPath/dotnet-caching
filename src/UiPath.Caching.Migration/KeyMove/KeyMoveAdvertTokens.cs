@@ -90,13 +90,7 @@ internal sealed class KeyMoveAdvertTokens(
 
         var acked = acks.AckedFor(group.Name);
         tokens.Add(acked is null && group.InstanceMove && acks.KnowsNoState(group.Name) ? NodeAdvert.NoState(group.Name) : NodeAdvert.Identity(group.Name, acked));
-
-        // A state that was rolled back takes the acknowledgement away, and a rebuild still has to know how far this node went.
-        if (monitor.LastDurable(group.Name) is { } last && last.Ep > (acked?.Ep ?? 0))
-        {
-            tokens.Add(NodeAdvert.LastDurable(group.Name, last.Ep));
-        }
-
+        AddLastDurable(tokens, group.Name, acked?.Ep ?? 0);
         tokens.Add($"pi={group.Name}:{gate.PromotionUnits(group.Name)}");
         if (Retired(group.Name))
         {
@@ -106,6 +100,15 @@ internal sealed class KeyMoveAdvertTokens(
         if (recycled?.Invoke(group.Name) is { } ep)
         {
             tokens.Add($"rc={group.Name}:{ep}");
+        }
+    }
+
+    // A state that was rolled back takes the acknowledgement away, and a rebuild still has to know how far this node went.
+    private void AddLastDurable(List<string> tokens, string group, long acked)
+    {
+        if (monitor.LastDurable(group) is { } last && last.Ep > acked)
+        {
+            tokens.Add(NodeAdvert.LastDurable(group, last.Ep));
         }
     }
 
