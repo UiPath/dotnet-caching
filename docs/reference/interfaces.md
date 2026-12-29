@@ -272,7 +272,7 @@ Namespace: `UiPath.Caching`
 | `SetAsync` | `(key, values[, expiration])`, `(key, values, options)` | Write fields. `options` is a `HashCacheEntryOptions` with expiration, `Metadata` and `SetOption`. |
 | `SetManyAsync` | `(keyValues[, options])` | Write an enumerable of hashes. Returns the keys that failed. Sealed. |
 | `RefreshAsync` | `(key[, expiration])`, `(key, options)` | Update the TTL, and with `options` the metadata, without touching the fields; `InMemory` moves this node's entry in place but cannot change metadata; it answers `false` when the key has no entry, the event was not published, the entry was replaced or removed meanwhile, the new lifetime, after the local cap, is not in the future, or with a custom `ICacheEntryFactory` or `IMemoryCacheFactory`, and when `options` carry metadata. |
-| `RemoveAsync` | `(key)` | Remove the whole hash. |
+| `RemoveAsync` | `(key)` | Remove the whole hash. Returns `true` when it is gone, also when it was not there; `false` when the command or the event failed. |
 | `RemoveFieldsAsync` | `(key, fields[])` | Remove only the listed fields. Returns `false` when a command or the event failed. Sealed. |
 | `RemoveManyAsync` | `(keys)` | Remove an enumerable of hashes. Returns the keys that failed. Sealed. |
 | `ContainsAsync`, `TimeToLiveAsync`, `ExpireTimeAsync` | `(key)` | Existence, remaining lifetime and expiry instant. |
@@ -348,7 +348,7 @@ Namespace: `UiPath.Caching`. Package: `UiPath.Caching.Queue`.
 | `CountAsync` | `(key)` | Number of members. `SCARD`. |
 | `RemoveItemAsync` | `(key, item)` | Remove one member. `SREM`. |
 | `RemoveItemsAsync` | `(key, items)` | Remove several members. Returns the number removed. |
-| `RemoveAsync` | `(key)` | Delete the whole set. |
+| `RemoveAsync` | `(key)` | Delete the whole set. Returns `true` when it is gone, also when it was not there; `false` when the command failed. |
 | `ContainsAsync` | `(key)` | Whether the key exists. |
 
 Despite the `Caching.Queue` package name, a set is not a queue. Members have no insertion order, and `PopAsync` removes a random member. Code that needs FIFO or LIFO ordering must not use this surface.

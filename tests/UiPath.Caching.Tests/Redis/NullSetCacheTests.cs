@@ -80,11 +80,11 @@ public class NullSetCacheTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
-    public async Task Remove_returns_false()
+    public async Task Remove_returns_true()
     {
         var sut = new NullSetCache();
         var actual = await sut.RemoveAsync<TestDto>(_fixture.Create<string>(), testContextAccessor.Current.CancellationToken);
-        actual.Should().BeFalse();
+        actual.Should().BeTrue();
     }
 
     [Fact]

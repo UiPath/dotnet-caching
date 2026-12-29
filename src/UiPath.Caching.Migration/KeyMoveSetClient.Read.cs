@@ -294,10 +294,12 @@ internal sealed partial class KeyMoveSetClient
             nameof(RemoveAsync),
             async () =>
             {
-                var deleted = await Task.WhenAll(
+                await Task.WhenAll(
                     RunOnAsync(sides.OtherSide, _r.Remove, () => sides.OtherData.Db.KeyDeleteAsync(sides.Other, Master), token),
                     RunOnAsync(sides.TargetSide, _r.Remove, () => sides.TargetData.Db.KeyDeleteAsync(sides.Target, Master), token)).ConfigureAwait(false);
-                return deleted[0] || deleted[1];
+
+                // Both sides answered: a set that was on neither is gone as well.
+                return true;
             },
             false,
             static deleted => deleted,

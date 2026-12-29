@@ -97,6 +97,7 @@ public sealed class InstanceSetClientTests(TwoServerFixture fixture)
         (await kit.Client.RemoveAsync<string>(Key, Ct)).Should().BeTrue();
         (await kit.Db(kit.Other).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
         (await kit.Db(kit.Target).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
+        (await kit.Client.RemoveAsync<string>(Key, Ct)).Should().BeTrue("both instances answered, and neither has the set");
     }
 
     [Theory]

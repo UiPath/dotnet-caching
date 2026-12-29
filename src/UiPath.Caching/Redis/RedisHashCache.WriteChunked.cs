@@ -168,15 +168,21 @@ internal sealed partial class RedisHashCache
         catch (Exception renameFailed) when (expiration < Clock.GetUtcNow())
         {
             // A fill of an absent key must not delete what is held, so its expired replacement is only dropped.
-            var deleted = report is not ({ OnlyIfAbsent: true } or { OnlyIfTagged: true }) && await DeleteExpiredReplacementAsync(redisKey, renameFailed).ConfigureAwait(false);
+            if (report is { OnlyIfAbsent: true } or { OnlyIfTagged: true })
+            {
+                return false;
+            }
 
-            // A cleanup that finds nothing to delete proves nothing: the rename may have applied and its replacement expired since, so the write stays unanswered, and unknown, unless the cleanup itself removed the key.
+            var deleted = await DeleteExpiredReplacementAsync(redisKey, renameFailed).ConfigureAwait(false);
+
+            // For a traced write, a cleanup that finds nothing to delete proves nothing: the rename may have applied and its replacement expired since, so the write stays unanswered, and unknown, unless the cleanup itself removed the key.
             if (deleted)
             {
                 trace?.MarkAnswered(true);
             }
 
-            return deleted;
+            // The key is gone either way, which is what an expired write answers.
+            return deleted || trace is null;
         }
 
         trace?.MarkAnswered(true);

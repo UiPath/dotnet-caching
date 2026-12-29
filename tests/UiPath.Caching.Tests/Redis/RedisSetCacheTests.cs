@@ -742,15 +742,17 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         actual.Should().Be(0);
     }
 
-    [Fact]
-    public async Task Remove_works()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_remove_answers_true_once_Redis_answered_whether_or_not_the_key_was_there(bool wasThere)
     {
-        var expected = _fixture.Create<bool>();
-        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(expected);
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(wasThere);
 
         var actual = await Sut.RemoveAsync<TestDto>(_cacheKey, testContextAccessor.Current.CancellationToken);
 
-        actual.Should().Be(expected);
+        actual.Should().BeTrue();
+        await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
     }
 
     [Theory]

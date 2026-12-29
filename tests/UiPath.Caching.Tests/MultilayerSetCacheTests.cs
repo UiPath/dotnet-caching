@@ -256,6 +256,18 @@ public class MultilayerSetCacheTests
     }
 
     [Fact]
+    public async Task Disconnected_removal_with_local_only_answers_true_only_for_a_set_it_held()
+    {
+        var (sut, l2) = CreateMonitoredSut(connected: false, useLocalOnlyWhenDisconnected: true);
+        await sut.AddAsync("k", (IEnumerable<string>)ThreeItems, (CachePolicy?)null, Ct);
+
+        (await sut.RemoveAsync<string>("k", Ct)).Should().BeTrue();
+        (await sut.RemoveAsync<string>("k", Ct)).Should().BeFalse("Redis was not asked and may hold the set");
+
+        await l2.DidNotReceiveWithAnyArgs().RemoveAsync<string>(default, Ct);
+    }
+
+    [Fact]
     public async Task Disconnected_read_without_local_only_evicts_the_snapshot_and_returns_default()
     {
         var (sut, l2) = CreateMonitoredSut(connected: true, useLocalOnlyWhenDisconnected: false);
