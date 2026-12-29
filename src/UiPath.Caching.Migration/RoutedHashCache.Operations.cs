@@ -107,7 +107,7 @@ internal sealed partial class RoutedHashCache<T>
             RouterTelemetry.CountRedisHit(_registration.Name, _registration.Group, route.Path, route.Reason);
         }
 
-        return new Loaded(read, route);
+        return new Loaded(read, route) { Unread = read.NotAsked ? ReadOutcome.Unavailable : null };
     }
 
     private async ValueTask<WriteOutcome> MutateAsync(string key, Route route, Command command, Func<KeyState, bool>? validate, CancellationToken cancellationToken, Func<bool>? finalFill = null)

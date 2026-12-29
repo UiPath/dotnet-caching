@@ -405,7 +405,18 @@ internal sealed partial class RedisHashCache
         }
 
         var unreadable = 0;
-        var entry = ParseCacheEntry<T>(redisKey, entries, expiration, format.Readable, ref unreadable, out var tagged);
+        ICacheEntry<IDictionary<string, T?>> entry;
+        bool tagged;
+        try
+        {
+            entry = ParseCacheEntry<T>(redisKey, entries, expiration, format.Readable, ref unreadable, out tagged);
+        }
+        catch (Exception ex) when (!atomic && format.Handles(ex))
+        {
+            LogRedisHashCacheException(ex);
+            return new UndecodedEntry<IDictionary<string, T?>>(Default<T>());
+        }
+
         if (!tagged)
         {
             TrackUnreadableRead(unreadable);

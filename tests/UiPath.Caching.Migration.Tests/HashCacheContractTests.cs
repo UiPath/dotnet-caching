@@ -350,6 +350,30 @@ public sealed class HashCacheContractTests : RouterTestBase
         (await node.Surface.GetAsync("k", Ct)).Should().BeEmpty("the plain read answers as before");
     }
 
+    // An instance move that takes its source as down answers a miss without a read, so that the origin is asked.
+    [Fact]
+    public async Task TryGetAsync_never_calls_a_hash_absent_that_nobody_read()
+    {
+        var (node, library, _) = Node("library");
+        library.NotAsked = true;
+
+        (await node.Surface.TryGetAsync("k", Ct)).Should().Be(new SnapshotRead<IDictionary<string, Item?>>(SnapshotOutcome.Failed, null));
+        (await node.Surface.GetAsync("k", Ct)).Should().BeEmpty("the plain read answers as before");
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task TryGetAsync_that_is_cancelled_throws_whatever_the_client_would_answer(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        target.ReadOverride = ReadOutcome.Unavailable;
+
+        var read = async () => await node.Surface.TryGetAsync("k", new CancellationToken(canceled: true));
+
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        target.Reads.Should().Be(0);
+    }
+
     // An older client's store that has no such hash does not say that the library's has none.
     [Theory]
     [InlineData(ReadOutcome.Unavailable, ReadOutcome.Absent, SnapshotOutcome.Failed)]

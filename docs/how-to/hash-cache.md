@@ -319,12 +319,13 @@ if (read.Outcome == SnapshotOutcome.Absent)
 | --- | --- |
 | `Found` | `read.Entry` has the fields, the expiration and the metadata. A hash cached empty is found, with no field. |
 | `Absent` | Redis answered that there is no hash under the key. |
-| `Unreadable` | The key holds a hash that this cache cannot read. |
-| `Failed` | The read failed, or was not sent because the connection is down or the circuit is open. The hash may be there. |
+| `Unreadable` | The key holds a hash that this cache cannot read or deserialize. |
+| `Failed` | The read failed, or was not sent because the connection is down or the circuit is open. The hash may be there. A key of another type answers this too. |
 
 - A local copy answers `Found` with no read of Redis, as it does for `GetAsync`.
-- `Absent` is what the server that took the read holds. The read prefers the primary, and while the primary is down a replica may answer, which can lag behind.
-- Through the router, `Absent` is an answer of the client the route takes. When that client fails and the other one has no such hash, the outcome is `Failed`.
+- `Absent` is what the server that took the read holds. A replica can lag behind, and it may answer while the primary is down, or at any time with `ReadFrom` set to `Replica`.
+- A hash that holds metadata and no field answers `Absent`, as it is a miss for the other reads.
+- Through the router, `Absent` is an answer of the client the route takes. The outcome is `Failed` when that client fails and the other one has no such hash, and when an instance move does not read a source that is down. A hash that the library client cannot deserialize answers `Failed` there.
 - A cancelled read throws `OperationCanceledException`.
 
 ## `GetOrAddAsync`

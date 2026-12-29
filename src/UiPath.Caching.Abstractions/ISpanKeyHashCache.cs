@@ -69,7 +69,7 @@ public interface ISpanKeyHashCache
     /// <returns>
     /// <see cref="SnapshotOutcome.Found"/>: the hash is in <see cref="SnapshotRead{T}.Entry"/>, and is empty when it was cached empty.
     /// <see cref="SnapshotOutcome.Absent"/>: the store answered that the key holds no hash.
-    /// <see cref="SnapshotOutcome.Unreadable"/>: the key holds a hash that this cache cannot read.
+    /// <see cref="SnapshotOutcome.Unreadable"/>: the key holds a hash that this cache cannot read or deserialize.
     /// <see cref="SnapshotOutcome.Failed"/>: the read failed or was not sent, so the hash may be there.
     /// </returns>
     /// <remarks>A local copy answers as it does for the other reads, and a cancelled read throws.</remarks>

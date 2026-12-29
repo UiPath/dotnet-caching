@@ -107,7 +107,7 @@ internal sealed partial class MultilayerHashCache
     }
 
     public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
-        HashSnapshots.OfAsync(GetCacheEntryAsync<T>(cacheKey, policy, token));
+        token.IsCancellationRequested ? HashSnapshots.Cancelled<T>(token) : HashSnapshots.OfAsync(GetCacheEntryAsync<T>(cacheKey, policy, token));
 
     private static bool TryGetOrdinalField<T>(IDictionary<string, T?>? values, string field, out T? value)
     {

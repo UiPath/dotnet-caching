@@ -154,7 +154,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     }
 
     public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
-        HashSnapshots.OfAsync(GetCacheEntryAsync<T>(cacheKey, policy, token));
+        token.IsCancellationRequested ? HashSnapshots.Cancelled<T>(token) : HashSnapshots.OfAsync(GetCacheEntryAsync<T>(cacheKey, policy, token));
 
     public ValueTask<ICacheEntry<IDictionary<string, T?>>> ReadForAdoptionAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
     {

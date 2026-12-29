@@ -329,7 +329,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     private readonly record struct Loaded(HashRead<T> Read, Route Write, bool NoAnswer = false, bool InPlaceUnreadable = false)
     {
-        /// <summary>What the first client answered when it did not read the hash and no other client had it; a get-or-add takes such a read as a miss.</summary>
+        /// <summary>Why the first client did not read the hash, when no other client had it; a get-or-add takes such a read as a miss.</summary>
         public ReadOutcome? Unread { get; init; }
     }
 

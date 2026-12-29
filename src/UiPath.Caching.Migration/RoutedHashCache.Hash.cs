@@ -214,6 +214,7 @@ internal sealed partial class RoutedHashCache<T>
 
     private async ValueTask<SnapshotRead<IDictionary<string, T?>>> SnapshotAsync(string key, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var loaded = await ReadSurfaceAsync(key, null, token).ConfigureAwait(false);
         return loaded.Unread switch
         {

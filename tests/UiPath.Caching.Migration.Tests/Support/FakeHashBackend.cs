@@ -19,6 +19,9 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
     public ReadOutcome? ReadOverride { get; set; }
 
+    /// <summary>A miss is one that nobody read, as an instance move answers while its source is taken as down.</summary>
+    public bool NotAsked { get; set; }
+
     public WriteOutcome WriteOutcome { get; set; } = WriteOutcome.Committed;
 
     /// <summary>With an unknown outcome, whether the command lands anyway, as a late commit does.</summary>
@@ -129,7 +132,7 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
         if (kind != ReadOutcome.Found || hash is null)
         {
-            return HashRead<Item>.Of(kind == ReadOutcome.Found ? ReadOutcome.Absent : kind);
+            return HashRead<Item>.Of(kind == ReadOutcome.Found ? ReadOutcome.Absent : kind) with { NotAsked = NotAsked };
         }
 
         if (hash.CachedEmpty)

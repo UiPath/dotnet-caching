@@ -93,7 +93,9 @@ public sealed class NullHashCache : IHashCache, ISpanKeyHashCache
     public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        return ValueTask.FromResult(new SnapshotRead<IDictionary<string, T?>>(SnapshotOutcome.Absent, null));
+        return token.IsCancellationRequested
+            ? ValueTask.FromCanceled<SnapshotRead<IDictionary<string, T?>>>(token)
+            : ValueTask.FromResult(new SnapshotRead<IDictionary<string, T?>>(SnapshotOutcome.Absent, null));
     }
 
     public ValueTask<IDictionary<string, string?>?> GetMetadataAsync<T>(CacheKey cacheKey, CancellationToken token = default)

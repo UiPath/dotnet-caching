@@ -121,11 +121,30 @@ public class HashTryGetTests
     }
 
     [Theory]
-    [InlineData(Redis)]
-    [InlineData(Layered)]
-    public async Task A_cancelled_read_throws(string provider)
+    [InlineData(Redis, false)]
+    [InlineData(Layered, false)]
+    [InlineData(Redis, true)]
+    [InlineData(Layered, true)]
+    public async Task A_field_that_does_not_deserialize_makes_the_hash_unreadable(string provider, bool jsonOnly)
+    {
+        using var host = Host(jsonOnly);
+        _reply = static () => Task.FromResult<HashEntry[]>([.. OneField, new("b", "{broken")]);
+
+        (await Hashes(host, provider).TryGetAsync<string>(Key, Ct))
+            .Should().Be(new SnapshotRead<IDictionary<string, string?>>(SnapshotOutcome.Unreadable, null));
+        (await Hashes(host, provider).GetAsync<string>(Key, Ct)).Should().BeEmpty("the plain read answers as before");
+    }
+
+    [Theory]
+    [InlineData(Redis, true)]
+    [InlineData(Redis, false)]
+    [InlineData(Layered, true)]
+    [InlineData(Layered, false)]
+    [InlineData(KnownCacheProviderNames.InMemory, true)]
+    public async Task A_cancelled_read_throws(string provider, bool connected)
     {
         using var host = Host();
+        _connected = connected;
         var read = async () => await Hashes(host, provider).TryGetAsync<string>(Key, new CancellationToken(canceled: true));
 
         await read.Should().ThrowAsync<OperationCanceledException>();
@@ -179,7 +198,7 @@ public class HashTryGetTests
 
     private static IHashCache Hashes(IServiceProvider host, string provider) => host.GetRequiredService<ICacheFactory>().CreateHashCache(provider);
 
-    private ServiceProvider Host()
+    private ServiceProvider Host(bool jsonOnly = false)
     {
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((TimeSpan?)null);
         _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ =>
@@ -195,7 +214,14 @@ public class HashTryGetTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(_redis);
-        services.AddCaching(configuration, static b => b.AddRedis(static o => o.CacheNullValues = true).AddBroadcast().AddInMemoryRedis().AddMemory().AddMessagePackSerializer());
+        services.AddCaching(configuration, b =>
+        {
+            b.AddRedis(static o => o.CacheNullValues = true).AddBroadcast().AddInMemoryRedis().AddMemory();
+            if (!jsonOnly)
+            {
+                b.AddMessagePackSerializer();
+            }
+        });
         services.Configure<ResilienceOptions>(static o =>
         {
             o.RetryCount = 0;
