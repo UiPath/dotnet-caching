@@ -201,10 +201,13 @@ public sealed class ClusterEntryAddressTests
         (await new GenerationReader(_ => cluster.Multiplexer).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
     }
 
-    [Fact]
-    public async Task The_generation_without_a_primary_that_the_cluster_names_is_unknown()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_generation_without_a_primary_of_the_cluster_is_unknown(bool named)
     {
-        var cluster = new FakeCluster(Nodes((A, "0-8191"), (B, "8192-16383")), Node(Entry, run: "b"), Node(A, run: "a"));
+        var nodes = named ? Nodes((A, "0-8191"), (B, "8192-16383")) : Nodes((A, "0-8191"));
+        var cluster = new FakeCluster(nodes, Node(Entry, run: "b"), Node(A, run: "a"));
 
         (await new GenerationReader(_ => cluster.Multiplexer).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
     }
