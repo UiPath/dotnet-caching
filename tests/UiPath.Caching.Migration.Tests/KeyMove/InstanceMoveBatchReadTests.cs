@@ -34,7 +34,12 @@ public sealed class InstanceMoveBatchReadTests : RouterTestBase
     {
         var rig = new MemoryMoveRig(Clock).At(KeyMoveStates.Off, None);
         rig.Src["lib:k"] = "old";
-        rig.Src["lib:other"] = "same";
+        string[] others = ["other", "another", "third"];
+        foreach (var other in others)
+        {
+            rig.Src["lib:" + other] = "same";
+        }
+
         var node = Open(rig);
         rig.Src.Answering = async _ =>
         {
@@ -55,11 +60,11 @@ public sealed class InstanceMoveBatchReadTests : RouterTestBase
             }
         };
 
-        await ReadAsync(node, "k", "other");
+        await ReadAsync(node, ["k", .. others]);
 
         rig.Src.Count("MGET").Should().Be(1);
         node.IsLocal("k").Should().BeFalse();
-        node.IsLocal("other").Should().Be(change != "clear", "only a clear reaches the other key");
+        others.Any(node.IsLocal).Should().Be(change != "clear", "only a clear reaches every key; a key in the stripe of k is not kept either");
     }
 
     [Fact]

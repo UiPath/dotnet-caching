@@ -104,7 +104,10 @@ internal sealed partial class KeyMoveNode
             Moved = cache => CountMoved?.Invoke(cache, group),
             Pace = InstancePace is { } pace ? new InstanceMoverPace(pace, _time, Setup.State.PollInterval, () => HoldsLease(group)) : null,
         };
-        var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time);
+        var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time)
+        {
+            CapacityBytes = Setup.Driver.MemoryCapacityOf,
+        };
         var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options, new InstanceAllowedKeyRecords(parts.Placement));
         var store = new InstanceSweepStore(parts.Placement.WitnessScripts(RecordSide.Dst), parts.Placement.State(group).Key, FenceOf(group), () => HoldsLease(group), Report);
         return (mover, new InstanceSweeper(group, mover, moving.Witness, parts.Generations, ReadAsync, store));

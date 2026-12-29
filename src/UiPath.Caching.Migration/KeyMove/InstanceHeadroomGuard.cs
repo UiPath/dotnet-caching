@@ -12,6 +12,9 @@ internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, 
 
     private readonly Reading[] _sides = [new(), new()];
 
+    /// <summary>The configured capacity per primary of a side, which takes precedence over the limit of the reading; null, or a null answer, keeps the reading's.</summary>
+    public Func<RecordSide, long?>? CapacityBytes { get; init; }
+
     /// <summary>Whether the last reading of <paramref name="side"/> stood within one reserve of the pause threshold.</summary>
     public bool IsNearReserve(RecordSide side) => _sides[(int)side].Near;
 
@@ -35,7 +38,7 @@ internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, 
         }
 
         held.At = time.GetTimestamp();
-        var verdict = Evaluate(readings, options, side);
+        var verdict = Evaluate(readings, options, side, CapacityBytes?.Invoke(side));
         if (verdict.Reason is not null && held.Reason is null)
         {
             options.Report?.Invoke(PausedAlert, verdict.Detail);
@@ -50,7 +53,7 @@ internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, 
         return verdict.Reason;
     }
 
-    internal static HeadroomVerdict Evaluate(IReadOnlyList<PrimaryMemory> readings, InstanceMoverOptions options, RecordSide side = RecordSide.Dst)
+    internal static HeadroomVerdict Evaluate(IReadOnlyList<PrimaryMemory> readings, InstanceMoverOptions options, RecordSide side = RecordSide.Dst, long? capacityBytes = null)
     {
         var label = SideCapabilities.Label(side);
         if (readings.Count == 0)
@@ -61,19 +64,20 @@ internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, 
         var verdict = new HeadroomVerdict(null, $"{label}:headroom_ok", false);
         foreach (var primary in readings)
         {
-            if (primary.MaxBytes is not >= 0 || primary.UsedBytes is not >= 0)
+            var max = capacityBytes ?? primary.MaxBytes;
+            if (max is not >= 0 || primary.UsedBytes is not >= 0)
             {
                 return new(UnknownHeadroom, $"{label}:{primary.Endpoint}:capacity_unavailable", false);
             }
 
-            if (primary.MaxBytes == 0)
+            if (max == 0)
             {
                 // maxmemory 0: no limit, so the primary always has room.
                 continue;
             }
 
             var used = primary.UsedBytes.Value;
-            var limit = primary.MaxBytes.Value;
+            var limit = max.Value;
             var free = limit - used;
             var ceiling = options.HeadroomCeilingFraction * limit;
             if (free < options.HeadroomReserveBytes || used >= ceiling)

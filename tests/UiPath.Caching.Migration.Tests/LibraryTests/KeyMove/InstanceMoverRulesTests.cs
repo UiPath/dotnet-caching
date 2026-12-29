@@ -46,6 +46,39 @@ public sealed class InstanceMoverRulesTests
         InstanceHeadroomGuard.Evaluate(readings, Options()).Reason.Should().Be(reason);
     }
 
+    [Theory]
+    [InlineData(false, null, 4L * GiB, null)]
+    [InlineData(true, null, 4L * GiB, null)]
+    [InlineData(false, 20L * GiB, 2L * GiB, InstanceHeadroomGuard.LowHeadroom)]
+    [InlineData(false, GiB, 4L * GiB, null)]
+    public async Task The_configured_capacity_of_the_side_written_to_takes_precedence_over_the_reported_limit(bool reverse, long? reported, long capacity, string? reason)
+    {
+        var side = reverse ? RecordSide.Src : RecordSide.Dst;
+        var guard = new InstanceHeadroomGuard(
+            (_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([new PrimaryMemory(First, 2L * GiB - Reserve, reported)]),
+            Options(),
+            new ManualTimeProvider())
+        {
+            CapacityBytes = asked => asked == side ? capacity : 1,
+        };
+
+        (await guard.PauseReasonAsync(side, Ct)).Should().Be(reason);
+    }
+
+    [Fact]
+    public async Task A_side_with_no_configured_capacity_keeps_the_reported_limit()
+    {
+        var guard = new InstanceHeadroomGuard(
+            (_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([new PrimaryMemory(First, GiB, null)]),
+            Options(),
+            new ManualTimeProvider())
+        {
+            CapacityBytes = _ => null,
+        };
+
+        (await guard.PauseReasonAsync(RecordSide.Src, Ct)).Should().Be(InstanceHeadroomGuard.UnknownHeadroom);
+    }
+
     [Fact]
     public void No_reading_pauses_the_mover()
     {

@@ -17,6 +17,9 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     private const string SourceLayoutInvalid = "source_layout_invalid";
     private const string SourceLayoutRequiresScripts = "source_layout_requires_scripts";
 
+    /// <summary>The configured capacity per primary of the side of an instance move; null when only the server can give a limit.</summary>
+    public long? CapacityBytes { get; init; }
+
     public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
         CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
 
@@ -89,7 +92,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
                     var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
                     identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
-                    var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false);
+                    var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, CapacityBytes, clock, cancellationToken).ConfigureAwait(false);
                     // The gate that has the mode of the side judges the replicas.
                     memory.Add(reading with { ExpectedReplicas = Known(master.ConfiguredReplicas), ExpectedFromSettings = options.ExpectedReplicasFromSettings });
                     CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? infoPolicy, replicasOnly: false);
@@ -212,19 +215,19 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
 
     // The reading, and the maxmemory-policy the admin INFO memory names: a connection without admin commands probes none.
     private static async Task<(InstanceMemoryReading Reading, string? Policy)> ReadPrimaryAsync(
-        List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, TimeProvider clock, CancellationToken cancellationToken)
+        List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, long? capacityBytes, TimeProvider clock, CancellationToken cancellationToken)
     {
         var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
         var info = await server.InfoRawAsync("memory", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
         var at = clock.GetUtcNow();
         var memory = PrimaryMemory.FromInfo(server.EndPoint, info, limit);
-        if (memory.UsedBytes is null || memory.MaxBytes is null)
+        if (MemoryRefusal(side, memory, capacityBytes) is { } refusal)
         {
-            failures.Add(new PreflightFailure("memory_unreadable", $"{server.EndPoint}: the used memory or the memory limit could not be read"));
+            failures.Add(new PreflightFailure("memory_unreadable", $"{server.EndPoint}: {refusal}"));
         }
 
-        var appendOnly = await ReadAppendOnlyAsync(server, cancellationToken).ConfigureAwait(false);
-        if (appendOnly is null)
+        var (persistenceRead, appendOnly) = await ReadAppendOnlyAsync(server, cancellationToken).ConfigureAwait(false);
+        if (!persistenceRead)
         {
             failures.Add(new PreflightFailure("persistence_unreadable", $"{server.EndPoint}: the persistence state could not be read"));
         }
@@ -237,6 +240,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
 
         var keyspace = await server.InfoRawAsync("keyspace", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        // used_memory_dataset is not read, since not every server reports it: this size is never smaller.
         return (reading with
         {
             DatasetBytes = PrimaryMemory.DatasetBytesFromInfo(info),
@@ -246,20 +250,36 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
 
     private static int? Known(int configured) => configured == MasterLayout.UnknownReplicas ? null : configured;
 
+    private static string? MemoryRefusal(RecordSide side, PrimaryMemory memory, long? capacityBytes)
+    {
+        if (memory.UsedBytes is null)
+        {
+            return "the used memory could not be read";
+        }
+
+        if (memory.MaxBytes is not null || capacityBytes is not null)
+        {
+            return null;
+        }
+
+        var setting = side == RecordSide.Src ? "InstanceMove:Source:MemoryCapacityBytes" : "InstanceMove:Destination:MemoryCapacityBytes or KeyMove:MemoryCapacityBytes";
+        return $"no memory limit could be read from the server; set {setting} in the router's section";
+    }
+
     private static bool IsSafePolicy(string policy) =>
         policy.Equals("noeviction", StringComparison.OrdinalIgnoreCase) || policy.StartsWith("volatile-", StringComparison.OrdinalIgnoreCase);
 
-    // Null when the persistence section could not be read or does not say whether the append-only file is on.
-    private static async Task<bool?> ReadAppendOnlyAsync(IServer server, CancellationToken cancellationToken)
+    // Read is false when the persistence section could not be read; AppendOnly is also null when the server does not say whether the file is on.
+    private static async Task<(bool Read, bool? AppendOnly)> ReadAppendOnlyAsync(IServer server, CancellationToken cancellationToken)
     {
         try
         {
             var info = await server.InfoRawAsync("persistence", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-            return ConnectionProof.InfoField(info, "aof_enabled:") is null ? null : AppendOnlyHealthy(info);
+            return (true, ConnectionProof.InfoField(info, "aof_enabled:") is null ? null : AppendOnlyHealthy(info));
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
-            return null;
+            return (false, null);
         }
     }
 

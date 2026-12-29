@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Reflection;
 using UiPath.Caching.Config;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -178,6 +179,24 @@ internal static class RegistrationValidator
         }
 
         return replicas;
+    }
+
+    /// <summary>The memory capacity of each primary of one side of an instance move, null when unset; an empty value is refused.</summary>
+    internal static long? ReadSideCapacity(IConfigurationSection side)
+    {
+        var setting = side.GetSection(nameof(StageDriverOptions.MemoryCapacityBytes));
+        var nested = setting.GetChildren().Any();
+        if (setting.Value is null && !nested)
+        {
+            return null;
+        }
+
+        if (nested || !long.TryParse(setting.Value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var capacity) || capacity <= 0)
+        {
+            throw new InvalidOperationException($"{setting.Path} must be a positive whole number: the memory capacity of each Redis primary of that instance, in bytes.");
+        }
+
+        return capacity;
     }
 
     /// <summary>The attested policy name, trimmed; null when it is unset.</summary>

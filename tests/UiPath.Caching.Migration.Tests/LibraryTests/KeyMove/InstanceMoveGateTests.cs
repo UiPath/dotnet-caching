@@ -989,7 +989,7 @@ public sealed partial class InstanceMoveGateTests
         };
     }
 
-    private static InstanceMoveGateSide WithDurability(InstanceMoveGateSide side, RecordSide role, bool wait = true, bool aof = true, int replicas = 1) => side with
+    private static InstanceMoveGateSide WithDurability(InstanceMoveGateSide side, RecordSide role, bool wait = true, bool? aof = true, int replicas = 1) => side with
     {
         ReadPreflight = _ => Task.FromResult(new InstanceMovePreflight([], [new InstanceMemoryReading(role, side.TimeProvider.GetUtcNow(), new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, 0, 1000), replicas, aof) { DatasetBytes = 400, DatasetKeys = 40 }])),
         ReadWaitProof = wait ? _ => Task.FromResult<InstanceWaitProof?>(Proof(role, side.TimeProvider)) : null,

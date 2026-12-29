@@ -443,13 +443,14 @@ public static partial class RouterServiceCollectionExtensions
             throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, driver.StepInterval, advertiseInterval, minimum));
         }
 
-        return driver with
+        var bound = driver with
         {
             AdvertFresh = lifetime,
             NodeListStableWindow = stable ?? driver.NodeListStableWindow,
             MemoryCapacityBytes = capacity ?? driver.MemoryCapacityBytes,
             Leftovers = KeyMoveLeftoverConfiguration.Read(router, driver.Leftovers),
         };
+        return instanceMove ? InstanceMoveGateConfiguration.BindCapacity(bound, router) : bound;
     }
 
     /// <summary>The server facts set under the router's <c>KeyMove</c> section over <paramref name="state"/>; an unset one keeps the value the setup holds.</summary>

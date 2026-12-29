@@ -250,7 +250,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             _views.Observer(side),
             new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys, allowedPrefixes: AllowedPrefixesBeforeStart(gates)),
             node.Generations,
-            new PreflightChecker(topology, state.For(side), time),
+            new PreflightChecker(topology, state.For(side), time) { CapacityBytes = options.MemoryCapacityOf(side) },
             capabilities.Of(side),
             capabilities.GenerationOf(side),
             primaryOnly: true,

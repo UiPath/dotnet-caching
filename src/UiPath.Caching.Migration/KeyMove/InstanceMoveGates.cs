@@ -383,7 +383,7 @@ internal static partial class InstanceMoveGates
         window.Include(options, src, dst);
         if (failures.Count == 0 && src.Preflight is not null && dst.Preflight is not null)
         {
-            failures.AddRange(InstanceMoveCapacity.Check(input.Settings, src.Preflight.Memory, dst.Preflight.Memory, source, input.Destination.Capabilities?.SlotEnforced == true, options.MemoryCapacityBytes));
+            failures.AddRange(InstanceMoveCapacity.Check(input.Settings, src.Preflight.Memory, dst.Preflight.Memory, source, input.Destination.Capabilities?.SlotEnforced == true, options.MemoryCapacityOf(RecordSide.Dst)));
         }
 
         Task<bool> ReadPlainWritesAsync()

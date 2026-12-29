@@ -35,11 +35,23 @@ internal static class InstanceMoveGateConfiguration
         };
     }
 
+    /// <summary>The memory capacity of each side over <paramref name="driver"/>; an unset one keeps the value the setup holds.</summary>
+    public static StageDriverOptions BindCapacity(StageDriverOptions driver, IConfigurationSection router)
+    {
+        var section = router.GetSection(SectionName);
+        return driver with
+        {
+            SourceMemoryCapacityBytes = RegistrationValidator.ReadSideCapacity(section.GetSection(SourceSection)) ?? driver.SourceMemoryCapacityBytes,
+            DestinationMemoryCapacityBytes = RegistrationValidator.ReadSideCapacity(section.GetSection(DestinationSection)) ?? driver.DestinationMemoryCapacityBytes,
+        };
+    }
+
     public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {
         var section = router.GetSection(SectionName);
-        // Only for its refusals: the key move node binds the counts.
+        // Only for their refusals: the key move node binds the counts and the capacities.
         _ = BindReplicas(new KeyMoveStateOptions(), router);
+        _ = BindCapacity(new StageDriverOptions(), router);
         var leftovers = section.GetSection(LeftoversSection);
         // An empty value, as from an unfilled template, or a list or an object would read as no limit.
         var limit = leftovers.GetSection(nameof(InstanceMoveGateSettings.MaxForeignKeys));
