@@ -5,8 +5,6 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed partial class InstanceExitPublicationTests
 {
-    private const string ChangeReplicationId = "CHANGE-REPL-ID";
-
     [Fact]
     public async Task A_confirmed_exit_turns_durable_with_no_fence_and_no_open_settle()
     {
@@ -210,7 +208,7 @@ public sealed partial class InstanceExitPublicationTests
         var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
         (await witness.ReleaseExitSettleAsync(kit.Group, ExitSettleRecord.Of((await kit.ReadStateAsync())!)!, lease.Fence!)).Should().Be(MoveScripts.Written);
         var confirmed = ExitSettleRecord.ConfirmedGeneration((await kit.ReadStateAsync())!);
-        await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
+        kit.ChangeServer(RecordSide.Src);
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
@@ -236,8 +234,8 @@ public sealed partial class InstanceExitPublicationTests
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
         (await witness.ReleaseExitSettleAsync(kit.Group, ExitSettleRecord.Of((await kit.ReadStateAsync())!)!, lease.Fence!)).Should().Be(MoveScripts.Written);
-        await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
-        await kit.RawDst.ExecuteAsync("DEBUG", ChangeReplicationId);
+        kit.ChangeServer(RecordSide.Src);
+        kit.ChangeServer(RecordSide.Dst);
         (await kit.ResumeAsync(kit.Group, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleReopened);
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
@@ -276,7 +274,7 @@ public sealed partial class InstanceExitPublicationTests
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         if (refusal == "generation")
         {
-            await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
+            kit.ChangeServer(RecordSide.Src);
         }
         else
         {
@@ -376,7 +374,7 @@ public sealed partial class InstanceExitPublicationTests
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var halted = new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "halted before DURABLE");
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeDurable = _ => Task.FromResult<TransitionResult?>(halted) }, Ct)).Should().Be(halted);
-        await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
+        kit.ChangeServer(RecordSide.Src);
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
 
@@ -422,7 +420,7 @@ public sealed partial class InstanceExitPublicationTests
         var lease = await LeaseAsync(kit);
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         (await kit.Placement.Witnesses(kit.Generations, kit.Time).ReleaseExitSettleAsync(kit.Group, ExitSettleRecord.Of((await kit.ReadStateAsync())!)!, lease.Fence!)).Should().Be(MoveScripts.Written);
-        await kit.RawSrc.ExecuteAsync("DEBUG", ChangeReplicationId);
+        kit.ChangeServer(RecordSide.Src);
         await kit.RawSrc.HashSetAsync(kit.SrcRecord, StateFields.Id, "other");
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);

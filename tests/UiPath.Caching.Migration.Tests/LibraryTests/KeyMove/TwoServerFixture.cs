@@ -12,6 +12,12 @@ public sealed class TwoServerFixture
 
     /// <summary>A master with a replica, from MOVE_SIDES_MASTER; null when not set.</summary>
     public static string? SrcWithReplica => Environment.GetEnvironmentVariable("MOVE_SIDES_MASTER");
+
+    /// <summary>Whether the kits of this fixture prove their writes by the mark in the place of the replication id; TWO_SERVER_MARK=1 runs every two-server test so.</summary>
+    public bool Marked { get; private init; } = Environment.GetEnvironmentVariable("TWO_SERVER_MARK") == "1";
+
     public bool Enabled { get; } =
         string.Equals(Environment.GetEnvironmentVariable("RUN_REDIS_INTEGRATION_TESTS"), "1", StringComparison.Ordinal) && Src is not null && Dst is not null;
+
+    public static TwoServerFixture ByMark() => new() { Marked = true };
 }

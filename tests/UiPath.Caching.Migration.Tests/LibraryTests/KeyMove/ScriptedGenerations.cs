@@ -4,7 +4,8 @@ using UiPath.Caching.Migration.KeyMove;
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The real generation reader with a failover simulated per side: <see cref="Change"/> moves the generation for good, <see cref="Unknown"/> makes reads fail, and <see cref="Rewrite"/> scripts a read by count.</summary>
-internal sealed class ScriptedGenerations(IGenerationSource real) : IGenerationSource
+/// <remarks>With <paramref name="fail"/> a failover is a real change on the server, so every reader and script sees it, and no read is rewritten.</remarks>
+internal sealed class ScriptedGenerations(IGenerationSource real, Action<RecordSide>? fail = null) : IGenerationSource
 {
     private readonly int[] _shift = new int[2];
     private readonly bool[] _unknown = new bool[2];
@@ -17,7 +18,16 @@ internal sealed class ScriptedGenerations(IGenerationSource real) : IGenerationS
     public int Reads(RecordSide side) => Volatile.Read(ref _reads[(int)side]);
 
     /// <summary>A failover of the side: every later read shows another generation.</summary>
-    public void Change(RecordSide side) => Interlocked.Increment(ref _shift[(int)side]);
+    public void Change(RecordSide side)
+    {
+        if (fail is not null)
+        {
+            fail(side);
+            return;
+        }
+
+        Interlocked.Increment(ref _shift[(int)side]);
+    }
 
     /// <summary>Reads of the side fail (or work again) from now on.</summary>
     public void Unknown(RecordSide side, bool unknown) => _unknown[(int)side] = unknown;

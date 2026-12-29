@@ -688,9 +688,8 @@ internal sealed partial class InstanceTransitionSequence(
     // On a side with a mark, the script that binds a generation proves it with a receipt.
     private MarkGuard? Guard(RecordSide side, string group, ServerGeneration? expected) => placement.Marks?.Guard(side, group, expected);
 
-    // Of a primary that holds a record of the move: one that is not the owner of the mark has no generation to compare.
     private async Task<ServerGeneration?> ReadPrimaryGenerationAsync(RecordSide side, IServer server, CancellationToken cancellationToken) => placement.Marks is { } marks
-        ? await marks.ReadPrimaryAsync(side, server, cancellationToken).ConfigureAwait(false) is { ReplicationId: not MarkedGenerationSource.NoMark } marked ? marked : null
+        ? await marks.ReadRecordOwnerAsync(side, server, cancellationToken).ConfigureAwait(false)
         : RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false));
 
     private async Task<TransitionResult?> CommitBeginStepAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)

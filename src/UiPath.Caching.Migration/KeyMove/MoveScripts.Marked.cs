@@ -2,6 +2,11 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed partial class MoveScripts
 {
+    internal const string MarkedClearFinishedControlScript = MarkPrologue + ControlReceipt + ClearFinishedControlBody;
+
+    // ARGV 4 the run id of the receipt's generation, which the fence stores and returns with the id of the mark.
+    internal const string MarkedFenceExitScript = MarkPrologue + Unreceipted + "{-6} end\nlocal run_id, repl_id = ARGV[4], mark_id\n" + FenceExitBody;
+
     // Takes the mark off KEYS and the receipt off ARGV, so everything that follows sees the keys and arguments of the form without them.
     private const string MarkPrologue = MarkScripts.Check + "\n" + """
         local mark = KEYS[#KEYS]
@@ -30,12 +35,7 @@ internal sealed partial class MoveScripts
 
     private const string MarkedCtlSyncScript = MarkPrologue + ControlReceipt + CtlSyncBody;
 
-    private const string MarkedClearFinishedControlScript = MarkPrologue + ControlReceipt + ClearFinishedControlBody;
-
     private const string MarkedConfirmExitSettleScript = MarkPrologue + ControlReceipt + ConfirmExitSettleBody;
-
-    // ARGV 4 the run id of the receipt's generation, which the fence stores and returns with the id of the mark.
-    private const string MarkedFenceExitScript = MarkPrologue + Unreceipted + "{-6} end\nlocal run_id, repl_id = ARGV[4], mark_id\n" + FenceExitBody;
 
     // The commit begin compares nothing: it only needs a mark, so that the activation after it can be bound.
     private const string MarkPresent = "if not redis.call('HGET', mark, 'g') then return -12 end\n";

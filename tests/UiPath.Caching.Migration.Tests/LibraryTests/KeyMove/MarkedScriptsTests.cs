@@ -52,6 +52,20 @@ public sealed class MarkedScriptsTests(TwoServerFixture fixture)
         (await marked.ReceiptsAsync()).Should().BeEmpty("a receipt is for one use");
     }
 
+    // A script whose keys are in two slots fails there.
+    [Theory]
+    [MemberData(nameof(Names))]
+    public async Task On_a_cluster_whose_prefix_has_a_hash_tag_the_mark_is_in_the_slot_of_every_record(string name)
+    {
+        await using var kit = await Kit.OnClusterAsync();
+        var generation = await kit.GenerationAsync();
+        var guard = kit.Marks.Guard(RecordSide.Dst, Group, generation);
+        await guard.TakeAsync(Ct);
+
+        (await kit.SendAsync(Rows[name].Op(kit, generation).Call.Under(guard))).Should().Be(MoveScripts.Written);
+        (await kit.ReceiptsAsync()).Should().BeEmpty();
+    }
+
     [Theory]
     [MemberData(nameof(Names))]
     public async Task Without_a_receipt_the_script_writes_nothing(string name)
@@ -240,11 +254,14 @@ public sealed class MarkedScriptsTests(TwoServerFixture fixture)
     {
         private readonly ConnectionMultiplexer _mux;
 
-        private Kit(ConnectionMultiplexer mux)
+        private Kit(ConnectionMultiplexer mux, string prefix, bool cluster)
         {
             _mux = mux;
-            Db = mux.GetDatabase().WithKeyPrefix($"k{Guid.NewGuid():N}:");
-            Marks = new MoveMarks(_ => Db, new MoveKeyNames(string.Empty, "lib:", cluster: false).Mark, "n1", new ManualTimeProvider());
+            Db = mux.GetDatabase().WithKeyPrefix(prefix);
+            var names = new MoveKeyNames(prefix, "lib:", cluster);
+            (State, Control, Fresh, Allowed) = (names.State(Group), names.Control(Group, names.FixedContractSlot), names.Control("g2", names.FixedContractSlot), names.AllowedKeys(Group));
+            Fence = new LeaseFence(names.Lead(Group), Token);
+            Marks = new MoveMarks(_ => Db, names.Mark, "n1", new ManualTimeProvider());
             Scripts = new MoveScripts(Db, true, null);
             Gate = new InstanceGateWrite(long.MaxValue / 1024, [new(StateFields.CopiedAt, "11"), new(StateFields.CanaryAt, string.Empty)], (Allowed, "sum1"));
         }
@@ -255,15 +272,15 @@ public sealed class MarkedScriptsTests(TwoServerFixture fixture)
 
         public MoveScripts Scripts { get; }
 
-        public RedisKey State { get; } = "lib:state";
+        public RedisKey State { get; }
 
-        public RedisKey Control { get; } = "lib:control";
+        public RedisKey Control { get; }
 
-        public RedisKey Fresh { get; } = "lib:fresh";
+        public RedisKey Fresh { get; }
 
-        public RedisKey Allowed { get; } = "lib:allowed";
+        public RedisKey Allowed { get; }
 
-        public LeaseFence Fence { get; } = new("lib:lease", Token);
+        public LeaseFence Fence { get; }
 
         public InstanceGateWrite Gate { get; }
 
@@ -272,9 +289,14 @@ public sealed class MarkedScriptsTests(TwoServerFixture fixture)
         public static async Task<Kit> CreateAsync(TwoServerFixture fixture)
         {
             Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
-            var kit = new Kit(await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true"));
-            await kit.SeedAsync();
-            return kit;
+            return await SeededAsync(new Kit(await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true"), $"k{Guid.NewGuid():N}:", cluster: false));
+        }
+
+        public static async Task<Kit> OnClusterAsync()
+        {
+            var connection = Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING");
+            Assert.SkipUnless(!string.IsNullOrWhiteSpace(connection), "Set REDIS_CLUSTER_CONNECTION_STRING to a Redis Cluster to run.");
+            return await SeededAsync(new Kit(await ConnectionMultiplexer.ConnectAsync(connection + ",allowAdmin=true"), $"{{k{Guid.NewGuid():N}}}:", cluster: true));
         }
 
         /// <summary>A pending state and its committed control, with the lease and the allowed-keys record the gated forms check.</summary>
@@ -321,6 +343,12 @@ public sealed class MarkedScriptsTests(TwoServerFixture fixture)
         {
             await Db.KeyDeleteAsync([State, Control, Fresh, Allowed, Fence.Key, Marks.Key]);
             await _mux.DisposeAsync();
+        }
+
+        private static async Task<Kit> SeededAsync(Kit kit)
+        {
+            await kit.SeedAsync();
+            return kit;
         }
     }
 }

@@ -43,4 +43,8 @@ internal sealed class MoveMarks
         var known = Array.Find(_databases(side).Multiplexer.GetServers(), candidate => EndPointMatch.Same(candidate.EndPoint, server.EndPoint));
         return Generations.ReadPrimaryAsync(side, known ?? server, cancellationToken);
     }
+
+    /// <summary>The generation of a primary that holds a record of the move; unknown for one that does not own the mark, since nothing would show that it lost a write.</summary>
+    public async Task<ServerGeneration?> ReadRecordOwnerAsync(RecordSide side, IServer server, CancellationToken cancellationToken) =>
+        await ReadPrimaryAsync(side, server, cancellationToken).ConfigureAwait(false) is { ReplicationId: not MarkedGenerationSource.NoMark } generation ? generation : null;
 }
