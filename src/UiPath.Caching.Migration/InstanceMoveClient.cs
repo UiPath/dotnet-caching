@@ -122,12 +122,14 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         }
 
         var reads = new PathRead<T>[keys.Length];
-        if (!await ReadPlainManyAsync(side, [.. keys.Select(_standardKey)], reads).ConfigureAwait(false))
+        var failures = await ReadPlainManyAsync(side, [.. keys.Select(_standardKey)], reads).ConfigureAwait(false);
+        if (failures.Any(failure => failure is RedisConnectionException or TimeoutException))
         {
             breaker?.Failed();
         }
 
-        return reads;
+        // A server that refuses the command may still allow a GET, or refuse only one of the keys.
+        return failures.Any(failure => failure is not null && RedisUtils.IsServerRefusal(failure)) ? null : reads;
     }
 
     public bool TryEnterOrigin(out bool counted)
@@ -271,22 +273,21 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         }
     }
 
-    // One command per slot of a cluster, one in all elsewhere. False when the side did not answer one of them.
-    private async Task<bool> ReadPlainManyAsync(RecordSide side, string[] logical, PathRead<T>[] reads)
+    // One command per slot of a cluster, one in all elsewhere. Gives the failure of each command, null for one that was answered.
+    private async Task<Exception?[]> ReadPlainManyAsync(RecordSide side, string[] logical, PathRead<T>[] reads)
     {
         var witness = _runtime.Witness;
         var scripts = witness.ScriptsOf(side);
         if (witness.SlotGroups(side, logical) is not { } groups)
         {
-            return await ReadSlotAsync(scripts, logical, null, reads).ConfigureAwait(false);
+            return [await ReadSlotAsync(scripts, logical, null, reads).ConfigureAwait(false)];
         }
 
-        var answered = await Task.WhenAll(groups.Select(group => ReadSlotAsync(scripts, logical, group, reads))).ConfigureAwait(false);
-        return !answered.Contains(false);
+        return await Task.WhenAll(groups.Select(group => ReadSlotAsync(scripts, logical, group, reads))).ConfigureAwait(false);
     }
 
-    // The keys at the given positions, or all of them. A command that fails leaves its own keys with no answer; false when the side counts as down for it, as a single read counts it.
-    private async Task<bool> ReadSlotAsync(MoveScripts scripts, string[] logical, int[]? positions, PathRead<T>[] reads)
+    // The keys at the given positions, or all of them. A command that fails leaves its own keys with no answer and gives its failure.
+    private async Task<Exception?> ReadSlotAsync(MoveScripts scripts, string[] logical, int[]? positions, PathRead<T>[] reads)
     {
         var data = new RedisKey[positions?.Length ?? logical.Length];
         for (var i = 0; i < data.Length; i++)
@@ -295,14 +296,14 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         }
 
         RedisValue[]? values = null;
-        var answered = true;
+        Exception? failure = null;
         try
         {
             values = await scripts.PlainGetManyAsync(data).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            answered = ex is not (RedisConnectionException or TimeoutException);
+            failure = ex;
         }
 
         for (var i = 0; i < data.Length; i++)
@@ -310,7 +311,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             reads[positions?[i] ?? i] = values is null ? PathRead<T>.Of(ReadOutcome.Unavailable) : Interpret(values[i]);
         }
 
-        return answered;
+        return failure;
     }
 
     // A source the breaker does not admit: a miss for a cache with an origin, whose loads are capped, and no answer for one without.

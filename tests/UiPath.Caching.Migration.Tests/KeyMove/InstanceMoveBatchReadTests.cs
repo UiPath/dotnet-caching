@@ -108,6 +108,27 @@ public sealed class InstanceMoveBatchReadTests : RouterTestBase
             "uipath.caching.router.miss group=g,path=library,path_reason=flag");
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Off)]
+    [InlineData(KeyMoveStates.Done)]
+    public async Task A_batch_the_server_refuses_is_read_key_by_key(string stage)
+    {
+        var rig = new MemoryMoveRig(Clock).At(stage, stage == KeyMoveStates.Off ? None : MoverPasses.Forward);
+        var server = stage == KeyMoveStates.Off ? rig.Src : rig.Dst;
+        server["lib:a"] = "1";
+        server["lib:b"] = "2";
+        server.Answering = keys => keys.Length > 1
+            ? throw new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.DemandMaster, "NOPERM User app has no permissions to run the 'mget' command")
+            : Task.CompletedTask;
+        var node = Open(rig);
+
+        (await ReadAsync(node, "a", "missing", "b")).Should().Equal(new Item("1"), null, new Item("2"));
+
+        server.Commands.Should().BeEquivalentTo("MGET lib:a lib:missing lib:b", "GET lib:a", "GET lib:missing", "GET lib:b");
+        node.SourceBackend.Log.Should().BeEmpty("every key had an answer");
+        node.IsLocal("a").Should().BeTrue();
+    }
+
     [Fact]
     public async Task A_key_the_key_map_refuses_is_a_fault_of_its_own_key_only()
     {
