@@ -241,6 +241,38 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
         (await starter).Should().Be("old");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_joined_caller_of_a_cancelled_run_generates_before_it_falls_back(bool result)
+    {
+        var reader = await ExpiredAsync();
+        var entered = Signal();
+        var release = Signal();
+        var starter = reader.Cache.GetOrAddAsync<string>(
+            _key,
+            async _ =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(Ct);
+                throw CancelledSharedLoadContract.Cancelled();
+            },
+            new CachePolicy(),
+            Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        static Task<string?> Own(CancellationToken token) => Task.FromResult<string?>("own");
+        var joined = result
+            ? reader.Cache.GetOrAddResultAsync<string>(_key, Own, Policy, Ct).AsTask()
+            : Plain(reader.Cache.GetOrAddAsync<string>(_key, Own, Policy, Ct));
+        release.SetResult();
+
+        (await joined).Value.Should().Be("own");
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(starter);
+        _telemetry.Events.Should().NotContain(e => e.Name == "uipath.caching.fail_safe.served");
+
+        static async Task<CacheResult<string>> Plain(ValueTask<string?> call) => new(await call, null, false);
+    }
+
     [Fact]
     public async Task A_standalone_GetOrAddResultAsync_reports_the_fallback_as_not_generated()
     {

@@ -40,6 +40,7 @@ internal sealed partial class RoutedHashCache<T>
         ArgumentNullException.ThrowIfNull(generator);
         using var admission = Admit(out var route);
         Task<IDictionary<string, T?>> Factory(CancellationToken token) => generator(argument, token);
+        var retry = default(CancelledLoadRetry);
         while (true)
         {
             var load = new TaskCompletionSource<IDictionary<string, T?>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,9 +53,10 @@ internal sealed partial class RoutedHashCache<T>
                     // Each caller gets a hash of its own, copied from a snapshot that nobody holds a reference to.
                     return Copy(await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false));
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && flight.LeaderToken.IsCancellationRequested)
+                catch (Exception ex) when (retry.Allows(ex, cancellationToken, flight.LeaderToken))
                 {
-                    // The caller that ran the load was cancelled and this one is not, so it loads for itself.
+                    // The load was cancelled and this caller was not, so it loads for itself.
+                    retry = retry.NextAfter(flight.LeaderToken);
                     continue;
                 }
             }

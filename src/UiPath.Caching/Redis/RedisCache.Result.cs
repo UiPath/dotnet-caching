@@ -69,6 +69,16 @@ internal sealed partial class RedisCache : IResultCache
         return new CacheResult<T>(value, expiration, recorder.Ran);
     }
 
+    private ValueTask<CacheResult<T>> AttributedAsync<T>(ValueTask<T?> shared, IInFlightRun run, GeneratorRecorder<T> recorder, CacheKey cacheKey, CancellationToken token) =>
+        EntryMetadataEnabled ? AttributeByFrameAsync(shared, run, recorder, cacheKey, token) : AttributeAsync(shared, run, recorder, cacheKey, token);
+
+    /// <summary>The result of a call that joined a run: what is reported is the run its value came from, which is another one when the first ended cancelled.</summary>
+    private async ValueTask<CacheResult<T>> AttributeJoinedAsync<T>(ValueTask<(T? Value, IInFlightRun Run)> joined, GeneratorRecorder<T> recorder, CacheKey cacheKey, CancellationToken token)
+    {
+        var (value, run) = await joined.ConfigureAwait(false);
+        return await AttributedAsync(new ValueTask<T?>(value), run, recorder, cacheKey, token).ConfigureAwait(false);
+    }
+
     /// <summary>The deadline of a hit that a plain call's read found without its TTL: one PTTL, only for a result call that joined that read. A separate command after the shared GET: if the key is rewritten in between, the deadline is the new value's; if it is deleted, null.</summary>
     private async ValueTask<DateTimeOffset?> ReadDeadlineAsync<T>(CacheKey cacheKey, CancellationToken token)
     {
@@ -98,13 +108,15 @@ internal sealed partial class RedisCache : IResultCache
         where TFormat : struct, IValueFormat
     {
         var redisKey = ToRedisKey(cacheKey, token);
-        var shared = ShareGenerationAsync<T, (RedisCache Cache, CacheKey Key, RedisKey RedisKey, GeneratorRecorder<T> Recorder, TimeSpan? FactoryTimeout, TimeSpan Duration, TFormat Format)>(
-            redisKey,
-            (this, cacheKey, redisKey, recorder, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, format),
-            static (args, run) => args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run),
-            token,
-            out var flight);
-        var call = EntryMetadataEnabled ? AttributeByFrameAsync(shared, flight, recorder, cacheKey, token) : AttributeAsync(shared, flight, recorder, cacheKey, token);
+        var generations = GenerationsOf<T>();
+        var key = new HashedRedisKey(redisKey);
+        var args = (this, cacheKey, redisKey, recorder, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, format);
+        Func<(RedisCache Cache, CacheKey Key, RedisKey RedisKey, GeneratorRecorder<T> Recorder, TimeSpan? FactoryTimeout, TimeSpan Duration, TFormat Format), IInFlightEnd<T?>, ValueTask<T?>> work =
+            static (args, run) => args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run);
+        var shared = generations.StartOrJoinAsync(key, args, work, token, out var started, out var flight);
+        var call = started
+            ? AttributedAsync(shared, flight, recorder, cacheKey, token)
+            : AttributeJoinedAsync(generations.WaitOrRetryAsync(shared, flight, key, args, work, token), recorder, cacheKey, token);
         var resolved = policy ?? DefaultPolicy;
         return WantsFailureFallback(resolved) ? OrStaleResultAsync(call, redisKey, format, resolved, token) : call;
     }

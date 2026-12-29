@@ -95,7 +95,7 @@ public sealed class FlightFenceTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_follower_does_not_retry_when_the_factory_itself_threw_a_cancellation()
+    public async Task A_follower_runs_its_own_factory_once_when_the_shared_one_threw_a_cancellation()
     {
         var node = NewNode(localCap: TimeSpan.Zero);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -117,7 +117,7 @@ public sealed class FlightFenceTests : RouterTestBase
 
         await leader.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
         await follower.Invoking(task => task).Should().ThrowAsync<OperationCanceledException>();
-        runs.Should().Be(1);
+        runs.Should().Be(2, "one run of the leader and one of the follower, whose own cancellation is its answer");
     }
 
     [Fact]

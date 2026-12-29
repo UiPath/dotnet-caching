@@ -16,27 +16,34 @@ internal sealed class InFlight<TKey, TResult>(IEqualityComparer<TKey>? comparer 
         RunAsync(key, state, work, token, out _);
 
     /// <summary>As the overload without it, also handing back the run, so a caller can read what the work recorded on it once the task completes.</summary>
-    public ValueTask<TResult> RunAsync<TState>(TKey key, TState state, Func<TState, IInFlightRun, ValueTask<TResult>> work, CancellationToken token, out IInFlightRun run)
-    {
-        // A caller cancelled before it arrives starts no work and joins none.
-        token.ThrowIfCancellationRequested();
-        var flight = Join(key, state, work, token.CanBeCanceled, workEnds: false, out var started);
-        run = flight;
-        return Wait(flight, started, token);
-    }
+    public ValueTask<TResult> RunAsync<TState>(TKey key, TState state, Func<TState, IInFlightRun, ValueTask<TResult>> work, CancellationToken token, out IInFlightRun run) =>
+        StartOrJoin(key, state, work, workEnds: false, token, out _, out run);
 
     /// <summary>As <see cref="RunAsync{TState}(TKey, TState, Func{TState, IInFlightRun, ValueTask{TResult}}, CancellationToken)"/>, for work that ends the run itself (see <see cref="IInFlightEnd{TResult}"/>): the caller that started it then awaits the work's own task, with no task of the run between, and <paramref name="started"/> tells it so.</summary>
     public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started) =>
         StartOrJoinAsync(key, state, work, token, out started, out _);
 
     /// <summary>As <see cref="StartOrJoinAsync{TState}(TKey, TState, Func{TState, IInFlightEnd{TResult}, ValueTask{TResult}}, CancellationToken, out bool)"/>, also handing back the run, so a caller can read what the work recorded on it once the task completes.</summary>
-    public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started, out IInFlightRun run)
+    public ValueTask<TResult> StartOrJoinAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token, out bool started, out IInFlightRun run) =>
+        StartOrJoin(key, state, work, workEnds: true, token, out started, out run);
+
+    /// <summary>As <see cref="RunAsync{TState}(TKey, TState, Func{TState, IInFlightRun, ValueTask{TResult}}, CancellationToken)"/>, for work that runs a caller's generator: a caller that joined a run that ended cancelled runs again under <see cref="CancelledLoadRetry"/>.</summary>
+    public ValueTask<TResult> RunOrRetryAsync<TState>(TKey key, TState state, Func<TState, IInFlightRun, ValueTask<TResult>> work, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var flight = Join(key, state, work, token.CanBeCanceled, workEnds: true, out started);
-        run = flight;
-        return Wait(flight, started, token);
+        var pending = StartOrJoin(key, state, work, workEnds: false, token, out var started, out var run);
+        return started || pending.IsCompletedSuccessfully ? pending : ValueOfAsync(RetryAsync(pending, run, key, state, work, workEnds: false, token));
     }
+
+    /// <summary>As <see cref="RunOrRetryAsync"/>, for work that ends the run itself.</summary>
+    public ValueTask<TResult> StartOrJoinOrRetryAsync<TState>(TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token)
+    {
+        var pending = StartOrJoinAsync(key, state, work, token, out var started, out var run);
+        return started || pending.IsCompletedSuccessfully ? pending : ValueOfAsync(WaitOrRetryAsync(pending, run, key, state, work, token));
+    }
+
+    /// <summary>Waits for a run <see cref="StartOrJoinAsync{TState}(TKey, TState, Func{TState, IInFlightEnd{TResult}, ValueTask{TResult}}, CancellationToken, out bool, out IInFlightRun)"/> joined, running again under <see cref="CancelledLoadRetry"/>; the value comes with the run it is from.</summary>
+    public ValueTask<(TResult Value, IInFlightRun Run)> WaitOrRetryAsync<TState>(ValueTask<TResult> joined, IInFlightRun run, TKey key, TState state, Func<TState, IInFlightEnd<TResult>, ValueTask<TResult>> work, CancellationToken token) =>
+        RetryAsync(joined, run, key, state, work, workEnds: true, token);
 
     /// <summary>Joins the run in progress for <paramref name="key"/>; false when none is, starting nothing. The caller that stops waiting for any reason other than its token must <see cref="Joined.Withdraw"/>, or it keeps counting as a waiter.</summary>
     public bool TryJoin(TKey key, CancellationToken token, [NotNullWhen(true)] out Joined? joined)
@@ -82,6 +89,9 @@ internal sealed class InFlight<TKey, TResult>(IEqualityComparer<TKey>? comparer 
 
     /// <summary>When each run in progress ends, for tests.</summary>
     internal Task[] Completions() => [.. _flights.Values.Select(f => f.Completion)];
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private static async ValueTask<TResult> ValueOfAsync(ValueTask<(TResult Value, IInFlightRun Run)> joined) => (await joined.ConfigureAwait(false)).Value;
 
     private static ValueTask<TResult> Wait(Flight flight, bool started, CancellationToken token)
     {
@@ -141,6 +151,36 @@ internal sealed class InFlight<TKey, TResult>(IEqualityComparer<TKey>? comparer 
             own.Forget();
             flight.Leave();
             throw;
+        }
+    }
+
+    private ValueTask<TResult> StartOrJoin<TState>(TKey key, TState state, Func<TState, Flight, ValueTask<TResult>> work, bool workEnds, CancellationToken token, out bool started, out IInFlightRun run)
+    {
+        // A caller cancelled before it arrives starts no work and joins none.
+        token.ThrowIfCancellationRequested();
+        var flight = Join(key, state, work, token.CanBeCanceled, workEnds, out started);
+        run = flight;
+        return Wait(flight, started, token);
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<(TResult Value, IInFlightRun Run)> RetryAsync<TState>(ValueTask<TResult> joined, IInFlightRun run, TKey key, TState state, Func<TState, Flight, ValueTask<TResult>> work, bool workEnds, CancellationToken token)
+    {
+        var retry = default(CancelledLoadRetry);
+        var started = false;
+        while (true)
+        {
+            try
+            {
+                return (await joined.ConfigureAwait(false), run);
+            }
+            catch (Exception ex) when (!started && retry.Allows(ex, token))
+            {
+                retry = retry.Next();
+            }
+
+            // A run leaves the table before its callers see how it ended, so this finds a newer one or none.
+            joined = StartOrJoin(key, state, work, workEnds, token, out started, out run);
         }
     }
 

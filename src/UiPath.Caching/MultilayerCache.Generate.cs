@@ -10,6 +10,9 @@ internal sealed partial class MultilayerCache
         _ => InnerRead.None,
     };
 
+    /// <summary>What the caller's read tells a later generation of its own, which is not a reread: a caller whose read failed still keeps its value locally only.</summary>
+    private static InnerRead InnerReadOfRerun(InnerRead read) => read == InnerRead.Unconfirmed ? InnerRead.Unconfirmed : InnerRead.None;
+
     /// <summary>A local hit only, never the inner tier: for a caller that has just taken a key, where the only thing that can have changed is a run of this process.</summary>
     private bool TryGetLocalEntry<T>(CacheEntryOptions options, [MaybeNullWhen(false)] out ICacheEntry<T?> entry)
     {
@@ -139,8 +142,9 @@ internal sealed partial class MultilayerCache
         InnerRead innerRead,
         CancellationToken token)
     {
-        // A generation of its own is not a reread: a caller whose read failed still keeps its value locally only.
-        var rerun = innerRead == InnerRead.Unconfirmed ? InnerRead.Unconfirmed : InnerRead.None;
+        var rerun = InnerReadOfRerun(innerRead);
+        var retry = default(CancelledLoadRetry);
+        var started = false;
         while (true)
         {
             try
@@ -163,12 +167,18 @@ internal sealed partial class MultilayerCache
                 }
 
                 // The value went while the run was ending, perhaps before this caller came: it is answered by a generation of its own.
-                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out _);
+                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out started);
             }
             catch (InFlightAbandonedException)
             {
                 // The batch or TryAdd that held the key gave it up: it is up for taking again, after a wait that makes the caller's miss stale.
-                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out _);
+                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out started);
+            }
+            catch (Exception ex) when (!started && retry.Allows(ex, token))
+            {
+                // Before the fallback below, so a caller that loads again neither counts the failure nor serves the kept value for it.
+                retry = retry.Next();
+                pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out started);
             }
             catch (Exception ex) when (CanFallBack(ex, token) && TryGetStale<T>(options.CacheKey.Name, policy, out var current, out var kept))
             {

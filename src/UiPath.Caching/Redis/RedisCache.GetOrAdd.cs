@@ -296,13 +296,9 @@ internal sealed partial class RedisCache
 
     private bool ShouldStoreGenerated<T>(T? value) => _tombstoneGrace is null && (!IsDefault(value) || _cacheNullValues);
 
-    /// <summary>One run per Redis key and type: concurrent callers join the run in progress, which reads Redis once and generates only on a miss, and share its result or failure; it runs on its own token, cancelled once every caller has cancelled. Keyed by the Redis key, not the cache key, which a strategy may map to different Redis keys, and by value, so a prefixed key is never rendered to a string. The work ends the run itself, so the caller that started it awaits the work's own task. A get-or-add and a result call join the same run under either <see cref="RedisCacheOptions.FrameClock"/>, and a joiner takes the verdict of the run's read.</summary>
+    /// <summary>One run per Redis key and type: concurrent callers join the run in progress, which reads Redis once and generates only on a miss, and share its result or failure; it runs on its own token, cancelled once every caller has cancelled. Keyed by the Redis key, not the cache key, which a strategy may map to different Redis keys, and by value, so a prefixed key is never rendered to a string. The work ends the run itself, so the caller that started it awaits the work's own task. A get-or-add and a result call join the same run under either <see cref="RedisCacheOptions.FrameClock"/>, and a joiner takes the verdict of the run's read, or runs again when the run ended cancelled (see <see cref="CancelledLoadRetry"/>).</summary>
     private ValueTask<T?> ShareGenerationAsync<T, TArgs>(RedisKey redisKey, TArgs args, Func<TArgs, IInFlightEnd<T?>, ValueTask<T?>> work, CancellationToken token) =>
-        ShareGenerationAsync(redisKey, args, work, token, out _);
-
-    /// <summary>As <see cref="ShareGenerationAsync{T, TArgs}(RedisKey, TArgs, Func{TArgs, IInFlightEnd{T}, ValueTask{T}}, CancellationToken)"/>, also handing back the run, whose <see cref="IInFlightRun.Expiration"/> is what the starter stored.</summary>
-    private ValueTask<T?> ShareGenerationAsync<T, TArgs>(RedisKey redisKey, TArgs args, Func<TArgs, IInFlightEnd<T?>, ValueTask<T?>> work, CancellationToken token, out IInFlightRun flight) =>
-        GenerationsOf<T>().StartOrJoinAsync(new HashedRedisKey(redisKey), (Args: args, Work: work), static (state, run) => state.Work(state.Args, run), token, out _, out flight);
+        GenerationsOf<T>().StartOrJoinOrRetryAsync(new HashedRedisKey(redisKey), (Args: args, Work: work), static (state, run) => state.Work(state.Args, run), token);
 
     /// <summary>The runs of one value type, so a result needs no box and no cast.</summary>
     private InFlight<HashedRedisKey, T?> GenerationsOf<T>() =>

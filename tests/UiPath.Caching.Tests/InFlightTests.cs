@@ -1,3 +1,5 @@
+using UiPath.Caching.Tests.Fakes;
+
 namespace UiPath.Caching.Tests;
 
 public class InFlightTests
@@ -631,6 +633,129 @@ public class InFlightTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_caller_that_joined_a_cancelled_run_runs_again_and_is_told_which_run_answered(bool workEnds)
+    {
+        var flights = new InFlight<string, int>();
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var own = 0;
+        var first = Retrying(flights, workEnds, () => new ValueTask<int>(release.Task));
+        var joined = Retrying(flights, workEnds, () => new ValueTask<int>(Interlocked.Increment(ref own)));
+
+        release.SetException(CancelledSharedLoadContract.Cancelled());
+
+        (await joined.AsTask().WaitAsync(Ct)).Should().Be(1);
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(first.AsTask());
+        flights.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_caller_that_ran_again_gets_the_run_its_value_came_from()
+    {
+        var flights = new InFlight<string, int>();
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = flights.StartOrJoinAsync("k", () => new ValueTask<int>(release.Task), EndAsync, Ct, out _).AsTask();
+        static ValueTask<int> Second(int state, IInFlightEnd<int> run)
+        {
+            run.Expiration = DateTimeOffset.UnixEpoch;
+            run.Complete(state);
+            return new ValueTask<int>(state);
+        }
+
+        var pending = flights.StartOrJoinAsync("k", 2, Second, Ct, out var started, out var joinedRun);
+        started.Should().BeFalse();
+        var joined = flights.WaitOrRetryAsync(pending, joinedRun, "k", 2, Second, Ct).AsTask();
+        release.SetException(CancelledSharedLoadContract.Cancelled());
+
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(first);
+        var (value, run) = await joined.WaitAsync(Ct);
+        value.Should().Be(2);
+        run.Should().NotBeSameAs(joinedRun);
+        run.Expiration.Should().Be(DateTimeOffset.UnixEpoch);
+        joinedRun.Expiration.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_run_every_retrying_caller_left_is_not_run_again()
+    {
+        var flights = new InFlight<string, int>();
+        using var firstLeaves = new CancellationTokenSource();
+        using var secondLeaves = new CancellationTokenSource();
+        var runs = 0;
+        ValueTask<int> Work(TaskCompletionSource<int> gate, IInFlightRun run)
+        {
+            Interlocked.Increment(ref runs);
+            return new ValueTask<int>(gate.Task.WaitAsync(run.Token));
+        }
+
+        var never = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = flights.RunOrRetryAsync("k", never, Work, firstLeaves.Token).AsTask();
+        var second = flights.RunOrRetryAsync("k", never, Work, secondLeaves.Token).AsTask();
+        await firstLeaves.CancelAsync();
+        await secondLeaves.CancelAsync();
+
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(first);
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(second);
+        runs.Should().Be(1);
+        flights.Count.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_caller_waits_for_three_cancelled_runs_at_most(bool workEnds)
+    {
+        var hook = new RunTableHook();
+        var flights = new InFlight<string, int>(hook.Comparer<string>());
+        var own = 0;
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starters = new List<Task> { Retrying(flights, workEnds, () => new ValueTask<int>(release.Task)).AsTask() };
+        var joined = Retrying(flights, workEnds, () => new ValueTask<int>(Interlocked.Increment(ref own))).AsTask();
+
+        for (var run = 2; run <= 3; run++)
+        {
+            var next = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var found = hook.TakeOver(() => starters.Add(Retrying(flights, workEnds, () => new ValueTask<int>(next.Task)).AsTask()));
+            release.SetException(CancelledSharedLoadContract.Cancelled());
+            await Task.WhenAny(found, joined).WaitAsync(Ct);
+            release = next;
+        }
+
+        release.SetException(CancelledSharedLoadContract.Cancelled());
+
+        await CancelledSharedLoadContract.Throws<OperationCanceledException>(joined);
+        starters.Should().HaveCount(3);
+        foreach (var starter in starters)
+        {
+            await CancelledSharedLoadContract.Throws<OperationCanceledException>(starter);
+        }
+
+        own.Should().Be(0);
+    }
+
+    [Fact]
+    public void Only_a_cancellation_nobody_asked_for_is_tried_again_and_only_a_known_one_without_a_limit()
+    {
+        var cancelled = CancelledSharedLoadContract.Cancelled();
+        var timedOut = new TaskCanceledException("timed out", new TimeoutException());
+        var asked = new CancellationToken(canceled: true);
+        var retry = default(CancelledLoadRetry);
+
+        retry.Allows(cancelled, Ct).Should().BeTrue();
+        retry.Allows(new TaskCanceledException("wrapped", new InvalidOperationException()), Ct).Should().BeTrue();
+        retry.Allows(cancelled, asked).Should().BeFalse("the caller's own token is cancelled");
+        retry.Allows(timedOut, Ct).Should().BeFalse("a timeout is a failure");
+        retry.Allows(new TimeoutException(), Ct).Should().BeFalse();
+        retry.Allows(new InvalidOperationException(), Ct, asked).Should().BeFalse();
+
+        var spent = retry.Next().NextAfter(asked).NextAfter(CancellationToken.None);
+        retry.Next().NextAfter(asked).Allows(cancelled, Ct).Should().BeTrue("a load whose leader was cancelled is not counted");
+        spent.Allows(cancelled, Ct).Should().BeFalse();
+        spent.Allows(cancelled, Ct, asked).Should().BeTrue();
+    }
+
     [Fact]
     public void Keys_that_differ_in_any_part_are_different_and_a_lifetime_that_is_not_set_is_not_zero()
     {
@@ -671,6 +796,25 @@ public class InFlightTests
     }
 
     private static CancellationToken Token(bool cancels) => cancels ? Ct : CancellationToken.None;
+
+    private static ValueTask<int> Retrying(InFlight<string, int> flights, bool workEnds, Func<ValueTask<int>> work) => workEnds
+        ? flights.StartOrJoinOrRetryAsync("k", work, EndAsync, CancellationToken.None)
+        : flights.RunOrRetryAsync("k", work, static (w, _) => w(), CancellationToken.None);
+
+    private static async ValueTask<int> EndAsync(Func<ValueTask<int>> work, IInFlightEnd<int> run)
+    {
+        try
+        {
+            var value = await work();
+            run.Complete(value);
+            return value;
+        }
+        catch (Exception ex)
+        {
+            run.Fail(ex);
+            throw;
+        }
+    }
 
     /// <summary>Work that ends its run itself, as a generation does: out of the table with its result or failure before its task completes.</summary>
     private static async ValueTask<int> EndOwn(TaskCompletionSource<int> release, IInFlightEnd<int> run)

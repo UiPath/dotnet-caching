@@ -14,6 +14,9 @@ Two layers:
   caller runs the generator and the others join it. It is on by default for the `InMemoryRedis` and
   `InMemory` providers. Disable it with `LocalSingleFlightEnabled: false`. `LocalSingleFlightTimeout` is how long
   a conditional add (`TryAddAsync`) waits for a run that holds its key.
+  When the generator ends in an `OperationCanceledException` that a joined caller did not ask for, that
+  caller joins the next run or runs its own generator, at most twice. A cancellation whose inner exception
+  is a `TimeoutException`, as `HttpClient` throws on its timeout, is a failure and reaches every caller.
 - The distributed lock (`IDistributedLock`, default implementation `RedisDistributedLock`) gives
   cross-node single-flight via Redis `SET NX`. It is off by default. `AddInMemoryRedis()` registers
   the implementation, so the only opt-in is `DistributedLockEnabled: true`

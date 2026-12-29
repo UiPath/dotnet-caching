@@ -207,6 +207,42 @@ public sealed partial class SourceCapabilitiesTests
     }
 
     [Fact]
+    public async Task A_joining_caller_loads_again_when_the_late_factory_it_was_handed_ends_cancelled()
+    {
+        var source = new InPlaceSource();
+        var timeout = TimeSpan.FromSeconds(7);
+        var life = TimeSpan.FromSeconds(10);
+        var node = await OpenAsync(source, sourcePolicy: new CachePolicy
+        {
+            FailSafeEnabled = true,
+            FailSafeDistributedEnabled = true,
+            FailSafeTimeout = timeout,
+        });
+        var now = Clock.GetUtcNow();
+        var stale = new Item("old");
+        source.Put("key", stale, new(now, now + life));
+        var generated = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var expiryReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leader = node.Cache.GetOrAddAsync("key", _ => generated.Task, cancellationToken: Ct).AsTask();
+        await node.Time.WaitForTimerWhileRunningAsync(timeout, leader, Ct);
+        var fresh = new Item("joined factory");
+        var joined = node.Cache.GetOrAddAsync("key", _ => Task.FromResult<Item?>(fresh), cancellationToken: Ct).AsTask();
+
+        // The copy expires once the leader has accepted it, so the joining caller cannot be served it and waits for the late factory.
+        source.AfterPointRead = () => Clock.AfterNextRead(() => Clock.AfterNextRead(() => Clock.AfterNextRead(() =>
+        {
+            Clock.Advance(life - timeout);
+            expiryReached.TrySetResult();
+        })));
+        Clock.Advance(timeout);
+        (await leader).Should().Be(stale);
+        await expiryReached.Task.WaitAsync(Ct);
+        generated.SetException(new OperationCanceledException(new CancellationToken(canceled: true)));
+
+        (await joined).Should().Be(fresh);
+    }
+
+    [Fact]
     public async Task A_soft_timeout_with_no_servable_copy_keeps_awaiting_the_factory()
     {
         var source = new InPlaceSource();
