@@ -90,7 +90,7 @@ internal static class StartGates
     public static GateFailure? Server(PreflightResult preflight) =>
         preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
 
-    public static IEnumerable<GateFailure> Memory(PreflightResult preflight, DryRunStamp dry, StageDriverOptions options)
+    public static IEnumerable<GateFailure> Memory(PreflightResult preflight, DryRunStamp dry, StageDriverOptions options, bool sidesOnInstances)
     {
         if (preflight.Memory is not { Count: > 0 } primaries)
         {
@@ -100,7 +100,7 @@ internal static class StartGates
 
         foreach (var primary in primaries)
         {
-            if (MemoryReason(primary, dry.EstimatedBytes, options) is { } reason)
+            if (MemoryReason(primary, dry.EstimatedBytes, options.StartMemoryCapacity(sidesOnInstances), options.MemoryHeadroom) is { } reason)
             {
                 yield return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, $"{reason}:{primary.Endpoint}");
             }
@@ -213,9 +213,9 @@ internal static class StartGates
         return string.Create(CultureInfo.InvariantCulture, $"view_changed:{(side is null ? string.Empty : side + ":")}stable={elapsed}s/{window}s");
     }
 
-    private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, StageDriverOptions options)
+    private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, long? capacityBytes, decimal headroom)
     {
-        var limit = options.MemoryCapacityBytes ?? primary.MaxBytes;
+        var limit = capacityBytes ?? primary.MaxBytes;
         if (limit is null)
         {
             return "maxmemory_unknown";
@@ -231,7 +231,7 @@ internal static class StartGates
             return "used_memory_unknown";
         }
 
-        return used + (decimal)estimatedBytes <= limit.Value * (1 - options.MemoryHeadroom) ? null : "insufficient_headroom";
+        return used + (decimal)estimatedBytes <= limit.Value * (1 - headroom) ? null : "insufficient_headroom";
     }
 
     private static void AddNodeListFailures(StepInput i, StageDriverOptions options, List<GateFailure> failures, string? side = null)

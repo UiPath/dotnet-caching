@@ -34,6 +34,35 @@ public class KeyMoveRegistrationTests
     }
 
     [Theory]
+    [InlineData(null, null, null, null, null)]
+    [InlineData(null, null, "300", null, 300L)]
+    [InlineData(null, "200", "300", null, 200L)]
+    [InlineData("100", null, "300", 100L, 300L)]
+    [InlineData("100", " 200 ", null, 100L, 200L)]
+    [InlineData("100", null, null, 100L, null)]
+    public static void Each_side_of_an_instance_move_has_its_own_memory_capacity_and_only_the_destination_takes_the_shared_one(
+        string? source, string? destination, string? shared, long? expectedSource, long? expectedDestination)
+    {
+        var router = CapacitySettings(source, destination, shared);
+
+        var driver = RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), router, null, instanceMove: true);
+
+        driver.MemoryCapacityOf(RecordSide.Src).Should().Be(expectedSource);
+        driver.MemoryCapacityOf(RecordSide.Dst).Should().Be(expectedDestination);
+        driver.MemoryCapacityBytes.Should().Be(shared is null ? null : 300L, "a group that moves its keys in place reads the shared setting");
+    }
+
+    [Fact]
+    public static void A_key_move_reads_no_instance_move_capacity()
+    {
+        var driver = RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), CapacitySettings("100", "200", "300"), null);
+
+        driver.MemoryCapacityBytes.Should().Be(300);
+        driver.SourceMemoryCapacityBytes.Should().BeNull();
+        driver.DestinationMemoryCapacityBytes.Should().BeNull();
+    }
+
+    [Theory]
     [InlineData("MemoryCapacityBytes", "0")]
     [InlineData("NodeListStableWindow", "-00:00:01")]
     public static void A_nonpositive_key_move_evidence_setting_is_rejected(string name, string value)
@@ -349,6 +378,14 @@ public class KeyMoveRegistrationTests
         act.Should().NotThrow();
         seen.Should().Be(1);
     }
+
+    private static IConfigurationSection CapacitySettings(string? source, string? destination, string? shared) =>
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Source:MemoryCapacityBytes"] = source,
+            ["Router:InstanceMove:Destination:MemoryCapacityBytes"] = destination,
+            ["Router:KeyMove:MemoryCapacityBytes"] = shared,
+        }).Build().GetSection("Router");
 
     private static KeyMoveCacheRegistration NullParse() => new()
     {

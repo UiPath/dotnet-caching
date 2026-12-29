@@ -109,6 +109,19 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(1L << 40, 1L, true)]
+    [InlineData(1L, 1L << 40, false)]
+    [InlineData(1L, null, true)]
+    public async Task The_capacity_gate_judges_the_destination_by_its_own_capacity_before_the_shared_one(long shared, long? destination, bool refused)
+    {
+        var options = new StageDriverOptions { MemoryCapacityBytes = shared, DestinationMemoryCapacityBytes = destination };
+
+        var decision = await InstanceMoveGates.BeforeStartAsync(WithViews(Ready()), options, Ct);
+
+        decision.Failures.Any(failure => failure.Gate == InstanceMoveCapacity.Gate).Should().Be(refused);
+    }
+
+    [Theory]
     [InlineData("probe_failed:one:1", "src:unreadable:probe_failed")]
     [InlineData("topology_changed", "src:unreadable:topology_changed")]
     [InlineData("aof_off:one:1", "src:unreadable:probe_failed")]
@@ -257,6 +270,8 @@ public sealed partial class InstanceMoveGateTests
     [Theory]
     [InlineData(false, "aof")]
     [InlineData(true, "aof")]
+    [InlineData(false, "aof_unknown")]
+    [InlineData(true, "aof_unknown")]
     [InlineData(false, "wait_generation")]
     [InlineData(true, "wait_generation")]
     public async Task Fresh_durability_evidence_is_required_independently_on_each_side(bool destination, string missing)
@@ -269,7 +284,8 @@ public sealed partial class InstanceMoveGateTests
 
         InstanceMoveGateSide Durable(InstanceMoveGateSide original, RecordSide side, bool breakSide)
         {
-            var result = WithDurability(original with { Capabilities = Caps(wait: true, aof: true) }, side, aof: !breakSide || missing != "aof");
+            bool? appendOnly = missing switch { "aof" => false, "aof_unknown" => null, _ => true };
+            var result = WithDurability(original with { Capabilities = Caps(wait: true, aof: true) }, side, aof: breakSide ? appendOnly : true);
             return breakSide && missing == "wait_generation"
                 ? result with { ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(side, input.Time) with { Proof = Proof(side, input.Time) with { Generation = Generation with { RunId = "old" } } }) }
                 : result;

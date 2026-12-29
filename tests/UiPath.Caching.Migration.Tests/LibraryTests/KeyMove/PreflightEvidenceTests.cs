@@ -189,16 +189,79 @@ public class PreflightEvidenceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_persistence_report_that_cannot_be_read_fails_the_preflight_and_is_not_a_disabled_one(bool throws)
+    public async Task A_server_that_reports_no_memory_limit_takes_the_configured_capacity(bool source)
+    {
+        var side = source ? RecordSide.Src : RecordSide.Dst;
+        var primary = new ScriptedPrimary(First)
+        {
+            MaxMemory = () => string.Empty,
+            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\n", persistence: "# Persistence\r\naof_enabled:0\r\n"),
+        };
+
+        var result = await CheckAsync(new ScriptedTopology(primary), side, capacityBytes: 4096);
+
+        result.Failures.Should().BeEmpty();
+        var reading = result.Memory.Single();
+        reading.Memory.UsedBytes.Should().Be(1000);
+        // The report names no used_memory_dataset, so the source counts its whole used memory.
+        reading.DatasetBytes.Should().Be(source ? 1000 : null);
+    }
+
+    [Theory]
+    [InlineData(true, "set InstanceMove:Source:MemoryCapacityBytes in the router's section")]
+    [InlineData(false, "set InstanceMove:Destination:MemoryCapacityBytes or KeyMove:MemoryCapacityBytes in the router's section")]
+    public async Task A_refusal_for_a_missing_memory_limit_names_the_setting_of_its_side(bool source, string advice)
     {
         var primary = new ScriptedPrimary(First)
         {
-            Info = Sections(persistence: throws ? null : "# Persistence\r\nloading:0\r\n"),
+            MaxMemory = () => string.Empty,
+            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\n"),
         };
+
+        var result = await CheckAsync(new ScriptedTopology(primary), source ? RecordSide.Src : RecordSide.Dst);
+
+        var failure = result.Failures.Should().ContainSingle().Subject;
+        failure.Code.Should().Be("memory_unreadable");
+        failure.Detail.Should().EndWith(advice);
+    }
+
+    [Fact]
+    public async Task A_configured_capacity_does_not_stand_in_for_the_used_memory()
+    {
+        var primary = new ScriptedPrimary(First) { Info = Sections(memory: "# Memory\r\nmaxmemory:0\r\n") };
+
+        var result = await CheckAsync(new ScriptedTopology(primary), RecordSide.Dst, capacityBytes: 4096);
+
+        var failure = result.Failures.Should().ContainSingle().Subject;
+        failure.Code.Should().Be("memory_unreadable");
+        failure.Detail.Should().EndWith("the used memory could not be read");
+    }
+
+    [Fact]
+    public async Task A_persistence_report_that_cannot_be_read_fails_the_preflight_and_is_not_a_disabled_one()
+    {
+        var primary = new ScriptedPrimary(First) { Info = Sections(persistence: null) };
 
         var result = await CheckAsync(new ScriptedTopology(primary));
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("persistence_unreadable");
+        result.Memory.Single().AppendOnly.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("# Persistence\r\nloading:0\r\n")]
+    public async Task A_persistence_report_that_does_not_name_the_append_only_file_leaves_it_unknown(string persistence)
+    {
+        var primary = new ScriptedPrimary(First)
+        {
+            MaxMemory = () => throw new RedisCommandException("unknown command 'CONFIG'"),
+            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\nused_memory_dataset:700\r\nmaxmemory:4096\r\n", persistence: persistence),
+        };
+
+        var result = await CheckAsync(new ScriptedTopology(primary));
+
+        result.Failures.Should().BeEmpty();
         result.Memory.Single().AppendOnly.Should().BeNull();
     }
 
@@ -301,9 +364,9 @@ public class PreflightEvidenceTests
     private static Func<string, int, string> Sections(string? memory = ScriptedPrimary.Memory, string? persistence = ScriptedPrimary.Persistence, string? keyspace = ScriptedPrimary.Keyspace) =>
         (section, _) => (section switch { "memory" => memory, "persistence" => persistence, _ => keyspace }) ?? throw new TimeoutException(section);
 
-    private static Task<InstanceMovePreflight> CheckAsync(ScriptedTopology topology, RecordSide side = RecordSide.Src, ManualTimeProvider? time = null)
+    private static Task<InstanceMovePreflight> CheckAsync(ScriptedTopology topology, RecordSide side = RecordSide.Src, ManualTimeProvider? time = null, long? capacityBytes = null)
     {
         var clock = time ?? new ManualTimeProvider();
-        return new PreflightChecker(topology, Options, clock).CheckInstanceAsync(side, clock, Ct);
+        return new PreflightChecker(topology, Options, clock) { CapacityBytes = capacityBytes }.CheckInstanceAsync(side, clock, Ct);
     }
 }
