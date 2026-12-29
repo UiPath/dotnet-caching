@@ -31,6 +31,22 @@ public class MultilayerHashCacheReplaceTests
         h.InnerReads.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_merge_through_a_tier_that_cannot_tell_whether_it_found_the_hash_leaves_the_next_read_to_it(bool background)
+    {
+        using var h = new Rig(tells: false);
+        await h.Cache.SetAsync<string>("k", Fields(("a", "1"), ("b", "2")), Awaited, Ct);
+        h.Stored = Fields(("a", "9"));
+
+        (await h.Cache.SetAsync<string>("k", Fields(("a", "9")), Merge, background ? Background : Awaited, Ct)).Should().BeTrue();
+        await h.Settled();
+
+        (await h.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(Fields(("a", "9")));
+        h.InnerReads.Should().Be(1);
+    }
+
     [Fact]
     public async Task A_merge_into_a_hash_not_held_locally_leaves_the_next_read_to_the_inner_tier()
     {
@@ -193,10 +209,17 @@ public class MultilayerHashCacheReplaceTests
     {
         private int _innerReads;
 
-        public Rig(bool memoryOnly = false)
+        public Rig(bool memoryOnly = false, bool tells = true)
         {
-            var options = new InMemoryRedisCacheOptions();
-            var inner = Substitute.For<IHashCache>();
+            var options = new InMemoryRedisCacheOptions { PeerFieldUpdates = false };
+            var inner = tells ? Substitute.For<IHashCache, ISharedHashTier>() : Substitute.For<IHashCache>();
+            if (inner is ISharedHashTier tier)
+            {
+                ValueTaskStubs.Returns(
+                    tier.MergeUncountedAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()),
+                    new ValueTask<VersionedWrite>(new VersionedWrite(true, 0, null, Existed: true)));
+            }
+
             ValueTaskStubs.Returns(
                 inner.SetAsync<string?>(Arg.Any<CacheKey>(), Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()),
                 new ValueTask<bool>(true));

@@ -28,8 +28,14 @@ internal record struct InternalHashCacheEntryOptions : ILayeredOptions<InternalH
     /// <summary>The count of the hash's writes the entry is the state of; zero when it is not known.</summary>
     public long Version { get; set; }
 
-    /// <summary>The background write whose fields the entry is made of; its version is told once it returns.</summary>
-    public OwnWrite? Pending { get; set; }
+    /// <summary>A merge is known to have found a hash in the inner tier, so the fields of the held copy can still be there.</summary>
+    public bool Existed { get; set; }
+
+    /// <summary>The entry being kept holds fields of a write the inner tier did not take.</summary>
+    public bool NotLanded { get; set; }
+
+    /// <summary>Where a write made while the inner tier is disconnected stands among those of the key, as <see cref="BackgroundWrites.Keeper.Order"/> tells of the others; zero, before them all, for a fill.</summary>
+    public long Order { get; set; }
 
     /// <summary>The writes of this node laid over <see cref="Version"/> in the entry being kept.</summary>
     public OwnWrite[]? Own { get; set; }

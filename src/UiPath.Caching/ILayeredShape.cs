@@ -70,14 +70,11 @@ internal interface ILayeredShape<TValue, TOptions, TWrite>
     /// <summary>What the write counted for the event that announces it.</summary>
     VersionedWrite Counted(TWrite write);
 
-    /// <summary>The version the local copy stands on after the write.</summary>
-    long Version(TWrite write);
-
     /// <summary>Keeps the value locally while the inner tier is disconnected.</summary>
     bool KeepWhileDisconnected(TOptions options, TValue value, TimeSpan? maxExpiration, ICacheEntry<TValue>? entry, CachePolicy policy);
 
-    /// <summary>Keeps the value locally after an inner write, as the write's turn allows.</summary>
-    bool KeepWritten(BackgroundWrites.Keeper keeper, TOptions options, TValue value, TimeSpan? maxExpiration, ICacheEntry<TValue>? entry, long version, CachePolicy policy);
+    /// <summary>Keeps the value locally after an inner write came to <paramref name="write"/>, as the write's turn allows.</summary>
+    bool KeepWritten(BackgroundWrites.Keeper keeper, TOptions options, TValue value, TimeSpan? maxExpiration, ICacheEntry<TValue>? entry, TWrite write, CachePolicy policy);
 
     /// <summary>Starts the event that announces the write; may throw.</summary>
     ValueTask<bool> AnnounceSetAsync(TOptions options, VersionedWrite counted, EventCause cause);

@@ -131,13 +131,17 @@ public abstract partial class MultilayerCacheBase
         LinkRefresh(over, Links(to));
     }
 
+    /// <summary>Whether <paramref name="later"/> is <paramref name="changed"/>, or was made over it, directly or through others.</summary>
+    private protected bool BuiltOver(object later, object changed) =>
+        ReferenceEquals(later, changed)
+        || (Links(later) is { Replaces: not ILocalEntry.NoRefresh and var number } && number == Links(changed).ReplacedBy);
+
     /// <summary>Where <paramref name="entry"/> keeps the numbers that link it: itself, unless a custom factory made it with a type of its own.</summary>
     private protected ILocalEntry Links(object entry) =>
         entry as ILocalEntry ?? _links.GetValue(entry, static _ => (ILocalEntry)new CacheEntryFactory().Create<object?>(null, default));
 
-    private bool BuiltOver(object later, object changed) =>
-        ReferenceEquals(later, changed)
-        || (Links(later) is { Replaces: not ILocalEntry.NoRefresh and var number } && number == Links(changed).ReplacedBy);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Unable to drop the local copy of {CacheKey}")]
+    private protected partial void LogDropFailed(Exception ex, LoggedKey cacheKey);
 
     /// <summary>Removes <paramref name="held"/>, and without a shared tier nothing that replaces it meanwhile: a write lost there is lost for good. False when it stays, since the key's local turn is taken.</summary>
     private bool Expire(string name, object held)
@@ -163,9 +167,6 @@ public abstract partial class MultilayerCacheBase
             return true;
         }) is not null;
     }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Unable to drop the local copy of {CacheKey} built over one that a peer's event changed")]
-    private partial void LogDropFailed(Exception ex, LoggedKey cacheKey);
 
     // Its own token has not changed, but one that stores it again or builds over it must find it dropped.
     private void MarkDropping(object held)

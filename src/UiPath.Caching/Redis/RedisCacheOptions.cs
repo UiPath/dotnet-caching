@@ -50,7 +50,8 @@ public class RedisCacheOptions : ICacheOptions
 
     /// <summary>Off by default. On, a <see cref="HashCacheSetOption.HashReplace"/> write that carries an expiration goes to Redis as one <c>HSET</c> and one <c>PEXPIRE</c> in a pipeline, with no transaction around them: two commands in place of five.</summary>
     /// <remarks>
-    /// The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiration until the next write gives it one, so turn this on only where a missing expiration is repaired or accepted.
+    /// A layered cache that holds a copy of the hash sends one <c>EXISTS</c> ahead of them, as it does in the transaction, to know whether the copy may stay.
+    /// The commands are not atomic. When the connection fails between them, a hash the write created stays without an expiration until the next write gives it one, so turn this on only where a missing expiration is repaired or accepted.
     /// The write leaves the <c>_tags_</c> and <c>_version_</c> fields as they are, so keep this off for a hash cache that a router or a key move serves, and where another node counts the writes of the same hashes (<c>PeerFieldUpdates</c>).
     /// It applies to a write on the Redis hash cache that needs no answer from the server beyond success. A write with <see cref="HashCacheSetOption.KeyReplace"/>, a write with no expiration, a write of more than <see cref="HashFieldBatchSize"/> fields, a fill, a counted write of a layered cache with <c>PeerFieldUpdates</c> and a write the router traces keep the transaction.
     /// </remarks>

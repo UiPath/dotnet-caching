@@ -68,14 +68,12 @@ internal sealed partial class MultilayerCache
         public bool KeepWhileDisconnected(AnchoredOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, CachePolicy policy) =>
             Plain.KeepWhileDisconnected(options.Options, value, maxExpiration, entry, policy);
 
-        public bool KeepWritten(BackgroundWrites.Keeper keeper, AnchoredOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, long version, CachePolicy policy) =>
-            Plain.KeepWritten(keeper, options.Options, value, maxExpiration, entry, version, policy);
+        public bool KeepWritten(BackgroundWrites.Keeper keeper, AnchoredOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, bool write, CachePolicy policy) =>
+            Plain.KeepWritten(keeper, options.Options, value, maxExpiration, entry, write, policy);
 
         public bool Written(bool write) => write;
 
         public VersionedWrite Counted(bool write) => default;
-
-        public long Version(bool write) => 0;
 
         public ValueTask<bool> WriteInnerAsync(AnchoredOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => Plain.WriteInnerAsync(options, value, policy, keepRefused);
 

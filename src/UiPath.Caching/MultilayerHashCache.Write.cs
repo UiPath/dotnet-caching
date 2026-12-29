@@ -46,6 +46,7 @@ internal sealed partial class MultilayerHashCache
         var innerCacheDisconnected = GetInnerCacheDisconnected();
         if (innerCacheDisconnected)
         {
+            cacheEntryOptions.Order = _background.NextOrder();
             return await Layered<T>().InternalSetAsync(cacheEntryOptions, values, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
@@ -217,6 +218,7 @@ internal sealed partial class MultilayerHashCache
         var innerCacheDisconnected = GetInnerCacheDisconnected();
         if (innerCacheDisconnected)
         {
+            options.Order = _background.NextOrder();
             return await Layered<T>().InternalSetAsync(options, values, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
         else
@@ -258,25 +260,44 @@ internal sealed partial class MultilayerHashCache
         }
     }
 
-    /// <summary>The local keep of written fields, in the key's local turn: a whole hash a peer may have replaced since its write began is dropped instead. Fields are merged either way, over a held hash that the peer's change updated, marked or dropped, unless they took no version, which leaves open whether they are newer than an update. Both are dropped beside an overlapping write of this node, unless their versions tell which is newer.</summary>
-    private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, CachePolicy policy) =>
-        ((!options.Partial || (_versioned is not null && options.Version == 0)) && keeper.Overheard(options.CacheKey.Name)) || keeper.Overlapped(options.CacheKey.Name, options.Version) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, policy: policy);
+    /// <summary>The local keep of written fields, in the key's local turn: a whole hash a peer may have replaced since its write began is dropped instead. Fields are merged either way, over a held hash that the peer's change updated, marked or dropped, unless they took no version, which leaves open whether they are newer than an update. Both are dropped beside an overlapping write of this node, unless their versions tell which is newer. Fields that landed over another hash than the held one are dropped with it.</summary>
+    private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, CachePolicy policy)
+    {
+        var name = options.CacheKey.Name;
+        ICacheEntry? held = null;
+        var lost = options.Partial ? LostUnder(name, out held) : null;
+        if ((options.Partial && LandedApart(lost, options.Existed, keeper.Order))
+            || ((!options.Partial || (_versioned is not null && options.Version == 0)) && keeper.Overheard(name))
+            || keeper.Overlapped(name, options.Version))
+        {
+            if (held is not null)
+            {
+                // First, so that a removal that fails leaves a copy no later merge is laid over.
+                Dropping(held);
+            }
+
+            return DropOverheard(name);
+        }
+
+        return lost is null || options.Lapsed ? MemorySet(options, value, maxExpiration, policy: policy) : KeepUnderNewer(options with { Expiration = held!.Expiration }, value, lost, keeper.Order, policy);
+    }
 
     private bool MemorySet<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, bool keepWhenAbsent = false, CachePolicy? policy = null, bool read = true)
     {
         if (!options.Partial)
         {
-            return MemorySet(options, CreateEntry(value, options), maxExpiration, policy, read);
+            return MemorySet(options, MakeEntry(options, value, LostBy<T>(options, null, maxExpiration)), maxExpiration, policy, read);
         }
+
+        // Before the merge, which gives the options the metadata of the held copy.
+        var lost = LostBy(options, value, maxExpiration);
 
         // Read, merged and written as one, so two merges of one hash do not each drop the other's fields.
         lock (MergeLock(options.CacheKey.Name))
         {
             if (TryMergeLocal(ref options, value, out var merged, out var held))
             {
-                var entry = CreateEntry(merged, options);
-                LinkBuilt(held, entry);
-                var kept = MemorySet(options, entry, maxExpiration, policy, read);
+                var kept = MemorySet(options, MakeEntry(options, merged, lost, held), maxExpiration, policy, read);
                 if (MergeStands(options.CacheKey.Name, held!))
                 {
                     return kept;
@@ -286,7 +307,7 @@ internal sealed partial class MultilayerHashCache
             {
                 // Nothing held here to merge into: the fields alone are not the hash, so the next read takes it whole from the inner tier, unless there is none.
                 options.Version = 0;
-                return MemorySet(options, CreateEntry(value, options), maxExpiration, read: read);
+                return MemorySet(options, MakeEntry(options, value, lost), maxExpiration, read: read);
             }
         }
 

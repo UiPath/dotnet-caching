@@ -61,7 +61,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
             PeerApply = _versioned is null ? null : TryApplyPeerUpdate,
             PeerRefresh = _peerRefresher is null ? null : HandToRefresh,
             TokenChanged = DropReplacement,
-            Linked = LinkBuilt,
+            Linked = LinkMade,
             OnlyTier = OnlyTier,
             Turns = _background,
             HoldsMemoryEntry = _extendsLocalEntries,

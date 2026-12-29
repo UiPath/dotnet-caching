@@ -28,7 +28,8 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             static s => s.Cache.KeepBackground(s.Options, s.Value, s.Policy, s.Local),
             static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAsync(s.Options, s.Value, s.Policy, s.Local, token), static s => s.Cache.PromoteDetached(s.Options, s.Policy, s.Local), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options, s.Local.Counted), token),
             static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name),
-            appended: options.Partial ? BackgroundWrites.Appended.Part : BackgroundWrites.Appended.Whole);
+            appended: options.Partial ? BackgroundWrites.Appended.Part : BackgroundWrites.Appended.Whole,
+            placed: static (s, order) => s.Local.Order = order);
     }
 
     /// <summary>A merge builds it under the merge lock from the hash held here, or leaves none.</summary>
@@ -40,14 +41,13 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             return MemorySet(options, local.Entry!, DisconnectedLifetime(policy), policy, commit: local.Commit);
         }
 
-        options.Pending = local.Pending;
         lock (MergeLock(options.CacheKey.Name))
         {
-            var merges = TryMergeLocal(ref options, values, out var merged, out var held);
+            var merges = TryMergeLocal(ref options, values, out var merged, out var held, local.Pending);
             if (merges || OnlyTier)
             {
                 local.Entry = CreateEntry(merged ?? values, options);
-                LinkBuilt(merges ? held : null, local.Entry);
+                LinkMade(merges ? held : null, local.Entry);
                 var kept = MemorySet(options, local.Entry, DisconnectedLifetime(policy), merges ? policy : null, commit: local.Commit);
                 if (!merges || MergeStands(options.CacheKey.Name, held!))
                 {
@@ -105,14 +105,9 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
     {
         try
         {
-            if (_versioned is { } versioned)
-            {
-                local.Counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, token).ConfigureAwait(false);
-                Returned(options.CacheKey.Name, local.Pending, local.Counted.Written ? local.Counted.Version : 0);
-                return local.Counted.Written;
-            }
-
-            return await _innerCache.SetAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, token).ConfigureAwait(false);
+            local.Counted = await WriteHashAsync(options, values, policy, _peerLimits, token).ConfigureAwait(false);
+            Returned(options.CacheKey.Name, local.Pending, local.Counted.Written ? local.Counted.Version : 0);
+            return local.Counted.Written;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -124,6 +119,13 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             Returned(options.CacheKey.Name, local.Pending, 0);
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return false;
+        }
+        finally
+        {
+            if (!local.Counted.Written)
+            {
+                MarkNotLanded(options.CacheKey.Name, local.Entry, new LostWrite(local.Order, options.Partial ? values.Keys : null, options.Metadata is not null));
+            }
         }
     }
 
@@ -154,12 +156,24 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         && _memoryCache.TryGetValue(name, out object? held) && held is not null
         && (!HashVersions.TryGet(held, out var version) || Array.IndexOf(version.Own, write) >= 0);
 
-    private void PromoteDetached<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local)
+    private void PromoteDetached<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local) =>
+        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, Local: local), static s => s.Cache.PromoteInTurn(s.Options, s.Policy, s.Local));
+
+    private bool PromoteInTurn<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local)
     {
-        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, Local: local), static s =>
-            s.Cache.HoldsUpdated(s.Options.CacheKey.Name, s.Local)
-                ? s.Cache.DropOverheard(s.Options.CacheKey.Name)
-                : s.Local.Entry is { } entry && s.Cache.Promoted(s.Options.CacheKey.Name, entry, entry, s.Cache.PromoteLocal(s.Options, entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Local.Commit)));
+        var name = options.CacheKey.Name;
+        if (HoldsUpdated(name, local))
+        {
+            return DropOverheard(name);
+        }
+
+        if (options.Partial && LandedApart(LostUnder(name, out _), local.Counted.Existed, local.Order))
+        {
+            DropApart(name, local.Entry, local.Order);
+            return false;
+        }
+
+        return local.Entry is { } entry && Promoted(name, entry, entry, PromoteLocal(options, entry, ConnectedLifetime(policy), policy, local.Commit));
     }
 
     // The entry is still the held one, and a peer's update waits, for as long as the lock is held.
@@ -196,5 +210,8 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         public OwnWrite? Pending { get; set; }
 
         public LocalCommit? Commit { get; init; }
+
+        /// <summary>As <see cref="BackgroundWrites.Keeper.Order"/>; zero, before every write of the key, for a fill.</summary>
+        public long Order { get; set; }
     }
 }

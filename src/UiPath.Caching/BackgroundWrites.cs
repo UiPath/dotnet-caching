@@ -17,7 +17,6 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     // Keys share counters by stripe; locks are shared by more stripes than counters are, so a cache with many stripes keeps few locks.
     private const int Stripes = 8192;
     private const int StripeLocks = 1024;
-    private const long NotAttached = long.MinValue;
 
     private readonly Lock _gate = new();
     // Exact per key where a stripe's count is shared.
@@ -36,9 +35,9 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private long[] _changes = [];
     // Unordered writes in flight per stripe: the inner tier may change under a read until each ends.
     private int[] _writing = [];
-    // The number of the last change of a peer heard per stripe, and the last number given: a write in flight compares its stripe's with the number it began at.
+    // The number of the last change of a peer heard per stripe, and the last number given, to such a change or to a write: a write in flight compares its stripe's with its own.
     private long[] _heard = [];
-    private long _lastHeard;
+    private long _lastNumber;
     // Topics being attached. Not counted per topic: while there is one, no key of any topic is kept, since a peer's change can pass unheard.
     private int _attaching;
     private Lock[] _stripes = [];
@@ -173,10 +172,10 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     public bool? RunWithoutEvent<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Action<TState>? dropped = null) =>
         RunCore(key, state, local, work, new Issue(true, false, false), dropped, null);
 
-    /// <summary>As <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> for a write that is only part of the key's value, which every write of the key must reach the inner tier.</summary>
-    public bool RunAppending<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Func<TState, bool> overtaken, Action<TState>? dropped = null, Appended appended = Appended.Whole) =>
+    /// <summary>As <see cref="Run{TState}(string, TState, Func{TState, bool}, Func{TState, CancellationToken, ValueTask})"/> for a write that is only part of the key's value, which every write of the key must reach the inner tier. <paramref name="placed"/> gets its number, as <see cref="Keeper.Order"/>, before anything else runs.</summary>
+    public bool RunAppending<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Func<TState, bool> overtaken, Action<TState>? dropped = null, Appended appended = Appended.Whole, Action<TState, long>? placed = null) =>
         // Its place is never reserved past the limit, so it is never refused; a fill is no change of the key.
-        RunCore(key, state, local, work, new Issue(false, appended != Appended.Fill, appended == Appended.Part), dropped, overtaken) ?? false;
+        RunCore(key, state, local, work, new Issue(false, appended != Appended.Fill, appended == Appended.Part), dropped, overtaken, placed) ?? false;
 
     /// <summary>Starts watching the key for changes by anything but a fill; the token it returns is what <see cref="FillIntact"/> takes.</summary>
     public long BeginFill(string key, bool timed = false, bool independentTiming = false, TopicKey topic = default) =>
@@ -232,7 +231,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             lock (StripeLock(stripe))
             {
                 Interlocked.Increment(ref _changes[stripe]);
-                Volatile.Write(ref _heard[stripe], Interlocked.Increment(ref _lastHeard));
+                Volatile.Write(ref _heard[stripe], Interlocked.Increment(ref _lastNumber));
             }
         }
     }
@@ -266,11 +265,12 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return EnterUnordered(key, null);
         }
 
-        var began = Began();
         var mine = new Awaited();
         Task? previous;
+        long began;
         lock (_gate)
         {
+            began = Began();
             previous = EnterLocked(key, mine);
         }
 
@@ -296,11 +296,12 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return EnterUnordered(null, all);
         }
 
-        var began = Began();
         var mine = new Awaited();
         List<Task>? pending = null;
+        long began;
         lock (_gate)
         {
+            began = Began();
             foreach (var key in all)
             {
                 if (EnterLocked(key, mine) is { } previous)
@@ -347,6 +348,18 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>Taken before an inner read whose value <see cref="Fill{TState}(string, long, TState, Func{TState, bool})"/> may keep locally.</summary>
     public long Mark(string key) => _counting && Volatile.Read(ref _attaching) == 0 ? Volatile.Read(ref _changes[Stripe(key)]) : Untracked;
+
+    /// <summary>Asked by a background write of the key as it runs: whether another one waits behind it.</summary>
+    public bool Followed(string key)
+    {
+        lock (_gate)
+        {
+            return _tails.TryGetValue(key, out var tail) && tail.Background is { Taken: false };
+        }
+    }
+
+    /// <summary>The number of a write that takes no place here, above those of the writes issued before it, as <see cref="Keeper.Order"/> is. No two writes get the same.</summary>
+    public long NextOrder() => Interlocked.Increment(ref _lastNumber);
 
     /// <summary>Null, and nothing kept, when the key or one sharing its stripe changed since <paramref name="mark"/>, or a write of the key is in flight; otherwise what <paramref name="set"/> returned.</summary>
     public bool? Fill<TState>(string key, long mark, TState state, Func<TState, bool> set) => FillCore(key, mark, state, set, advance: false);
@@ -527,7 +540,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             lock (_stripes[held])
             {
                 // Taken here, as a single change's is, so a stripe's number never goes down.
-                var number = Interlocked.Increment(ref _lastHeard);
+                var number = Interlocked.Increment(ref _lastNumber);
                 for (var stripe = held; stripe < Stripes; stripe += StripeLocks)
                 {
                     Interlocked.Increment(ref _changes[stripe]);
@@ -866,8 +879,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     // Read in the key's local turn, which a peer's change takes too: one heard later finds the token of what is kept.
     private bool HeardSince(string key, long began) => _counting && Volatile.Read(ref _heard[Stripe(key)]) > began;
 
-    // Below every number while a topic is not attached yet, so nothing the write brings is kept.
-    private long Began() => Volatile.Read(ref _attaching) == 0 ? Volatile.Read(ref _lastHeard) : NotAttached;
+    // The write's own number, taken under _gate with its place if it has one. Negative, so below that of every change, while a topic is not attached yet, so nothing the write brings is kept.
+    private long Began() => Volatile.Read(ref _attaching) == 0 ? NextOrder() : -NextOrder();
 
     private Lock StripeLock(int stripe) => _stripes[stripe % StripeLocks];
 
@@ -1094,7 +1107,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
-    private bool? RunCore<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Issue issue, Action<TState>? dropped, Func<TState, bool>? overtaken)
+    private bool? RunCore<TState>(string key, TState state, Func<TState, bool> local, Func<TState, CancellationToken, ValueTask> work, Issue issue, Action<TState>? dropped, Func<TState, bool>? overtaken, Action<TState, long>? placed = null)
     {
         // A write that sends no event is a fill.
         var (coalesce, publishes, part) = issue;
@@ -1142,10 +1155,11 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             }
 
             started = tail;
-            issued = ++tail.Issued;
+            issued = NextOrder();
             Interlocked.Increment(ref _changes[Stripe(key)]);
         }
 
+        placed?.Invoke(state, issued);
         if (replaced is not null)
         {
             Coalesced();
@@ -1349,7 +1363,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <param name="keys">The key, or an array of them: one field, since every write in flight holds the turn.</param>
     /// <param name="mine">The write's place in the order; none while writes are only counted.</param>
     /// <param name="previous">The writes issued before it.</param>
-    /// <param name="began">The number of the last change of a peer heard as the write began.</param>
+    /// <param name="began">The number the write took as it began, negative while a topic was not attached yet.</param>
     internal readonly struct Turn(BackgroundWrites? owner, object? keys, Awaited? mine, Task previous, long began) : IDisposable
     {
         public Task Previous => previous ?? Task.CompletedTask;
@@ -1373,7 +1387,10 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     internal readonly struct Keeper(BackgroundWrites? owner, Awaited? mine, long began)
     {
         /// <summary>Whether the write began while a topic was not attached yet, so a peer's change of the key may have passed unheard.</summary>
-        public bool Unheard => began == NotAttached;
+        public bool Unheard => began < 0;
+
+        /// <summary>Tells which of two writes of a key is the newer: the number the write took in the same step as its place in the order, above those of the writes issued before it.</summary>
+        public long Order => Math.Abs(began);
 
         /// <summary>Whether a peer's change of the key, or of one sharing its stripe, was heard since the write began: it may have replaced the write, and its event is spent. Asked inside <see cref="Local"/>.</summary>
         public bool Overheard(string of) => owner?.HeardSince(of, began) == true;
@@ -1451,7 +1468,6 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         // Under _gate, except Applied, which is under Gate.
         public Queued? Background;
         public List<Awaited>? Awaited;
-        public long Issued;
         public long Applied;
 
         // Under _gate: the highest version a write of the key returned while the tail lived, and whether the returns came from more than one epoch of the hash.

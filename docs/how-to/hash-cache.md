@@ -242,7 +242,7 @@ A read of the whole hash goes by `HSCAN` pages once the hash holds more than ten
 
 ## Scripted merges
 
-A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` and `_version_` fields and the expiry, five commands for one field.
+A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` and `_version_` fields and the expiry, five commands for one field. A layered cache with `PeerFieldUpdates` off that holds a copy of the hash puts one `EXISTS` ahead of the fields, in the same transaction, script or pipeline. The connection's user needs `EXISTS`: a server that refuses it to the user refuses the whole transaction. When Redis no longer has the hash, the merge drops the copy, and the next read takes the hash from Redis. With more background merges of the key waiting behind it, the copy stays until the last of them lands.
 
 `Caching:Redis:ScriptedHashMerges` (off by default) sends the same merge as one script, which Redis runs as one step, so the hash never has the fields without the expiry:
 
@@ -262,7 +262,7 @@ Before you turn it on:
 
 A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` field and the expiry, five commands for one field. A cache that adds single fields often, such as a set that grows one member at a time, pays that for every member.
 
-`Caching:Redis:PipelinedHashMerges` (off by default) sends such a merge as one `HSET` and one `PEXPIRE` in a pipeline:
+`Caching:Redis:PipelinedHashMerges` (off by default) sends such a merge as one `HSET` and one `PEXPIRE` in a pipeline, after the `EXISTS` of a layered cache that holds a copy:
 
 ```json
 "Caching": { "Redis": { "PipelinedHashMerges": true } }
@@ -278,7 +278,7 @@ It applies to a write that has an expiration and needs nothing from the server b
 
 Before you turn it on:
 
-- The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiry until the next write gives it one. Use it where a reader repairs or accepts that, for example by writing again when `GetCacheEntryAsync` returns an entry that never expires.
+- The commands are not atomic. When the connection fails between them, a hash the write created stays without an expiry until the next write gives it one. Use it where a reader repairs or accepts that, for example by writing again when `GetCacheEntryAsync` returns an entry that never expires. A hash that expires between the `EXISTS` and the fields is told as found, and the local copy then stays until its own expiration.
 - The write does not remove the `_tags_` field. Keep the setting off for a hash cache that a router or a key move serves.
 - The write does not remove the `_version_` field either. Keep the setting off where another node has `PeerFieldUpdates` on for the same hashes: a node that misses the event of the merge could keep the old field until its copy expires.
 - A merge into a key that holds another type fails and returns `false`. Its expiry is still sent, as in the transaction.

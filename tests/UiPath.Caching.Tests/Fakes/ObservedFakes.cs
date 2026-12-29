@@ -359,10 +359,41 @@ internal class FrameTierDouble : TierDouble, IFrameTier
     /// <summary>The tier as an <see cref="IHashCache"/>, and the object that counts.</summary>
     public static (IHashCache Cache, FrameTierDouble Tier) ForHashCache(bool keepsBounds = true)
     {
-        var (cache, tier) = Make<IHashCache, FrameTierDouble>();
+        var (cache, tier) = Make<IHashCache, HashFrameTierDouble>();
         tier.KeepsBounds = keepsBounds;
         return (cache, tier);
     }
+}
+
+/// <summary>A <see cref="FrameTierDouble"/> of a hash cache, which takes every write and tells of each merge that it found a hash.</summary>
+internal class HashFrameTierDouble : FrameTierDouble, ISharedHashTier
+{
+    void ISharedTier.Invalidated(CacheKey key)
+    {
+    }
+
+    void ISharedTier.InvalidatedAll()
+    {
+    }
+
+    IDisposable ISharedTier.DemandMaster() => NoMasterScope.Instance;
+
+    ValueTask<VersionedWrite> ISharedHashTier.SetVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token)
+        where T : default => throw new NotSupportedException();
+
+    ValueTask<VersionedWrite> ISharedHashTier.MergeUncountedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token)
+        where T : default => new(new VersionedWrite(true, 0, null, Existed: true));
+
+    ValueTask<VersionedWrite> ISharedHashTier.FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token)
+        where T : default => new(new VersionedWrite(true, 0, null));
+
+    ValueTask<bool> ISharedHashTier.RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) => throw new NotSupportedException();
+
+    bool ISharedHashTier.TryDecodeFields<T>(IReadOnlyDictionary<string, byte[]?> encoded, CachePolicy? policy, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Dictionary<string, T?> values)
+        where T : default => throw new NotSupportedException();
+
+    ValueTask<ICacheEntry<IDictionary<string, T?>>> ISharedHashTier.ReadForAdoptionAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
+        where T : default => throw new NotSupportedException();
 }
 
 /// <summary>A string layered cache with no peers over a <see cref="FrameTierDouble"/>, on a clock a test moves; the cache adopts the observed entries the tier is told to hand up.</summary>

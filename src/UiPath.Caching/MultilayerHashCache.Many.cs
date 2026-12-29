@@ -41,18 +41,20 @@ internal sealed partial class MultilayerHashCache
 
     // The batch's events carry no fields; counting the write is what keeps a peer from applying a later write over a copy that lacks this one.
     // The version it took stays on its entry for the keep and is recorded, as a single write's is, so the key's writes that return out of order see which copy is newer.
-    private async ValueTask<bool> CountedBatchedAsync<T>(ISharedHashTier versioned, (InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int index, HashCacheEntryOptions inner, CachePolicy policy, BackgroundWrites.Keeper keeper)
+    // So does whether a merge found a hash.
+    private async ValueTask<bool> TellingBatchedAsync<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int index, CachePolicy policy, BackgroundWrites.Keeper keeper)
     {
         var (options, values) = entries[index];
         VersionedWrite counted = default;
         try
         {
-            counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, values, inner, policy, default, options.Token).ConfigureAwait(false);
+            counted = await WriteHashAsync(options, values, policy, default, options.Token).ConfigureAwait(false);
         }
         finally
         {
             var version = counted.Written ? counted.Version : 0;
             entries[index].Options.Version = version;
+            entries[index].Options.Existed = counted.Existed;
             Returned(keeper, options.CacheKey.Name, version);
         }
 
@@ -231,7 +233,7 @@ internal sealed partial class MultilayerHashCache
         for (var i = 0; i < entryCount; i++)
         {
             LogSettingLocalOnly(Logged(entries[i].Options, typeof(T)));
-            if (!ApplyLocal(entries[i].Options.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.Options, s.Entry.Values, s.Max, keepWhenAbsent: true)))
+            if (!ApplyLocal(entries[i].Options.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.Options with { NotLanded = true, Order = s.Cache._background.NextOrder() }, s.Entry.Values, s.Max, keepWhenAbsent: true)))
             {
                 (failed ??= []).Add(keys[i]);
             }
@@ -241,10 +243,9 @@ internal sealed partial class MultilayerHashCache
     private ValueTask<bool> WriteBatchedAsync<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int index, CachePolicy policy, BackgroundWrites.Keeper keeper)
     {
         var (options, values) = entries[index];
-        var inner = new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption);
-        return _versioned is { } versioned
-            ? CountedBatchedAsync(versioned, entries, index, inner, policy, keeper)
-            : _innerCache.SetAsync<T?>(options.CacheKey, values, inner, policy, options.Token);
+        return _versioned is not null || options.Partial
+            ? TellingBatchedAsync(entries, index, policy, keeper)
+            : _innerCache.SetAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, options.Token);
     }
 
     /// <summary>The turn is released before the events.</summary>

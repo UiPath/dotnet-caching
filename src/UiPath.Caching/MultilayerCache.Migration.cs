@@ -245,7 +245,7 @@ internal sealed partial class MultilayerCache
                 (Cache: this, Shape: new CacheShape<T>(this), Options: options, Value: value, Policy: policy, Sink: sink, Call: call),
                 null,
                 static (s, _) => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => s.Cache.WriteRecordedAsync(s.Options, s.Value, s.Policy, s.Sink, s.Call)),
-                static (s, written, keeper) => (written, s.Cache.KeepAfterInnerWrite(written, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, null, x.Shape.Version(x.Written), x.Policy), s.Options.Token), s.Shape.Counted(written)),
+                static (s, written, keeper) => (written, s.Cache.KeepAfterInnerWrite(written, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, null, x.Written, x.Policy), s.Options.Token), s.Shape.Counted(written)),
                 options.Token).ConfigureAwait(false);
             return (written, counted);
         }

@@ -3172,6 +3172,78 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         await batch.Received(sent).HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
     }
 
+    [Theory]
+    [InlineData("the transaction failed", false)]
+    [InlineData("the transaction was aborted", false)]
+    [InlineData("the batch failed", false)]
+    [InlineData("the batch failed at its question alone", true)]
+    public async Task A_question_whose_reply_is_lost_tells_nothing_and_leaves_no_unobserved_exception(string failure, bool written)
+    {
+        _redisCacheOptions.PipelinedHashMerges = failure.StartsWith("the batch", StringComparison.Ordinal);
+        Sut = null;
+        var marker = $"asked-{Guid.NewGuid():N}";
+        var unobserved = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        }
+
+        var batch = Substitute.For<IBatch>();
+        _database.CreateBatch(Arg.Any<object>()).Returns(batch);
+        batch.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisException(marker)));
+        batch.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(_ => written ? Task.CompletedTask : Task.FromException(new RedisException("fields")));
+        batch.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _transaction.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisException(marker)));
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ => failure == "the transaction failed" ? Task.FromException<bool>(new TimeoutException("exec")) : Task.FromResult(false));
+        VersionedWrite outcome = default;
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            outcome = await ((ISharedHashTier)Sut).MergeUncountedAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, testContextAccessor.Current.CancellationToken);
+            _transaction.ClearReceivedCalls();
+            batch.ClearReceivedCalls();
+            for (var i = 0; i < 3; i++)
+            {
+#pragma warning disable S1215 // The test needs the unobserved task exception to surface now.
+                GC.Collect();
+#pragma warning restore S1215
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        outcome.Should().Be(new VersionedWrite(written, 0, null));
+        Volatile.Read(ref unobserved).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_merge_is_sent_although_the_client_may_not_ask_whether_it_found_a_hash(bool pipelined)
+    {
+        _redisCacheOptions.PipelinedHashMerges = pipelined;
+        Sut = null;
+        static Task<bool> Disabled() => throw new RedisCommandException("This operation has been disabled in the command-map and cannot be used: EXISTS");
+        var batch = Substitute.For<IBatch>();
+        _database.CreateBatch(Arg.Any<object>()).Returns(batch);
+        batch.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Disabled());
+        batch.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _transaction.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Disabled());
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+
+        var outcome = await ((ISharedHashTier)Sut).MergeUncountedAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, testContextAccessor.Current.CancellationToken);
+
+        outcome.Should().Be(new VersionedWrite(true, 0, null), "a question that was not asked proves nothing");
+        IDatabaseAsync queue = pipelined ? batch : _transaction;
+        await queue.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+    }
+
     [Fact]
     public async Task A_scripted_merge_sends_its_life_and_its_fields_in_one_script_and_no_transaction()
     {
@@ -3185,11 +3257,12 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         stored.Should().BeTrue();
         await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 1 && keys[0] == _redisKey), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
         _database.DidNotReceive().CreateTransaction(Arg.Any<object>());
-        sent.Should().HaveCount(4);
+        sent.Should().HaveCount(5);
         ((long)sent[0]).Should().BeInRange(1, (long)TimeSpan.FromMinutes(5).TotalMilliseconds);
         ((string?)sent[1]).Should().Be("0", "there is no metadata field to drop");
-        ((string?)sent[2]).Should().Be("a");
-        ((string?)sent[3]).Should().Be(JsonConvert.SerializeObject("1"));
+        ((string?)sent[2]).Should().Be("0", "no layered cache asks whether the hash was there");
+        ((string?)sent[3]).Should().Be("a");
+        ((string?)sent[4]).Should().Be(JsonConvert.SerializeObject("1"));
     }
 
     [Fact]

@@ -128,7 +128,7 @@ internal sealed partial class MultilayerCache
                     {
                         if (written == StampedWrite.Won)
                         {
-                            s.Cache.KeepAfterInnerWrite(true, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, TOptions.EntryOf(x.Options), x.Value, max, null, 0, x.Policy), s.Options.Token);
+                            s.Cache.KeepAfterInnerWrite(true, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, TOptions.EntryOf(x.Options), x.Value, max, null, true, x.Policy), s.Options.Token);
                         }
 
                         return written;
@@ -159,14 +159,12 @@ internal sealed partial class MultilayerCache
         public bool KeepWhileDisconnected(CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, CachePolicy policy) =>
             cache.MemorySet(options, value, maxExpiration, entry, read: true, failSafe: policy);
 
-        public bool KeepWritten(BackgroundWrites.Keeper keeper, CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, long version, CachePolicy policy) =>
+        public bool KeepWritten(BackgroundWrites.Keeper keeper, CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, bool write, CachePolicy policy) =>
             keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Entry: entry, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy, s.Entry));
 
         public bool Written(bool write) => write;
 
         public VersionedWrite Counted(bool write) => default;
-
-        public long Version(bool write) => 0;
 
         public ValueTask<bool> WriteInnerAsync(CacheEntryOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => WriteInnerAsync<CacheEntryOptions>(options, value, policy, keepRefused);
 

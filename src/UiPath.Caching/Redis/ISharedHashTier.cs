@@ -4,6 +4,9 @@ internal interface ISharedHashTier : ISharedTier
 {
     ValueTask<VersionedWrite> SetVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default);
 
+    /// <summary>Merges the fields as a plain write does, leaves no count, and tells with <see cref="VersionedWrite.Existed"/> whether it is known to have found a hash.</summary>
+    ValueTask<VersionedWrite> MergeUncountedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token);
+
     /// <summary>As <see cref="SetVersionedAsync{T}"/>, writing only when the key is absent; <see cref="VersionedWrite.Existed"/> when it was not. Not <paramref name="counted"/>, it leaves no count.</summary>
     ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default);
 

@@ -78,6 +78,38 @@ public class BackgroundWritesTests
     }
 
     [Fact]
+    public async Task Writes_are_numbered_as_they_take_their_places()
+    {
+        var numbers = new List<long>();
+        BackgroundWrites writes = null!;
+        void Number(BackgroundWrites.Turn turn)
+        {
+            using (turn)
+            {
+                numbers.Add(turn.Keeper.Order);
+            }
+        }
+
+        writes = new BackgroundWrites(8, TimeSpan.FromSeconds(5), "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), new ManualTimeProvider(), onIssued: _ =>
+        {
+            // Behind the background write, which has not made its local write yet.
+            Number(writes.Enter("k"));
+            Number(writes.Enter(["k", "other"]));
+        })
+        {
+            SharedTier = true,
+        };
+        Number(writes.Enter("k"));
+        writes.TryReserve("k").Should().BeTrue();
+
+        writes.RunAppending("k", numbers, static _ => true, static (_, _) => ValueTask.CompletedTask, static _ => true, placed: static (all, order) => all.Add(order));
+
+        numbers.Add(writes.NextOrder());
+        numbers.Should().HaveCount(5).And.OnlyHaveUniqueItems().And.BeInAscendingOrder().And.NotContain(0);
+        await writes.DrainAsync();
+    }
+
+    [Fact]
     public async Task A_write_waits_for_the_background_write_issued_before_it_to_settle()
     {
         var writes = Create();
