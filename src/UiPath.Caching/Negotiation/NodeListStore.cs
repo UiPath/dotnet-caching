@@ -5,10 +5,11 @@ namespace UiPath.Caching.Negotiation;
 /// <summary>One hash per keyspace of advertisements, stamped with the server's clock when written and aged against it when read, so a node's own clock never enters.</summary>
 internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
 {
+    // %.0f, not %d: Redis on Windows, which Azure Cache for Redis runs, formats %d with 32 bits.
     internal const string WriteScript = """
         local t = redis.call('TIME')
         local ms = t[1] * 1000 + math.floor(t[2] / 1000)
-        redis.call('HSET', KEYS[1], ARGV[1], string.format('%d', ms) .. '|' .. ARGV[2])
+        redis.call('HSET', KEYS[1], ARGV[1], string.format('%.0f', ms) .. '|' .. ARGV[2])
         return ms
         """;
 

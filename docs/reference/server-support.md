@@ -24,7 +24,7 @@ Which Redis-compatible servers the library supports and where each one falls sho
 | Service | Status | Notes |
 |---|---|---|
 | Azure Managed Redis | Supported, tested | Redis 7.4.3, OSS cluster. See known limits and [Active-Active](#active-active). |
-| Azure Cache for Redis (classic) | Supported until 2028-09-30 | Vendor docs only. |
+| Azure Cache for Redis (classic) | Supported until 2028-09-30 | Redis 6.0, a Windows build. The scripts and the moves are tested on a 32-bit build of Redis 6.0, which has the same number limits. |
 | Amazon ElastiCache | Supported | Vendor docs only. |
 | Amazon MemoryDB | Supported (single Region) | Multi-Region lacks the TTL commands the library needs. |
 | Google Memorystore (Redis, Redis Cluster, Valkey) | Supported | Vendor docs only. |

@@ -36,14 +36,15 @@ internal static partial class SideProbe
 
     private static async Task<bool> StreamsAsync(IDatabase database, EndPoint endpoint, RedisKey absent, List<string> denied)
     {
-        // NOMKSTREAM and a group read on an absent key cannot create a stream or a consumer.
+        // NOMKSTREAM and a group read on an absent key cannot create a stream or a consumer. Redis before 6.2 takes NOMKSTREAM for the id and refuses it.
         var add = await KeyCommandAsync(database, endpoint, denied, "XADD", absent, "NOMKSTREAM", "*", "f", "v").ConfigureAwait(false);
         var read = await KeyCommandAsync(database, endpoint, denied, "XREADGROUP", "GROUP", "probe", "probe", "COUNT", 1, "STREAMS", absent, ">").ConfigureAwait(false);
         return add && read;
     }
 
     private static bool ExpectedStreamReply(string command, string message) =>
-        command == "XREADGROUP" && message.StartsWith("NOGROUP", StringComparison.OrdinalIgnoreCase);
+        (command == "XREADGROUP" && message.StartsWith("NOGROUP", StringComparison.OrdinalIgnoreCase))
+        || (command == "XADD" && message.Contains("Invalid stream ID", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<bool?> ProbeAppendOnlyPersistenceAsync(IServer server, List<string> denied)
     {

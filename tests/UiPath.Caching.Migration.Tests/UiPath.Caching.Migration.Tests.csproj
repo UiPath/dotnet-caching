@@ -32,6 +32,8 @@
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisContainerFixture.cs" Link="Support\Shared\RedisContainerFixture.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisAllocationCollection.cs" Link="Support\Shared\RedisAllocationCollection.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Telemetry\RecordingTelemetryProvider.cs" Link="Support\Shared\RecordingTelemetryProvider.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\NarrowLua.cs" Link="Support\Shared\NarrowLua.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\ScriptNumbers.cs" Link="Support\Shared\ScriptNumbers.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisTestKeys.cs" Link="Support\Shared\RedisTestKeys.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisConsumerClock.cs" Link="Support\Shared\RedisConsumerClock.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\SettledConnections.cs" Link="Support\Shared\SettledConnections.cs" />

@@ -18,14 +18,13 @@ internal sealed partial class MoveScripts
         return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
         """;
 
-    // The control field a completed settle pass leaves; a gate counts the control as the group's own record, so it adds nothing to a start.
-    private const string SettledField = "wsd";
-
     // A set's digest holds its size and the sum of a 40-bit hash per member, so two sets of equal size and sum are equal for a read's purposes.
     // A write that the scripts do not see deletes the digest, and a missing digest over a non-empty set is never trusted.
-    private const string WitnessDigestLua = """
+    // The hash is read in two halves: Redis on Windows, which Azure Cache for Redis runs, reads at most 32 bits with a base of 16.
+    internal const string WitnessDigestLua = """
         local function member_hash(token)
-            return string.format('%.0f', tonumber(string.sub(redis.sha1hex(token), 1, 10), 16))
+            local hex = redis.sha1hex(token)
+            return string.format('%.0f', tonumber(string.sub(hex, 1, 5), 16) * 1048576 + tonumber(string.sub(hex, 6, 10), 16))
         end
         local function track_added(call, set, digest, token)
             if call('SCARD', set) == 1 then
@@ -41,6 +40,9 @@ internal sealed partial class MoveScripts
             redis.call('HSET', digest, 'n', n, 's', string.format('%.0f', s))
         end
         """ + "\n";
+
+    // The control field a completed settle pass leaves; a gate counts the control as the group's own record, so it adds nothing to a start.
+    private const string SettledField = "wsd";
 
     private const string WitnessScript = ControlLiveLua + WitnessDigestLua + """
         local control = live(KEYS[1], ARGV[1])
