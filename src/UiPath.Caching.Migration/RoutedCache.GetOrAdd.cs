@@ -27,6 +27,7 @@ internal sealed partial class RoutedCache<T>
     private async ValueTask<T?> LoadSingleFlightAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         var retry = default(CancelledLoadRetry);
+        var waited = false;
         while (true)
         {
             var load = new TaskCompletionSource<LoadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -40,14 +41,17 @@ internal sealed partial class RoutedCache<T>
                     return joined.Value;
                 }
 
-                retry = joined.Retry;
+                (retry, waited) = (joined.Retry, true);
                 continue;
             }
 
             LoadResult result;
             try
             {
-                result = await LoadAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
+                // Another caller that waited may have loaded a value since that only the local tier holds.
+                result = waited && TryLocal(local, route, out var kept)
+                    ? new(kept)
+                    : await LoadAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
                 _flights.TryRemove(new KeyValuePair<string, SharedLoad<LoadResult>>(key, mine));
                 load.SetResult(result);
             }
@@ -72,6 +76,7 @@ internal sealed partial class RoutedCache<T>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<(bool Loaded, T? Value, CancelledLoadRetry Retry)> JoinLoadAsync(SharedLoad<LoadResult> flight, LocalKey local, Route route, CancelledLoadRetry retry, CancellationToken cancellationToken)
     {
+        var leader = flight.LeaderToken;
         try
         {
             var result = await flight.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -80,13 +85,18 @@ internal sealed partial class RoutedCache<T>
                 return (true, value, retry);
             }
 
-            return result.HandedOff is { } handedOff
-                ? (true, await handedOff.WaitAsync(cancellationToken).ConfigureAwait(false), retry)
-                : (false, null, retry);
+            if (result.HandedOff is not { } handedOff)
+            {
+                return (false, null, retry);
+            }
+
+            // The late factory no longer runs on the leader's token.
+            leader = CancellationToken.None;
+            return (true, await handedOff.WaitAsync(cancellationToken).ConfigureAwait(false), retry);
         }
-        catch (Exception ex) when (retry.Allows(ex, cancellationToken, flight.LeaderToken))
+        catch (Exception ex) when (retry.Allows(ex, cancellationToken, leader))
         {
-            return (false, null, retry.NextAfter(flight.LeaderToken));
+            return (false, null, retry.NextAfter(leader));
         }
     }
 

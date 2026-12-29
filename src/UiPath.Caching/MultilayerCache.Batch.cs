@@ -44,39 +44,6 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>Waits for the runs this call joined; the indexes whose run was given up, or ended cancelled and <paramref name="retry"/> allows another, come back for another try, with whether a cancelled one is among them.</summary>
-    private static async ValueTask<(List<int> Again, bool Cancelled)> AwaitJoinedAsync<T>(List<BatchJoin<T>> joined, CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] result, CancelledLoadRetry retry, CancellationToken token)
-    {
-        var again = new List<int>();
-        var cancelled = false;
-        try
-        {
-            foreach (var (index, _, run) in joined)
-            {
-                try
-                {
-                    result[index] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[index].CacheKey, await run.ConfigureAwait(false));
-                }
-                catch (InFlightAbandonedException)
-                {
-                    again.Add(index);
-                }
-                catch (Exception ex) when (retry.Allows(ex, token))
-                {
-                    again.Add(index);
-                    cancelled = true;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            WithdrawAll(joined);
-            throw;
-        }
-
-        return (again, cancelled);
-    }
-
     private static void EndOwned(List<BatchRun> owned, Exception failure)
     {
         foreach (var run in owned)
@@ -334,6 +301,39 @@ internal sealed partial class MultilayerCache
         }
 
         return result;
+    }
+
+    /// <summary>Waits for the runs this call joined; the indexes whose run was given up, or ended cancelled and <paramref name="retry"/> allows another, come back for another try, with whether a cancelled one is among them.</summary>
+    private async ValueTask<(List<int> Again, bool Cancelled)> AwaitJoinedAsync<T>(List<BatchJoin<T>> joined, CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] result, CancelledLoadRetry retry, CancellationToken token)
+    {
+        var again = new List<int>();
+        var cancelled = false;
+        try
+        {
+            foreach (var (index, _, run) in joined)
+            {
+                try
+                {
+                    result[index] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[index].CacheKey, await run.ConfigureAwait(false));
+                }
+                catch (InFlightAbandonedException)
+                {
+                    again.Add(index);
+                }
+                catch (Exception ex) when (!Disposed && retry.Allows(ex, token))
+                {
+                    again.Add(index);
+                    cancelled = true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            WithdrawAll(joined);
+            throw;
+        }
+
+        return (again, cancelled);
     }
 
     private void ReserveBatchKeys<T>(CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe, List<BatchRun> owned, List<BatchJoin<T>> joined, CancellationToken token)

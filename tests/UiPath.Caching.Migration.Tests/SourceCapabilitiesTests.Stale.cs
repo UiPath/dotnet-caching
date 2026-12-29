@@ -243,6 +243,51 @@ public sealed partial class SourceCapabilitiesTests
     }
 
     [Fact]
+    public async Task A_timeout_of_the_late_factory_reaches_the_joining_caller_although_the_leaders_token_has_ended()
+    {
+        var source = new InPlaceSource();
+        var timeout = TimeSpan.FromSeconds(7);
+        var life = TimeSpan.FromSeconds(10);
+        var node = await OpenAsync(source, sourcePolicy: new CachePolicy
+        {
+            FailSafeEnabled = true,
+            FailSafeDistributedEnabled = true,
+            FailSafeTimeout = timeout,
+        });
+        var now = Clock.GetUtcNow();
+        var stale = new Item("old");
+        source.Put("key", stale, new(now, now + life));
+        var generated = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var expiryReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var leaving = new CancellationTokenSource();
+        var leader = node.Cache.GetOrAddAsync("key", _ => generated.Task, cancellationToken: leaving.Token).AsTask();
+        await node.Time.WaitForTimerWhileRunningAsync(timeout, leader, Ct);
+        var runs = 0;
+        var joined = node.Cache.GetOrAddAsync(
+            "key",
+            _ =>
+            {
+                runs++;
+                return Task.FromResult<Item?>(new Item("joined factory"));
+            },
+            cancellationToken: Ct).AsTask();
+        source.AfterPointRead = () => Clock.AfterNextRead(() => Clock.AfterNextRead(() => Clock.AfterNextRead(() =>
+        {
+            Clock.Advance(life - timeout);
+            expiryReached.TrySetResult();
+        })));
+        Clock.Advance(timeout);
+        (await leader).Should().Be(stale);
+        await expiryReached.Task.WaitAsync(Ct);
+        await leaving.CancelAsync();
+        var failure = new TaskCanceledException("timed out", new TimeoutException());
+        generated.SetException(failure);
+
+        (await Record.ExceptionAsync(() => joined)).Should().BeSameAs(failure);
+        runs.Should().Be(0);
+    }
+
+    [Fact]
     public async Task A_soft_timeout_with_no_servable_copy_keeps_awaiting_the_factory()
     {
         var source = new InPlaceSource();

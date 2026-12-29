@@ -81,6 +81,33 @@ public sealed class RoutedCacheCancelledSharedLoadTests : RoutedCancelledSharedL
 
     public ValueTask DisposeAsync() => _host.DisposeAsync();
 
+    [Fact]
+    public async Task A_waiter_that_loads_again_takes_a_value_that_only_the_local_tier_holds()
+    {
+        var node = _host.Open(TimeSpan.FromMinutes(1));
+        var hook = Hook(node.Cache);
+        var shared = new GatedLoad(Cancelled());
+        var first = node.Cache.GetOrAddAsync("k", async ct => new Item((await shared.RunAsync(ct))!), default, CancellationToken.None).AsTask();
+        var runs = 0;
+        Task<Item?> LoadMemoryOnlyAsync() => ((ICache<Item>)node.Cache).GetOrAddWithExpirationAsync(
+            "k",
+            _ =>
+            {
+                runs++;
+                return Task.FromResult(new GeneratedValue<Item>(new Item($"run {runs}")) { Storage = GeneratedStorage.MemoryOnly });
+            },
+            Ct).AsTask();
+        var waiter = LoadMemoryOnlyAsync();
+        Task<Item?>? other = null;
+        _ = hook.TakeOver(() => other = LoadMemoryOnlyAsync());
+        shared.Open();
+
+        (await waiter).Should().Be(new Item("run 1"));
+        (await other!).Should().Be(new Item("run 1"));
+        runs.Should().Be(1);
+        await Throws<OperationCanceledException>(first);
+    }
+
     protected override async Task<string?> LoadAsync(Func<CancellationToken, Task<string?>> generator, CancellationToken token) =>
         (await _node.Cache.GetOrAddAsync("k", async ct => new Item((await generator(ct))!), default, token))?.Name;
 
@@ -88,7 +115,7 @@ public sealed class RoutedCacheCancelledSharedLoadTests : RoutedCancelledSharedL
 
     private sealed class Host : RouterTestBase
     {
-        public TestNode Open() => NewNode(localCap: TimeSpan.Zero);
+        public TestNode Open(TimeSpan localCap = default) => NewNode(localCap: localCap);
     }
 }
 

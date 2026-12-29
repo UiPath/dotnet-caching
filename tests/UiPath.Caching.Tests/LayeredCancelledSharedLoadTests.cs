@@ -73,6 +73,28 @@ public sealed class LayeredCancelledSharedLoadTests : CancelledSharedLoadContrac
         (await waiter).Should().Be("own");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_waiter_gets_the_cancellation_of_a_late_generator_that_the_disposed_cache_ended(bool batch)
+    {
+        await WarmAsync();
+        var soft = new CachePolicy { FailSafeEnabled = true, FailSafeMaxStaleAge = FailSafe.FailSafeMaxStaleAge, FailSafeCooldown = FailSafe.FailSafeCooldown, FailSafeTimeout = SoftTimeout };
+        var never = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = _cache.GetOrAddAsync<string>("k", never.Task.WaitAsync, Life, soft, CancellationToken.None).AsTask();
+        await _clock.WhenTimerScheduledAsync();
+        var own = new GatedLoad(value: "own", open: true);
+        var requested = new List<string>();
+        Task waiter = batch ? BatchAsync(["k"], requested, Ct) : LoadAsync(own.RunAsync, Ct);
+        _clock.Advance(SoftTimeout);
+        (await first).Should().Be("old");
+        _cache.Dispose();
+
+        await Throws<OperationCanceledException>(waiter);
+        own.Runs.Should().Be(0);
+        requested.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task A_batch_generates_the_keys_whose_joined_single_load_was_cancelled()
     {

@@ -174,7 +174,7 @@ internal sealed partial class MultilayerCache
                 // The batch or TryAdd that held the key gave it up: it is up for taking again, after a wait that makes the caller's miss stale.
                 pending = StartRun<T, TGenerator>(options, generator, policy, generate, seen, rerun, token, out started);
             }
-            catch (Exception ex) when (!started && retry.Allows(ex, token))
+            catch (Exception ex) when (!started && !Disposed && retry.Allows(ex, token))
             {
                 // Before the fallback below, so a caller that loads again neither counts the failure nor serves the kept value for it.
                 retry = retry.Next();

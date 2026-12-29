@@ -111,14 +111,15 @@ internal sealed partial class RedisCache : IResultCache
         var generations = GenerationsOf<T>();
         var key = new HashedRedisKey(redisKey);
         var args = (this, cacheKey, redisKey, recorder, (policy ?? DefaultPolicy)?.FactoryTimeout, duration, format);
-        Func<(RedisCache Cache, CacheKey Key, RedisKey RedisKey, GeneratorRecorder<T> Recorder, TimeSpan? FactoryTimeout, TimeSpan Duration, TFormat Format), IInFlightEnd<T?>, ValueTask<T?>> work =
-            static (args, run) => args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run);
-        var shared = generations.StartOrJoinAsync(key, args, work, token, out var started, out var flight);
+        var shared = generations.StartOrJoinAsync(key, args, Load, token, out var started, out var flight);
         var call = started
             ? AttributedAsync(shared, flight, recorder, cacheKey, token)
-            : AttributeJoinedAsync(generations.WaitOrRetryAsync(shared, flight, key, args, work, token), recorder, cacheKey, token);
+            : AttributeJoinedAsync(generations.WaitOrRetryAsync(shared, flight, key, args, Load, token), recorder, cacheKey, token);
         var resolved = policy ?? DefaultPolicy;
         return WantsFailureFallback(resolved) ? OrStaleResultAsync(call, redisKey, format, resolved, token) : call;
+
+        static ValueTask<T?> Load((RedisCache Cache, CacheKey Key, RedisKey RedisKey, GeneratorRecorder<T> Recorder, TimeSpan? FactoryTimeout, TimeSpan Duration, TFormat Format) args, IInFlightEnd<T?> run) =>
+            args.Cache.ReadOrGenerateResultAsync(args.Key, args.RedisKey, args.Recorder, args.FactoryTimeout, args.Duration, args.Format, run);
     }
 
     /// <summary>The lifetime a write kept, as the deadline to report; none for an entry without expiry.</summary>
