@@ -133,7 +133,8 @@ internal sealed partial class KeyMoveNode
         var store = new StateStore(database, names, stateScripts, sampler, _time, Setup.ContractJournal);
         var sequence = new TransitionSequence(topology, names, Setup.State, _time, report);
         _claims = claim is RouterMoveClaim router ? new RouterClaimCommands(new ClaimOperator(router.Store, new RouterClaimEvidence(records, store.ReadAsync)), router.Store) : null;
-        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
+        var recovery = new StateRecovery(store, store, records, sequence, _time) { ReadRouterClaim = claim is RouterMoveClaim held ? held.ReadAsync : null };
+        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), recovery, claim, store, null);
     }
 
     private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, Func<LeaseFence, Task<bool>>? holdsFence)

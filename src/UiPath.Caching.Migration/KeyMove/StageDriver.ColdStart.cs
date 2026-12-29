@@ -2,7 +2,8 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed partial class StageDriver
 {
-    private const string NoClaim = "-";
+    /// <summary>The cold marker of an abandon whose move held no claim.</summary>
+    internal const string NoClaim = "-";
 
     // The abandon from done to off. A stored marker on the state records that the operator's abandon began, so a leader that takes over repeats the missing step.
     private async Task<TransitionResult?> ColdStartAsync(string group, StateRecord state, StepInput input, CancellationToken cancellationToken)

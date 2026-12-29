@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null, IInstanceAllowedKeyRecords? allowedRecords = null)
+internal sealed partial class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null, IInstanceAllowedKeyRecords? allowedRecords = null)
 {
     private const string ReleaseConfirmation = "release witness quarantine ";
 
@@ -69,11 +69,17 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     public async Task<RecoveryResult> ReassertAsync(string group, string confirm, (string State, string Direction)? named, IReadOnlyList<string>? caches, ClaimFields? claim, CancellationToken cancellationToken, SequenceOptions? sequenceOptions = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(confirm);
+        return await ReassertAsync(new ReassertRequest(group, confirm, named, caches, claim, sequenceOptions), cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<RecoveryResult> ReassertAsync(ReassertRequest request, CancellationToken cancellationToken)
+    {
+        var (group, confirm) = (request.Group, request.Confirm);
 
         // Read the CAS expectation first so a concurrent state change rejects stale evidence.
         var stored = await store.ReadAsync(group, cancellationToken).ConfigureAwait(false);
         var before = await ReadAdmissionGenerationAsync(cancellationToken).ConfigureAwait(false);
-        var (read, admission, readFailure) = await ReadRecoveryControlsAsync(group, before, cancellationToken).ConfigureAwait(false);
+        var (read, admission, readFailure) = await ReadRecoveryControlsAsync(group, before, cancellationToken, rebuild: request.Rebuild is not null).ConfigureAwait(false);
         if (readFailure is not null)
         {
             return readFailure;
@@ -89,7 +95,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         var releasing = records is InstanceRecordReader && confirm.StartsWith(ReleaseConfirmation, StringComparison.Ordinal);
         var (evidence, failure) = releasing
             ? SelectQuarantineEvidence(confirm, stored)
-            : await SelectReassertEvidenceAsync(group, named, caches, stored, found).ConfigureAwait(false);
+            : await SelectReassertEvidenceAsync(request, stored, found).ConfigureAwait(false);
         if (failure is not null)
         {
             return failure;
@@ -106,11 +112,15 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: "the controls have conflicting or older witness repair marks");
         }
 
-        claim ??= await ClaimAsync(group, cancellationToken).ConfigureAwait(false);
-        var target = ReassertedTarget(evidence, stored, found, claim);
+        var (target, claimRefusal) = await TargetOfAsync(request, evidence, stored, found, cancellationToken).ConfigureAwait(false);
+        if (claimRefusal is not null)
+        {
+            return claimRefusal;
+        }
+
         if (records is InstanceRecordReader)
         {
-            var (configured, refusal) = ConfigureInstanceReassert(confirm, named is not null, stored, found, evidence, target, releasing, repairId);
+            var (configured, refusal) = ConfigureInstanceReassert(confirm, request.Named is not null, stored, found, evidence, target, releasing, repairId);
             if (refusal is not null)
             {
                 return refusal;
@@ -120,7 +130,8 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         }
 
         var expected = ExpectationOf(stored);
-        var result = await sequence.RunAsync(group, expected, target, sequenceOptions, cancellationToken).ConfigureAwait(false);
+        request.Rebuild?.Sent = true;
+        var result = await sequence.RunAsync(group, expected, target, request.Sequence, cancellationToken).ConfigureAwait(false);
         await RepairMirrorAsync(group, result, cancellationToken).ConfigureAwait(false);
         return new RecoveryResult(result.Outcome == TransitionOutcome.WitnessRepairQuarantined ? RecoveryOutcome.Quarantined : RecoveryOutcome.Done, result);
     }
@@ -444,7 +455,8 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             candidates.Add(new RecoveryEvidence(stored.State, stored.Direction, stored.NPop, stored.Caches, stored.Ep, stored.Ep, stored.Id, stored.Field(StateFields.Fg), stored.Field(StateFields.Rg)));
         }
 
-        var newest = candidates.OrderByDescending(item => item.CommittedEp).ToArray();
+        // Records of one epoch agree on the stage, but only a record of the same run also hands its generations on.
+        var newest = candidates.OrderByDescending(item => item.CommittedEp).ThenByDescending(item => item.Fg is { Length: > 0 } || item.Rg is { Length: > 0 }).ToArray();
         var committed = newest.FirstOrDefault().CommittedEp;
         agrees = !ConflictingInstanceEvidence(found, highestControl, committed) && newest.Where(item => item.CommittedEp == committed)
             .Select(item => (item.CommittedId, item.State, item.Direction, item.NPop)).Distinct().Take(2).Count() <= 1;
@@ -463,9 +475,23 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return null;
         }
 
-        var encoded = StateRecord.EncodeCaches(record.Keys.Where(key => key.StartsWith("c:", StringComparison.Ordinal)).Select(key => key[2..]));
-        return new RecoveryEvidence(state, direction, ParseNPop(record, durable ? StateFields.RecordNPop : "pnp"), encoded, epoch, epoch, id, durable ? record.GetValueOrDefault(StateFields.Fg) : null, durable ? record.GetValueOrDefault(StateFields.Rg) : null);
+        // A transition that goes on in the direction of the stage before it keeps that stage's generations; a start does not.
+        var written = record.GetValueOrDefault(StateFields.Direction);
+        var sameRun = durable || (state != KeyMoveStates.Off && written == direction);
+        var forward = sameRun ? record.GetValueOrDefault(StateFields.Fg) : null;
+        if (!durable && direction == MoverPasses.Forward && written == "rev")
+        {
+            // A turn back moves the forward generation to the one it retires, and the stage before it still counts its markers by it.
+            forward = record.GetValueOrDefault(StateFields.Rg);
+        }
+
+        return new RecoveryEvidence(state, direction, ParseNPop(record, durable ? StateFields.RecordNPop : "pnp"), GatesOf(record), epoch, epoch, id, forward, sameRun ? record.GetValueOrDefault(StateFields.Rg) : null);
     }
+
+    private static string GatesOf(IReadOnlyDictionary<string, string> record) => StateRecord.EncodeCaches(GatedCachesOf(record));
+
+    private static IEnumerable<string> GatedCachesOf(IReadOnlyDictionary<string, string> record) =>
+        record.Keys.Where(key => key.StartsWith("c:", StringComparison.Ordinal)).Select(key => key[2..]);
 
     private async Task<(StateTarget Target, RecoveryResult? Refusal)> CheckRecreateWitnessesAsync(
         string group, PeerIdentity identity, long highest, bool moved, StateTarget target, GenerationPair? before, CancellationToken cancellationToken)
@@ -497,11 +523,16 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             : Task.FromResult<GenerationPair?>(null);
 
     private async Task<(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> Read, RecoveryAdmission? Admission, RecoveryResult? Failure)>
-        ReadRecoveryControlsAsync(string group, GenerationPair? before, CancellationToken cancellationToken)
+        ReadRecoveryControlsAsync(string group, GenerationPair? before, CancellationToken cancellationToken, bool rebuild = false)
     {
         try
         {
             var read = await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false);
+            if (rebuild && read.Any(record => record.Fields.Count > 0 && !IsReadable(record.Fields)))
+            {
+                return ([], null, Refused(RecordsUnreadable));
+            }
+
             if (records is InstanceRecordReader && read.Any(record => record.Fields.Count > 0 && !HasControlEpoch(record.Fields)))
             {
                 return ([], null, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: "a surviving control has no readable epoch"));
@@ -527,8 +558,14 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     }
 
     private async Task<(RecoveryEvidence Evidence, RecoveryResult? Failure)> SelectReassertEvidenceAsync(
-        string group, (string State, string Direction)? named, IReadOnlyList<string>? caches, StateRecord? stored, IReadOnlyDictionary<string, string>[] found)
+        ReassertRequest request, StateRecord? stored, IReadOnlyDictionary<string, string>[] found)
     {
+        if (request.Rebuild is { } rebuild)
+        {
+            return SelectRebuildEvidence(rebuild, stored, found);
+        }
+
+        var (named, caches) = (request.Named, request.Caches);
         if (records is InstanceRecordReader)
         {
             return SelectInstanceReassertEvidence(named, caches, stored, found);
@@ -557,11 +594,22 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         var (state, direction) = named.Value;
         var nPop = DerivedNPop(state, direction);
         var encoded = StateRecord.EncodeCaches(caches);
-        var highest = Math.Max(stored?.Ep ?? 0, await store.ServerMicrosecondsAsync(group).ConfigureAwait(false));
+        var highest = Math.Max(stored?.Ep ?? 0, await store.ServerMicrosecondsAsync(request.Group).ConfigureAwait(false));
         return (new RecoveryEvidence(state, direction, nPop, encoded, highest, highest, "0"), null);
     }
 
-    private StateTarget ReassertedTarget(in RecoveryEvidence evidence, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, ClaimFields? claim)
+    private async Task<(StateTarget Target, RecoveryResult? Refusal)> TargetOfAsync(
+        ReassertRequest request, RecoveryEvidence evidence, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, CancellationToken cancellationToken)
+    {
+        // A rebuild reads the claims of both sides itself.
+        var claim = request.Rebuild is null ? request.Claim ?? await ClaimAsync(request.Group, cancellationToken).ConfigureAwait(false) : null;
+        var target = ReassertedTarget(evidence, stored, found, claim, request.Rebuild?.Id ?? MoveScripts.NewNonce());
+        return request.Rebuild is { } rebuild
+            ? await RebuiltTargetAsync(request.Group, rebuild, target, evidence, found, cancellationToken).ConfigureAwait(false)
+            : (target, null);
+    }
+
+    private StateTarget ReassertedTarget(in RecoveryEvidence evidence, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, ClaimFields? claim, string newId)
     {
         // The current state is the stored one when the newest control records were written with it, and null when there is none or the records have passed it.
         var current = stored is not null && WrittenWithNewest(stored, found) ? stored : null;
@@ -569,7 +617,6 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         var clear = stored?.FieldNames?
             .Where(f => f.StartsWith(StateFields.ResiduePrefix, StringComparison.Ordinal) || f.StartsWith(StateFields.ApprovalPrefix, StringComparison.Ordinal) || AlwaysCleared.Contains(f))
             .ToArray() ?? [];
-        var newId = MoveScripts.NewNonce();
         return new StateTarget(
             evidence.State,
             evidence.Direction,

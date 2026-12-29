@@ -32,6 +32,7 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     private const string CachesPrefix = "ca=";
     private const string SourcelessPrefix = "ns=";
     private const string NewSideSetsPrefix = "sn=";
+    private const string LastDurablePrefix = "ld=";
 
     // An entry of the cache list that names the node's factory cache prefixes. '@' and '=' are refused in a cache name, so an older build counts it as a cache
     // no state holds, which fails its own cache set check, and never adopts it into a state.
@@ -78,6 +79,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
         var direction = acked.Direction == "rev" ? 'r' : 'f';
         return string.Create(CultureInfo.InvariantCulture, $"{group}@{acked.Ep}:{acked.Id}:{acked.State}{direction}");
     }
+
+    public static string LastDurable(string group, long ep) => string.Create(CultureInfo.InvariantCulture, $"{LastDurablePrefix}{group}:{ep}");
 
     /// <summary>The token of a node that has never read a durable state of the group; it reads as no identity, as <c>&lt;g&gt;@0</c> does.</summary>
     public static string NoState(string group) => $"{group}@-";
@@ -128,6 +131,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public int? PromotionUnits(string group) => Int(Value("pi=", group));
 
     public long? Recycled(string group) => long.TryParse(Value("rc=", group), NumberStyles.None, CultureInfo.InvariantCulture, out var ep) ? ep : null;
+
+    /// <summary>The epoch of the last durable state the node acted on, which it advertises apart when its acknowledgement does not tell it; null for none or an older build.</summary>
+    public long? LastDurableOf(string group) => long.TryParse(Value(LastDurablePrefix, group), NumberStyles.None, CultureInfo.InvariantCulture, out var ep) ? ep : null;
 
     /// <summary>The registered cache ids the node advertised for the group, sorted; null when it advertised none.</summary>
     public IReadOnlyList<string>? CachesOf(string group) => IdsOf(CachesPrefix, group) is { } ids ? [.. ids.Where(id => !id.StartsWith(FactoryCachePrefixMarker, StringComparison.Ordinal))] : null;

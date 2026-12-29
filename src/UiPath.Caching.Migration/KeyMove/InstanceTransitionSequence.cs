@@ -276,7 +276,10 @@ internal sealed partial class InstanceTransitionSequence(
             gate => MoveScripts.TransitOp(key, expected, target, episode.Sequence.Fence, bindPredecessor: expected.Durable == 1, gate),
             cancellationToken).ConfigureAwait(false);
         var stopped = await TransitRefusalAsync(group, target, episode, write, cancellationToken).ConfigureAwait(false);
-        return stopped ?? await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
+        var result = stopped ?? await CompleteAsync(group, episode, target.Id, readCommitEvidence: write.Code != MoveScripts.Written, cancellationToken).ConfigureAwait(false);
+
+        // The code is that of the last attempt, and one before it may have applied.
+        return result.AfterTransit(write.Attempts > 1 || write.Uncertain is not null || write.Code is MoveScripts.Written or MoveScripts.Repeated);
     }
 
     private async Task<TransitionResult?> CheckTransitGateAsync(
@@ -332,7 +335,7 @@ internal sealed partial class InstanceTransitionSequence(
 
             if (Ladder(episode, write, RecordSide.Dst, "the TRANSIT write of the state") is { } stuck)
             {
-                return stuck;
+                return stuck with { TransitUncertain = write.Uncertain is not null };
             }
         }
 

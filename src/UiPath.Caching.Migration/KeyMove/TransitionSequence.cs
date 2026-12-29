@@ -45,22 +45,31 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return GuardedActivationUnavailable();
         }
 
+        // A write that applied and missed its replica is sent again, and a failover can have lost it by then, so an accepted attempt counts whatever the last one answers.
+        var applied = false;
+        bool Accepts(long code)
+        {
+            var accepted = code is MoveScripts.Written or MoveScripts.Repeated;
+            applied |= accepted;
+            return accepted;
+        }
+
         var key = names.State(group);
-        var (confirmed, written, _) = await StateStepAsync(episode, key, channel => channel.State.TransitWrite(key, expected, target, episode.Sequence.Fence), code => code is MoveScripts.Written or MoveScripts.Repeated, false, cancellationToken).ConfigureAwait(false);
+        var (confirmed, written, _) = await StateStepAsync(episode, key, channel => channel.State.TransitWrite(key, expected, target, episode.Sequence.Fence), Accepts, false, cancellationToken).ConfigureAwait(false);
         if (confirmed == BarrierResult.Refused && written == MoveScripts.LeaseNotHeld)
         {
-            return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
+            return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller").AfterTransit(applied);
         }
 
         if (confirmed == BarrierResult.Refused)
         {
-            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the one this transition replaces");
+            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the stored state is not the one this transition replaces").AfterTransit(applied);
         }
 
         if (confirmed == BarrierResult.Uncertain)
         {
             // Neither skipping barriers nor the way back clears it: the attempt stops here and a resume decides.
-            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the TRANSIT write of the state may have applied and is not repeated");
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the TRANSIT write of the state may have applied and is not repeated") { TransitUncertain = true };
         }
 
         if (confirmed == BarrierResult.Skipped)
@@ -69,10 +78,10 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         }
         else if (confirmed == BarrierResult.Failed && !SkipOrStuck(episode, "the TRANSIT write of the state"))
         {
-            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the state write is not on a replica");
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the state write is not on a replica").AfterTransit(applied);
         }
 
-        return await CompleteAsync(group, episode, target.Id, cancellationToken).ConfigureAwait(false);
+        return (await CompleteAsync(group, episode, target.Id, cancellationToken).ConfigureAwait(false)).AfterTransit(applied);
     }
 
     /// <summary>The repair toward the last committed state (<c>prev</c>), legal only before the commit: refused when the state is durable, a node acknowledged it, or any record at its <c>ep</c> shows <c>dur=1</c>. Nothing was acted on, so the barriers are skipped at once.</summary>

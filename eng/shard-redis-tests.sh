@@ -66,7 +66,26 @@ var integration = classes.Order(StringComparer.Ordinal).ToArray();
 var count = Math.Min(int.Parse(args[3]), integration.Length);
 var groups = Enumerable.Range(0, count + 1).Select(_ => new List<string>()).ToArray();
 groups[0].AddRange(classes.Except(integration).Order(StringComparer.Ordinal));
-for (var i = 0; i < integration.Length; i++) groups[1 + i % count].Add(integration[i]);
+// Seconds of the slowest classes in CI run 52497196191. Those of the two-server collection run one after another, so they are dealt first and no shard gets most of them.
+(string Name, int Seconds)[][] slow =
+[
+    [("InstanceMoveEndToEndTests", 287), ("InstanceMoveFillCopiesTests", 156), ("InstanceMoveRouterRedisTests", 130), ("InstancePromotionTests", 112), ("InstanceWitnessTests", 111),
+        ("InstanceMoveSuffixKeyTests", 99), ("InstanceStateRebuildTests", 157), ("InstanceExitPublicationTests", 90), ("InstanceNodeTests", 68)],
+    [("KeyMoveHashInterleavingTests", 215), ("InterleavingHarnessTests", 145), ("StateRebuildTests", 141), ("FillAfterPeerRemoveModelTests", 87)],
+];
+var seconds = new int[count + 1];
+foreach (var (name, weight) in slow.SelectMany(list => list.OrderByDescending(item => item.Seconds)))
+{
+    // A name the assembly does not have is left out, so a renamed class only loses its weight.
+    foreach (var type in integration.Where(type => type[(type.LastIndexOf('.') + 1)..] == name))
+    {
+        var shard = Enumerable.Range(1, count).MinBy(i => seconds[i]);
+        groups[shard].Add(type);
+        seconds[shard] += weight;
+    }
+}
+var others = integration.Except(groups.SelectMany(g => g)).ToArray();
+for (var i = 0; i < others.Length; i++) groups[1 + i % count].Add(others[i]);
 var assigned = groups.SelectMany(g => g).ToArray();
 if (assigned.Length != classes.Length || assigned.Distinct().Count() != classes.Length ||
     !assigned.ToHashSet().SetEquals(classes))
@@ -79,7 +98,7 @@ for (var i = 0; i < groups.Length; i++)
     File.WriteAllText(Path.Combine(args[2], name + ".classes"), string.Join('\n', groups[i]) + "\n");
     var estimate = i == 0 || args[4] == "0" ? "unmeasured" :
         $"~{double.Parse(args[4]) * groups[i].Count / integration.Length:F0}s (class-count estimate)";
-    Console.WriteLine($"{args[5]}/{name}: {groups[i].Count} classes, {estimate}");
+    Console.WriteLine($"{args[5]}/{name}: {groups[i].Count} classes, {estimate}, slow classes {seconds[i]}s");
 }
 Console.WriteLine($"{args[5]}: union verified for all {classes.Length} classes.");
 CS

@@ -21,7 +21,7 @@ for c in InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMo
          InstanceMoveEvidenceRedisTests InstanceMoveFillCompactionTests InstanceMoveFillCopiesTests InstanceMoveFillLoadTests InstanceMoveFillTests \
          InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
          InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
-         InstanceSetStateTests InstanceWholeMoveTests KeyMoveOtherServerSideTests; do
+         InstanceSetStateTests InstanceStateRebuildTests InstanceWholeMoveTests KeyMoveOtherServerSideTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")
 done
 

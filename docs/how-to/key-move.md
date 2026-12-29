@@ -343,6 +343,7 @@ Set the mover's pace under `KeyMove:Mover`, for example `RouterCaching:KeyMove:M
 | `drain_discard` | Deletes the sets a set cache leaves on the side the next step leaves behind: the old side at Close, the new side on the way back to Off. It covers the sets and member counts at the time of the approval, and a pop or remove since voids it. | `delete the members left on the drained side of the group's set caches` |
 | `enable_instance_move` | Not stored through `ApproveAsync`. `EnableInstanceMoveAsync` sends it as the first enable of an instance move group (see below). | `create the enrollment of an instance move group that has never moved` |
 | `force_init` | Not stored through `ApproveAsync`. `ForceInitializeAsync` sends it to recover an instance move group after a total loss (see below). | `start the group off and accept possible data loss` |
+| `rebuild_state` | Not stored through `ApproveAsync`. `RebuildStateAsync` sends it to rebuild a lost state record from the control records (see [A lost state record](#a-lost-state-record)). | `rebuild the state from the surviving control records and hold the group` |
 | `unconfirmed_writes` | Not stored through `ApproveAsync`. `AcceptUnconfirmedWritesAsync` sends it to let an open instance move go on when a `confirmed` side lost its replicas (see [Replicas of an instance move](#replicas-of-an-instance-move)). | `go on without a replica and accept that a failover can lose the last writes` |
 | `stream_group_abandon` | Not stored through `ApproveAsync`. `ApproveStreamGroupAbandonAsync` stores it: the drain skips a consumer group of a drained stream that has no live consumer (see [Stream drain of an instance move](#stream-drain-of-an-instance-move)). | `skip a consumer group of the drained stream that has no live consumer` |
 | `stream_drain_discard` | Not stored through `ApproveAsync`. `ApproveStreamDiscardAsync` stores it: the drain deletes a drained stream that has no consumer group left, with the entries it still holds. | `delete the drained stream with the entries it still holds` |
@@ -375,9 +376,65 @@ Common codes:
 - `abandon_started`: the leader began an approved cold start.
 - `abandon_marker_cleared`: the leader removed a stored `abandon` approval, a cold start marker or both from a done instance move group, which has no abandon. The group stays at `Done`.
 
+## A lost state record
+
+A failover or a deleted key can lose the state record of a group, or put back an older copy of it, while its control records survive. It shows in two alerts:
+
+- `state_missing`: the record is gone. A node that knows an earlier stage goes on with it. A node that starts now knows none, so its writes to the group fail closed.
+- `identity_conflict`: the record is older than the control records, or than what the node acts on.
+
+Do not call `InitializeAsync` on a group that has moved: it writes a new Off record over the stage the control records show. Rebuild the record instead:
+
+```csharp
+var confirm = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.RebuildState)!;
+var result = await operations.RebuildStateAsync("orders", confirm, "ana", "state shard lost at 10:40");
+```
+
+The stage, the direction and the caches come from the control records alone, and no value is touched. Records of a transition that never committed give the stage before it. The new state holds the group with the text `state_rebuilt:{operator}:{reason}`, which the status shows as `OperatorHold`. The residue counts are unknown after a loss, so reads keep their fallback to the source keys.
+
+| Answer | What it means and what to do |
+| --- | --- |
+| `Rebuilt` | The state is durable and the group is held. A `state_rebuilt` alert names the operator, the reason and the new identity. |
+| `NotNeeded` | The stored state is durable and no control record is newer. Nothing was changed. A second call after `Rebuilt` answers this, once it repeated the last write and its replica wait. |
+| `Unknown` | The new state was written, or may have been, and the call did not see it end: it is not durable yet, an answer of Redis was lost, or a failover took the state again. The leader finishes one that is still there. Call again after about 10 seconds. |
+| `LeaseBusy` | Another node leads the group, or a step runs on this node. Call again, on each node in turn. |
+| `NoRecords` | Neither the state nor a control record survives (see below). |
+| `Refused` | Nothing was written. A `rebuild_refused` alert names the reason. |
+
+A `wait_skipped` alert next to `Rebuilt` or `NotNeeded` means that no replica confirmed the rebuilt state. A failover can still lose it: `state_missing` then comes back, and the same call rebuilds the state again from the control records.
+
+The reasons of a refusal:
+
+- `records_disagree`: two records, or a record and the stored state, name different stages, identities or caches for one epoch.
+- `records_unreadable`: a control record or the state hash does not have the fields it needs, or names a stage or a cache that cannot exist. This includes a moving group whose records name no cache, and a copying or done group whose records do not name the run its markers belong to.
+- `records_behind`: a node, or the group's claim, knows a later step than the last one the records show as committed, so the records lost steps too. A rebuild would send every node back to an older stage.
+- `transition_pending`: the stored state is a transition the leader still has to finish. Wait for it.
+- `claim_malformed`: the group's claim cannot be read. See `ReadClaimAsync`.
+- `claim_missing`: an instance move group between `Preparing` and `Copied` whose claim neither server shows, or one at Off whose claims on the two servers do not match.
+- `purge_unknown`: the group is at Off, and nothing shows whether the abandon from `Done` that brought it there had deleted the in-place keys (see below).
+- `redis_unavailable`: Redis did not answer before anything was written. Call again.
+
+An instance move group is rebuilt from `Preparing` to `Copied` and on the way back. A lost record at `Done` is refused with `the terminal state has no surviving proof of adoption`, since the control records do not prove that every node took the source out of use. Contact support for that case. The nodes that still know the stage keep serving the group, so do not restart them.
+
+Before `ResumeAsync`, check that:
+
+- the stage and direction in the status are the ones the group was at, and every node reads them (no new `state_missing` or `identity_conflict` alert);
+- reads and writes of the group work on a node that was restarted after the loss;
+- the stage setting still asks for the stage you want, because the leader goes on from there.
+
+The hold is the one of `HoldAsync`: it stops every step forward, but a group that is on its way back goes on to Off without `ResumeAsync`. A group rebuilt before `Copying` no longer knows which leftover standard keys its start accepted, so the purge before copying deletes none and waits until they are gone.
+
+An abandon from `Done` turns the group off first, then deletes its in-place keys, and settles the claim last. When the state is lost in between, the open claim shows that the keys were not all deleted, and the rebuilt group deletes them. Without that claim, or when the rebuilt state is lost again before the keys are gone, the rebuild is refused with `purge_unknown`: deleting the keys again would take the values written since, and keeping them could serve values older than the ones `Done` served. Then:
+
+- If you know that the abandon ended (an `abandon_started` alert, and later no in-place key from before it), call `InitializeAsync`.
+- If you do not, delete the in-place keys of the group first, then call `InitializeAsync`.
+- If `ReadClaimAsync` still shows an open claim after that, release it with `ReleaseClaimAsync` once the in-place keys are gone.
+
+When nothing survived, no call can tell where the group was. A group that has never moved has no control record yet, so call `InitializeAsync` for it. For an instance move group, use `ForceInitializeAsync` (see [Exception approvals](#exception-approvals)). An in-place group that was moving starts again at Off: stop every node of the application, start them, and call `InitializeAsync`. Values that were already on the standard keys are not read at Off, and the start waits until those keys are gone or accepted.
+
 ### Lost instance witness repair state
 
-Resume a repair whose state hash survives. If the hash is absent and the controls still name the lost repair, contact support with the exact surviving repair identity. Under the destination lease, support can quarantine that identity. Quarantine fences both sets of controls at a fresh epoch and keeps the controls and state pending. The leader can resume interrupted fencing.
+Resume a repair whose state hash survives. If the hash is absent and the controls still name the lost repair, `RebuildStateAsync` answers `Refused` and writes nothing. Contact support with the exact surviving repair identity. Under the destination lease, support can quarantine that identity. Quarantine fences both sets of controls at a fresh epoch and keeps the controls and state pending. The leader can resume interrupted fencing.
 
 Support releases the exact quarantined identity under the destination lease. If the witness evidence shows one side rolled back, support needs a complete inventory of move-owned keys in the affected slots. Release repairs the affected data and verifies a fresh checkpoint before publishing the recovered stage. Missing or conflicting evidence keeps the group pending, and its operator hold stays in place until publication.
 
@@ -529,7 +586,7 @@ A key move reports on two meters: `UiPath.Caching.KeyMove` for the counters and 
 
 ### Counters on the `UiPath.Caching.KeyMove` meter
 
-- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts the steps that an operator's exception let through: `abandon`, `force_reverse`, `drain_discard`, `stream_drain_discard` and `force_init`.
+- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts the steps that an operator's exception let through: `abandon`, `force_reverse`, `drain_discard`, `stream_drain_discard`, `force_init` and `rebuild_state`.
 - `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a completed forced reverse bypassed.
 - `uipath.caching.keymove.canary_keys`, tagged `group`, counts keys that each inventory pass finds were written after all nodes stopped writing to the source side. This metric is forward-only.
 - `uipath.caching.keymove.marker_orphans`, tagged `group`, counts markers that no generation owns.

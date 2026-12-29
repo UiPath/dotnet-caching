@@ -61,6 +61,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly ManualTimeProvider _inventoryRetryClock;
     private readonly bool _versioned;
     private readonly bool _mixed;
+    private readonly bool _nodeClaim;
     private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
     private string _connection = string.Empty;
@@ -71,10 +72,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed, bool nodeClaim, int replicas)
     {
         _versioned = versioned;
         _mixed = mixed;
+        _nodeClaim = nodeClaim;
         _driverOptions = _driverOptions with { Leftovers = leftovers ?? _driverOptions.Leftovers };
         _redis = redis;
         Clock = clock;
@@ -87,7 +89,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
         {
-            ExpectedReplicasPerMaster = cluster ? null : 1,
+            ExpectedReplicasPerMaster = cluster ? null : replicas,
             LeaseRenewInterval = Poll * 4,
             PollInterval = Poll,
             SlowPollInterval = Poll,
@@ -150,6 +152,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public CutoverCoordinator Cutovers => _router.Core.Cutovers!;
 
+    /// <summary>The operator commands an application resolves.</summary>
+    public IKeyMoveOperations Operations => _services!.GetRequiredService<IKeyMoveOperations>();
+
     public IReadOnlyList<string>? VersionsAtStart { get; private set; }
 
     public IReadOnlyList<string>? DurableVersions => Node.Versions.Of(CacheId);
@@ -168,6 +173,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoveScripts Scripts { get; }
 
+    private RedisKey Record => Names.ControlFor(Group, InPlace(string.Empty));
+
     private KeyMoveClient<List<long>> MoveClient => (KeyMoveClient<List<long>>)((RoutedCache<List<long>>)Cache).Library;
 
     private ICache Library => _services!.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
@@ -180,7 +187,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false, bool nodeClaim = false)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -213,7 +220,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed, nodeClaim, cluster ? 0 : await ReplicasAsync(redis));
         try
         {
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
@@ -452,6 +459,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await Node.StepVersionsAsync(Group, Ct);
     }
 
+    /// <summary>Expires the rules the data path keeps, so its next call takes them from the snapshot the node holds.</summary>
+    public void ExpireCachedRules() => Clock.Advance(TimeSpan.FromMilliseconds(100));
+
     public void ExpireDrainInventory() => Clock.Advance(InventoryMoverStatus.ReuseFor);
 
     public async Task<StateRecord> StateAsync() =>
@@ -463,6 +473,63 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public Task LoseStateAsync() => Db.KeyDeleteAsync(Names.State(Group)).WaitAsync(Ct);
 
+    /// <summary>The state hash as it stands, for <see cref="RollStateBackAsync"/>.</summary>
+    public Task<HashEntry[]> CopyStateAsync() => Db.HashGetAllAsync(Names.State(Group), CommandFlags.DemandMaster).WaitAsync(Ct);
+
+    /// <summary>Puts an earlier state hash in the place of the stored one, as a failover to a replica that lagged does.</summary>
+    public async Task RollStateBackAsync(params HashEntry[] earlier)
+    {
+        await LoseStateAsync();
+        await Db.HashSetAsync(Names.State(Group), earlier).WaitAsync(Ct);
+    }
+
+    /// <summary>Deletes the group's control record, the only one on a server that is no cluster.</summary>
+    public async Task LoseRecordsAsync() => (await Db.KeyDeleteAsync(Record).WaitAsync(Ct)).Should().BeTrue();
+
+    public Task<HashEntry[]> CopyRecordAsync() => Db.HashGetAllAsync(Record, CommandFlags.DemandMaster).WaitAsync(Ct);
+
+    public async Task PutRecordAsync(params HashEntry[] record)
+    {
+        await LoseRecordsAsync();
+        await Db.HashSetAsync(Record, record).WaitAsync(Ct);
+    }
+
+    /// <summary>Marks the stored transition uncommitted, as a leader that stopped before the commit leaves it.</summary>
+    public async Task UncommitAsync()
+    {
+        await Db.HashSetAsync(Names.State(Group), [new(StateFields.Durable, "0")]).WaitAsync(Ct);
+        await Db.HashDeleteAsync(Names.State(Group), StateFields.CommitBegun).WaitAsync(Ct);
+        await Db.HashSetAsync(Record, [new(StateFields.Durable, "0")]).WaitAsync(Ct);
+    }
+
+    /// <summary>Writes the group's claim field, or deletes it for null.</summary>
+    public Task PutClaimAsync(string? value) => value is null
+        ? Db.HashDeleteAsync(Names.Claim(_name), RouterMoveClaim.Field(Group)).WaitAsync(Ct)
+        : Db.HashSetAsync(Names.Claim(_name), RouterMoveClaim.Field(Group), value).WaitAsync(Ct);
+
+    /// <summary>Takes the leader lease for another node, as a leader elsewhere holds it.</summary>
+    public async Task LeadElsewhereAsync()
+    {
+        await Node.ReleaseLeaseAsync(Group);
+        (await new LeaderLease(Scripts, Names.Lead(Group), _stateOptions, Clock).TryHoldAsync()).Should().BeTrue();
+    }
+
+    /// <summary>Runs <paramref name="command"/> while a step of the group runs on the node, until the command stops waiting for its turn.</summary>
+    public async Task<T> RunBesideStepAsync<T>(Func<Task<T>> command)
+    {
+        Node.Groups.TryEnter(Group).Should().BeTrue();
+        try
+        {
+            var running = command();
+            Clock.Advance(_stateOptions.LeaseRenewInterval);
+            return await running;
+        }
+        finally
+        {
+            Node.Groups.Exit(Group);
+        }
+    }
+
     /// <summary>The key move reads the state, and the router does not.</summary>
     public Task ReadStateAsync() => Node.Monitor.StepAsync(Group, Ct);
 
@@ -472,10 +539,13 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         (await Runtime.Commands.ApproveAsync(Group, kind, confirmation, "operator", Ct)).Should().Be(ApproveResult.Stored);
     }
 
+    public Task<InitResult> TakeCachesAsync(params string[] caches) => Runtime.Store.InitAsync(Group, caches, Ct);
+
     public async Task<TransitionOutcome> InterruptTransitionAsync(string next, int requestedStage)
     {
         await SetStageAsync(requestedStage);
-        if (next == "S1")
+        var state = await StateAsync();
+        if (state.State == "S0")
         {
             _claim.InterruptOpen = true;
             try
@@ -488,7 +558,6 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             }
         }
 
-        var state = await StateAsync();
         var advertiser = _router.Advertiser!;
         await ApplyStateAsync();
         var advert = new NodeAdvert(advertiser.Field, TimeSpan.Zero, advertiser.Current().Tokens);
@@ -496,12 +565,20 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
         var retryClock = new ManualTimeProvider(Clock.GetUtcNow());
         var mover = new InventoryMoverStatus(Inventory(retryClock), Clock, passes.FinishedAfterAckAsync);
+        var flags = new FlagViews(_driverOptions, Clock);
+        if (requestedStage < StepPlanner.StageFlagOf(state))
+        {
+            // The leader turns back only for a flag that stayed low.
+            flags.Sample(Group, [advert], StepPlanner.StageFlagOf(state));
+            Clock.Advance(_driverOptions.FlagLowerHold);
+        }
+
         var input = new StepInput(
             Group,
             state,
             [advert],
             [advert],
-            new FlagViews(_driverOptions, Clock).Sample(Group, [advert], StepPlanner.StageFlagOf(state)),
+            flags.Sample(Group, [advert], StepPlanner.StageFlagOf(state)),
             _driverOptions.AckStableWindow,
             Clock.GetUtcNow(),
             null,
@@ -517,7 +594,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             },
             () => mover.DrainSettledAsync(Group, state, Ct),
             () => mover.ResidueSettledAsync(Group, state, Ct),
-            () => throw new InvalidOperationException("This test only interrupts forward transitions."));
+            () => throw new InvalidOperationException("No interrupted transition asks whether the sweep of the way back is done."));
         var plan = await CompleteInventoryAsync(StepPlanner.DecideAsync(input, _driverOptions), retryClock);
         Assert.Equal(StepKind.Transit, plan.Kind);
         var spec = Assert.IsType<TransitionSpec>(plan.Spec);
@@ -666,6 +743,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public Task StopNodeAsync() => Node.StopAsync();
 
+    /// <summary>Stops the router and starts another over what Redis holds, and lets it act on the stage it finds.</summary>
+    public async Task RestartAsync()
+    {
+        await StopMoverAsync();
+        await DisposeServicesAsync();
+        await StartRouterAsync(_connection, null, false, resume: true);
+        await ApplyStateAsync();
+    }
+
     /// <summary>Stops the router and starts another over the state and the keys that are there, with the cache registered with no source.</summary>
     public async Task RestartWithoutSourceAsync()
     {
@@ -715,6 +801,13 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 }
             }
         }
+    }
+
+    // A start needs the replicas it expects, so a server without one expects none.
+    private static async Task<int> ReplicasAsync(ConnectionMultiplexer redis)
+    {
+        var primary = redis.GetServers().First(server => !server.IsReplica);
+        return await primary.RoleAsync() is Role.Master master ? master.Replicas.Count : 0;
     }
 
     private static string? Parse(string key, string prefix) =>
@@ -784,8 +877,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     {
         await Node.Monitor.StepAsync(Group, Ct);
         new AckCoordinator(Node.Monitor, Node.Gate, _driverOptions, Clock).Tick(Group);
-        // Expire the data path's cached rules after applying the snapshot.
-        Clock.Advance(TimeSpan.FromMilliseconds(100));
+        ExpireCachedRules();
         await AdvertiseAsync();
     }
 
@@ -820,9 +912,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _stage))),
             _facts,
             _space,
-            _claim,
+            _nodeClaim ? null : _claim,
             Prefix)
         {
+            RouterClaimKey = _nodeClaim ? Names.Claim(_name) : null,
             Caches = Registrations,
             Values = _values,
             State = _stateOptions,
@@ -831,6 +924,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             VersionPollScheduled = poll => _versionPolls.Writer.TryWrite(poll),
             InventoryScanOverride = (_inventoryRetryClock, wrapInventoryTopology),
             ClockRead = _clockRead,
+
+            // The node of a test keeps its connection through an abandon, since nothing rewires it between two steps.
+            RecycleConnections = static () => { },
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
