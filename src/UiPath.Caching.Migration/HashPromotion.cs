@@ -201,17 +201,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return captured;
         }
 
-        if (await ReadSourceAsync(pass, cancellationToken).ConfigureAwait(false) is { } unread)
-        {
-            return unread;
-        }
-
-        if (await DecodeSourceAsync(pass, cancellationToken).ConfigureAwait(false) is { } undecoded)
-        {
-            return undecoded;
-        }
-
-        if (await StageFieldsAsync(pass, cancellationToken).ConfigureAwait(false) is { } unstaged)
+        if (await StageSourceAsync(pass, cancellationToken).ConfigureAwait(false) is { } unstaged)
         {
             return unstaged;
         }
@@ -228,6 +218,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         return await ConfirmPublishedAsync(pass, cancellationToken).ConfigureAwait(false);
     }
+
+    // The source and the fields that its copy holds; null when there is something to copy, or an N to check before L is deleted.
+    private async ValueTask<HashPromotionResult<T>?> StageSourceAsync(PromotionPass pass, CancellationToken cancellationToken) =>
+        await ReadSourceAsync(pass, cancellationToken).ConfigureAwait(false) ??
+        await DecodeSourceAsync(pass, cancellationToken).ConfigureAwait(false) ??
+        await StageFieldsAsync(pass, cancellationToken).ConfigureAwait(false);
 
     private PromotionPass NewPass(string key, HashPromotionFlavour flavour, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData source, KeyMoveData destination, (string[]? Fields, MoveRequest? Move) context)
     {
@@ -426,6 +422,11 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         pass.Staged = staged;
         if (staged.Count == 0)
         {
+            if (pass.Finishes && pass.Capture.DestinationExists)
+            {
+                return null;
+            }
+
             // An empty N still takes precedence over an older L. Keep N and block a merge into L.
             return reverse && pass.Move is null && !pass.Replaces
                 ? HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, pass.Uncached)
@@ -571,8 +572,8 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         {
             var scripts = pass.SourceData.Scripts;
 
-            // A move back relies on its copy, which the mover of another node may delete.
-            RedisKey? target = reverse && !requireDelete && pass.SharesServer ? (RedisKey?)pass.Target : null;
+            // A move back relies on its copy, which the mover of another node may delete, and a finished move on one that may have expired since it was checked.
+            RedisKey? target = (reverse || pass.Finishes) && !requireDelete && pass.SharesServer ? (RedisKey?)pass.Target : null;
             var deleted = pass.OtherType is { } type
                 ? await scripts.SourceDeleteOtherTypeAsync(pass.Source, pass.Control, pass.Unit.Id, type).ConfigureAwait(false)
                 : await scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned, target).ConfigureAwait(false);
@@ -676,6 +677,11 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return await ConfirmMoverDestinationAsync(pass, HashRead<T>.Of(ReadOutcome.Absent), cancellationToken).ConfigureAwait(false);
         }
 
+        if (pass.Finishes)
+        {
+            return await FinishMoveAsync(pass, cancellationToken).ConfigureAwait(false);
+        }
+
         if (pass.Ensure)
         {
             return await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) switch
@@ -700,6 +706,32 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
 
         return Done(existing.Kind == ReadOutcome.Unreadable ? HashReads<T>.RecoverFields(snap, parts.Standard, pass.Fields) : existing);
+    }
+
+    // Whoever published N may have ended before its delete of L, so the delete is made here.
+    private async ValueTask<HashPromotionResult<T>> FinishMoveAsync(PromotionPass pass, CancellationToken cancellationToken)
+    {
+        if (pass.Snap.Entries is null && await StageSourceAsync(pass, cancellationToken).ConfigureAwait(false) is { } unstaged)
+        {
+            return unstaged;
+        }
+
+        var target = await reads.SnapAsync(pass.TargetData, pass.Target, replica: false, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
+        var finished = HoldsCopy(target, pass.Staged) && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false) == true;
+        return HashPromotionResult<T>.Of(finished ? HashPromotionStatus.Complete : HashPromotionStatus.Changing);
+    }
+
+    // No write stores in L while keys move forward, so an N with every field of the copy is that copy or newer. An N that lacks one, or that this node cannot read, leaves L as the only place that has it.
+    private bool HoldsCopy(HashSnap target, IReadOnlyList<KeyValuePair<string, byte[]>> copy)
+    {
+        if (HashReads<T>.Interpret(target, parts.Standard, authoritativeNull: true) is not ({ Kind: ReadOutcome.Found } or { Stops: true }))
+        {
+            return false;
+        }
+
+        // By bytes: an invalid name can decode to a valid one, and RedisValue takes the names 1 and 01 as equal.
+        var held = target.Entries!.Select(static e => Convert.ToHexString(((byte[]?)e.Name)!)).ToHashSet(StringComparer.Ordinal);
+        return copy.All(field => held.Contains(Convert.ToHexString(Encoding.UTF8.GetBytes(field.Key))));
     }
 
     private async ValueTask<HashPromotionResult<T>> ConfirmMoverDestinationAsync(PromotionPass pass, HashRead<T> served, CancellationToken cancellationToken)
@@ -802,6 +834,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         /// <summary>The caller replaces the whole hash, so it needs no source that cannot be read.</summary>
         public bool Replaces => flavour == HashPromotionFlavour.Replace;
+
+        /// <summary>The caller deletes a source that is still beside its whole copy.</summary>
+        public bool Finishes => flavour == HashPromotionFlavour.Finish;
 
         public int Attempt => attempt;
 

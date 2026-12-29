@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.KeyMove;
+
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // On a cluster, every script and every staging key of a hash form sits in the one slot of its data key, so the forms run where L and N live in different slots.
@@ -33,6 +35,25 @@ public sealed class KeyMoveHashClusterTests(RedisFixture fixture)
         {
             (await kit.Kit.ExistsAsync(kit.L(key))).Should().BeFalse(key);
         }
+    }
+
+    [Fact]
+    public async Task A_merge_finishes_a_move_that_ended_before_its_delete_across_the_slots()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, cluster: true);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), Original, TimeSpan.FromMinutes(5));
+        kit.Kit.Schedule.Hook = (step, _) => step == SchedulePointStep.CompareDelete ? throw new OperationCanceledException() : Task.CompletedTask;
+        var reading = async () => await kit.Client.ReadAsync("k", null, Ct);
+        await reading.Should().ThrowAsync<OperationCanceledException>();
+        kit.Kit.Schedule.Hook = null;
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("d", "4")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string>(Original) { ["d"] = "4" });
     }
 
     [Fact]
