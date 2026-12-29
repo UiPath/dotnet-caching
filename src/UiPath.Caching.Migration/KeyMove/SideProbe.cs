@@ -164,18 +164,17 @@ internal static partial class SideProbe
     {
         var primaries = ClusterServers.Nodes(database.Multiplexer.GetServers()).Where(static s => !s.IsReplica).ToList();
         var unreachable = primaries.Where(static s => !s.IsConnected).Select(static s => s.EndPoint).ToList();
-        var servers = primaries.Where(static s => s.IsConnected).ToList();
-        var connected = servers.ConvertAll(static s => s.EndPoint);
-        var found = await SlotOwnersAsync(database, servers, connected, probePrefix, nonce, cancellationToken).ConfigureAwait(false)
+        var connected = primaries.Where(static s => s.IsConnected).Select(static s => s.EndPoint).ToList();
+        var found = await SlotOwnersAsync(database, primaries, connected, probePrefix, nonce, cancellationToken).ConfigureAwait(false)
             ?? await SlotWalkAsync(database, connected, probePrefix, nonce, cancellationToken).ConfigureAwait(false);
 
         return found.Count > 0 ? (found, unreachable) : throw new RedisException($"The probe keys have no reachable master (unreachable: {string.Join(", ", unreachable)}).");
     }
 
-    // A walk is a round trip per slot, so only a few slots that the cluster's own map gives each primary are asked. Null when they do not settle it: there is no map, or it is stale.
-    private static async Task<List<(EndPoint EndPoint, string Key)>?> SlotOwnersAsync(IDatabase database, List<IServer> servers, List<EndPoint> connected, string probePrefix, string nonce, CancellationToken cancellationToken)
+    // A walk is a round trip per slot, so only a few slots that the cluster's own map gives each primary are asked. Null when they do not settle it: no map gives every slot to a primary, or it is stale.
+    private static async Task<List<(EndPoint EndPoint, string Key)>?> SlotOwnersAsync(IDatabase database, List<IServer> primaries, List<EndPoint> connected, string probePrefix, string nonce, CancellationToken cancellationToken)
     {
-        if (ClusterServers.SlotMaps(servers) is not { Count: > 0 } maps)
+        if (ClusterServers.SlotMaps(primaries) is not { } maps || !maps.Exists(map => ClusterServers.HoldEverySlot(primaries, [map])))
         {
             return null;
         }
@@ -201,16 +200,14 @@ internal static partial class SideProbe
             return null;
         }
 
-        return asked.TrueForAll(owner => IsFound(found, owner.Key)) || await PinsSlotAsync(database, probePrefix, nonce).ConfigureAwait(false) ? found : null;
+        return asked.TrueForAll(owner => IsFound(found, owner.Key)) || await PinsSlotAsync(database, probePrefix).ConfigureAwait(false) ? found : null;
     }
 
-    // Whether the prefix, with the connection's own, puts the probe keys of different slots in one, as a hash tag does. False when the connection's prefix cannot be read.
-    private static async Task<bool> PinsSlotAsync(IDatabase database, string probePrefix, string nonce)
+    // Whether the prefix, with the connection's own, holds a whole hash tag, which puts every probe key in one slot. False when the connection's prefix cannot be read.
+    private static async Task<bool> PinsSlotAsync(IDatabase database, string probePrefix)
     {
         var prefix = ConnectorKeyPrefix.TryRead(database, out var read) ? read : await ConnectorKeyPrefix.EchoAsync(database).ConfigureAwait(false);
-        return prefix is not null && SlotOf(FirstProbeSlot) == SlotOf(SecondProbeSlot);
-
-        int SlotOf(int slot) => HashSlot.Of([.. prefix, .. Encoding.UTF8.GetBytes(SlotProbeKey(probePrefix, slot, nonce))]);
+        return prefix is not null && RedisHashTag.HasValidTag(Encoding.UTF8.GetString(prefix) + probePrefix);
     }
 
     private static async Task<List<(EndPoint EndPoint, string Key)>> SlotWalkAsync(IDatabase database, List<EndPoint> connected, string probePrefix, string nonce, CancellationToken cancellationToken)

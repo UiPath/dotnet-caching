@@ -46,15 +46,17 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
         }
     }
 
-    // A cluster lists an entry address beside its primaries, and its connection can reach any of them, so without a node list the generation is unknown.
+    // A cluster lists an entry address beside its primaries, and its connection can reach any of them. So without a node list, or without a primary that every list names, the generation is unknown.
     private static IServer[] Primaries(IConnectionMultiplexer connection)
     {
-        var servers = connection.GetEndPoints().Select(e => connection.GetServer(e)).ToArray();
-        if (Array.Exists(servers, static s => s.ServerType == ServerType.Cluster) && !Array.Exists(servers, static s => s.IsConnected && s.ClusterConfiguration is not null))
+        IServer[] servers = [.. ClusterServers.Nodes(connection.GetEndPoints().Select(e => connection.GetServer(e))).Where(static s => !s.IsReplica)];
+        if (!Array.Exists(servers, static s => s.ServerType == ServerType.Cluster))
         {
-            return [];
+            return servers;
         }
 
-        return [.. ClusterServers.Nodes(servers).Where(static s => !s.IsReplica)];
+        // One complete list is enough: each server keeps its own, and an old one still names a primary that failed over.
+        var primaries = servers.Select(static s => s.EndPoint).ToHashSet();
+        return ClusterServers.SlotMaps(servers) is { } maps && maps.Exists(map => map.Count > 0 && map.All(range => primaries.Contains(range.Owner))) ? servers : [];
     }
 }

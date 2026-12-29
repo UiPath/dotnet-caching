@@ -64,6 +64,7 @@ public sealed class ClusterEntryAddressTests
 
     [Theory]
     [InlineData("{}app:", "")]
+    [InlineData("{4h7:", "")] // The brace of the probe key closes this one, and the tags of slot 0 and 8000 then fall in one slot.
     [InlineData("app:", null)]
     public async Task A_prefix_that_is_not_shown_to_pin_the_slot_is_walked(string probePrefix, string? connectorPrefix)
     {
@@ -107,6 +108,19 @@ public sealed class ClusterEntryAddressTests
 
         masters.Select(master => master.EndPoint).Should().Equal(A, B);
         cluster.Calls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_map_that_leaves_slots_out_is_walked()
+    {
+        var cluster = new FakeCluster(Nodes((A, "0-8191"), (B, "")), Node(A), Node(B))
+        {
+            Route = slot => slot < 100 ? A : B,
+        };
+
+        var (masters, _) = await SideProbe.MastersAsync(cluster.Database, "app:", Nonce, Ct);
+
+        masters.Should().Equal((A, Key("app:", 0)), (B, Key("app:", 100)));
     }
 
     [Fact]
@@ -183,6 +197,14 @@ public sealed class ClusterEntryAddressTests
     public async Task The_generation_of_a_cluster_with_no_configuration_is_unknown()
     {
         var cluster = new FakeCluster(null, Node(Entry, run: "a"), Node(A, run: "a"), Node(B, run: "b"));
+
+        (await new GenerationReader(_ => cluster.Multiplexer).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task The_generation_without_a_primary_that_the_cluster_names_is_unknown()
+    {
+        var cluster = new FakeCluster(Nodes((A, "0-8191"), (B, "8192-16383")), Node(Entry, run: "b"), Node(A, run: "a"));
 
         (await new GenerationReader(_ => cluster.Multiplexer).ReadAsync(RecordSide.Dst, Ct)).Should().BeNull();
     }
