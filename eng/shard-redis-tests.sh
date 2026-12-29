@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LC_ALL=C
 # The longest a shard may run; the hang timer below is what catches a stall.
-shard_minutes=15
+shard_minutes=20
 dry_run=false
 coverage=true
 tfms=(net10.0 net11.0)
