@@ -68,6 +68,9 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     /// <summary>When set, a batch get-or-add stores what its generator made, and one whose keys are all stored does not run it.</summary>
     public bool StoresBatchLoads { get; set; }
 
+    /// <summary>The Redis key a batch get-or-add stores each key under; null for the key itself.</summary>
+    public Func<string, string>? BatchRedisKey { get; set; }
+
     /// <summary>The keys that batch get-or-adds stored, in order.</summary>
     public List<string> BatchStores { get; } = [];
 
@@ -450,6 +453,8 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
 internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> store) : ILibraryBatch<Item>
 {
+    public string RedisKeyOf(string key) => owner.BatchRedisKey?.Invoke(key) ?? key;
+
     public ValueTask<KeyValuePair<string, Item?>[]> GetAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         owner.BatchCalls.Add("get");
@@ -502,7 +507,8 @@ internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> stor
         owner.LastBatchExpiry = expiry;
         if (owner.StoresBatchLoads)
         {
-            return AllStored(entries) ?? await LoadAsync(entries, generator, cancellationToken);
+            var keyed = owner.BatchRedisKey is null ? entries : Array.ConvertAll(entries, entry => new KeyValuePair<string, TState>(RedisKeyOf(entry.Key), entry.Value));
+            return AllStored(keyed) ?? await LoadAsync(keyed, generator, cancellationToken);
         }
 
         return await generator([.. entries.Select(e => e.Value)], cancellationToken);

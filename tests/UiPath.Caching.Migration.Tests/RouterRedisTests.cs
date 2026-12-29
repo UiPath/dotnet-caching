@@ -138,6 +138,30 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         sent.FinishProfiling().Should().HaveCount(2, "the batch sends one read and one store");
     }
 
+    [Theory]
+    [InlineData("01")]
+    [InlineData("1")]
+    public async Task Two_keys_of_one_Redis_key_both_get_the_value_of_a_batch_when_either_is_removed_while_it_loads(string removed)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        var node = NewNode("a", () => true, TimeSpan.Zero, redisKey: static key => key.TrimStart('0'));
+        await RouterTestBase.WaitForLibraryAsync(node.GetRequiredService<IRouter>(), Ct);
+        var cache = Cache(node);
+        KeyValuePair<CacheKey, int>[] entries = [new("01", 1), new("1", 2)];
+
+        var loaded = await cache.GetOrAddAsync<int>(
+            entries,
+            async (states, token) =>
+            {
+                await cache.RemoveAsync(removed, token);
+                return [.. states.Select(static state => new KeyValuePair<int, List<long>?>(state, [state]))];
+            },
+            Ct);
+
+        loaded.Should().BeEquivalentTo(new KeyValuePair<int, List<long>?>[] { new(1, [1]), new(2, [1]) }, options => options.WithStrictOrdering());
+        (await Db.KeyExistsAsync(RedisKeyOf("1"))).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_router_with_value_serializers_and_no_write_format_setting_starts_its_library_whatever_its_format_negotiation_section_holds()
     {
@@ -328,7 +352,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool> useLibrary, TimeSpan localCap, string transport = KnownTopicNames.RedisStreams, Dictionary<string, string?>? extra = null, bool serializers = false)
+    private ServiceProvider NewNode(string name, Func<bool> useLibrary, TimeSpan localCap, string transport = KnownTopicNames.RedisStreams, Dictionary<string, string?>? extra = null, bool serializers = false, Func<string, string>? redisKey = null)
     {
         var pubSub = transport == KnownTopicNames.RedisPubSub;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -357,7 +381,7 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
                         Name = "lists",
                         Group = "g",
                         Source = source,
-                        RedisKey = source.RedisKey,
+                        RedisKey = redisKey is null ? source.RedisKey : key => source.RedisKey(redisKey(key)),
                         LocalCap = localCap,
                         DefaultExpiry = Lifetime,
                     })

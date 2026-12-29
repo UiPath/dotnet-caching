@@ -218,7 +218,7 @@ internal sealed partial class RoutedCache<T>
             return await batch.GetOrAddAsync(entries, generator, Resolve(expiry), token).ConfigureAwait(false);
         }
 
-        PlainBatchLoad<TState>? load = PlainBatchLoad<TState>.Take(this, entries, generator);
+        PlainBatchLoad<TState>? load = PlainBatchLoad<TState>.Take(this, batch, entries, generator);
         try
         {
             var loaded = load.Answer(await batch.GetOrAddAsync(entries, load.Generate, Resolve(expiry), token).ConfigureAwait(false));
@@ -245,6 +245,7 @@ internal sealed partial class RoutedCache<T>
         private static PlainBatchLoad<TState>? Spare;
 
         private RoutedCache<T>? _owner;
+        private ILibraryBatch<T>? _batch;
         private KeyValuePair<string, TState>[] _entries = [];
         private Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>? _generator;
         private PeerChangeKinds[]? _heard;
@@ -252,17 +253,18 @@ internal sealed partial class RoutedCache<T>
         private volatile bool _ended;
         private TState[] _asked = [];
         private KeyValuePair<TState, T?>[]? _made;
-        private Dictionary<string, T?>? _unstored;
+        private string[]? _redisKeys;
+        private Dictionary<TState, T?>? _unstored;
         private long _epochAtStart;
 
         private PlainBatchLoad() => Generate = GenerateAsync;
 
         public Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> Generate { get; }
 
-        public static PlainBatchLoad<TState> Take(RoutedCache<T> owner, KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator)
+        public static PlainBatchLoad<TState> Take(RoutedCache<T> owner, ILibraryBatch<T> batch, KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator)
         {
             var load = Interlocked.Exchange(ref Spare, null) ?? new PlainBatchLoad<TState>();
-            (load._owner, load._entries, load._generator) = (owner, entries, generator);
+            (load._owner, load._batch, load._entries, load._generator) = (owner, batch, entries, generator);
             return load;
         }
 
@@ -274,7 +276,7 @@ internal sealed partial class RoutedCache<T>
                 return false;
             }
 
-            (_owner, _entries, _generator) = (null, [], null);
+            (_owner, _batch, _entries, _generator) = (null, null, [], null);
             Volatile.Write(ref Spare, this);
             return true;
         }
@@ -308,10 +310,9 @@ internal sealed partial class RoutedCache<T>
                 return loaded;
             }
 
-            var keys = KeysOfStates();
             for (var i = 0; i < loaded.Length; i++)
             {
-                if (unstored.TryGetValue(keys[loaded[i].Key], out var value))
+                if (unstored.TryGetValue(loaded[i].Key, out var value))
                 {
                     loaded[i] = new KeyValuePair<TState, T?>(loaded[i].Key, value);
                 }
@@ -332,48 +333,61 @@ internal sealed partial class RoutedCache<T>
             _owner!._batchLoads.Close(this);
         }
 
+        // Every key is remembered before the changes are read, so a change that is told in between is found by one of the two.
         private void Remember(RecentFills stored)
+        {
+            ForEachStored(stored, null);
+            if (Array.Exists(_heard!, static heard => heard != PeerChangeKinds.None))
+            {
+                var heard = new Dictionary<string, PeerChangeKinds>(StringComparer.Ordinal);
+                var redisKeys = _redisKeys ??= RedisKeys();
+                for (var i = 0; i < redisKeys.Length; i++)
+                {
+                    heard[redisKeys[i]] = heard.GetValueOrDefault(redisKeys[i]) | _heard![i];
+                }
+
+                ForEachStored(stored, heard);
+            }
+        }
+
+        /// <summary>Remembers each key the library stored, or tells the record what was <paramref name="heard"/> of its Redis key.</summary>
+        private void ForEachStored(RecentFills stored, Dictionary<string, PeerChangeKinds>? heard)
         {
             var made = _made is { Length: > ScannedStates } || _entries.Length > ScannedStates ? MadeStates() : null;
             for (var i = 0; i < _entries.Length; i++)
             {
                 // Taken out, so a later key of the same state finds nothing.
-                if (made?.Remove(_entries[i].Value) ?? StoredScanned(i))
+                if (!(made?.Remove(_entries[i].Value) ?? StoredScanned(i)))
+                {
+                    continue;
+                }
+
+                if (heard is null)
                 {
                     stored.Add(_entries[i].Key, won: false, overwrites: true);
-                    stored.Hear(_entries[i].Key, _heard![i]);
+                }
+                else
+                {
+                    stored.Hear(_entries[i].Key, heard[_redisKeys![i]]);
                 }
             }
         }
 
-        // The library takes the first key of a state and asks for the first such state of a key only, so that place of the key is the one that counts.
+        // One place of each key is enough: what was heard is read for all places of a Redis key together.
         private Dictionary<string, int> Places()
         {
             var places = new Dictionary<string, int>(_entries.Length, StringComparer.Ordinal);
-            var states = new HashSet<TState>(_entries.Length);
             for (var i = 0; i < _entries.Length; i++)
             {
-                if (states.Add(_entries[i].Value))
-                {
-                    places.TryAdd(_entries[i].Key, i);
-                }
+                places.TryAdd(_entries[i].Key, i);
             }
 
             return places;
         }
 
-        private Dictionary<TState, string> KeysOfStates()
-        {
-            var keys = new Dictionary<TState, string>(_entries.Length);
-            foreach (var (key, state) in _entries)
-            {
-                keys.TryAdd(state, key);
-            }
+        private string[] RedisKeys() => Array.ConvertAll(_entries, entry => _batch!.RedisKeyOf(entry.Key));
 
-            return keys;
-        }
-
-        /// <summary>The made values without those whose key changed since the generator began, which a load of the key alone would not store either.</summary>
+        /// <summary>The made values without those whose Redis key changed since the generator began, which a load of the key alone would not store either.</summary>
         private KeyValuePair<TState, T?>[]? LeaveOutChanged(KeyValuePair<TState, T?>[]? made)
         {
             _unstored = null;
@@ -383,26 +397,33 @@ internal sealed partial class RoutedCache<T>
                 return made;
             }
 
-            var changed = _entries.Where((_, i) => cleared || _heard![i] != PeerChangeKinds.None).Select(static entry => entry.Key).ToHashSet(StringComparer.Ordinal);
-            var keys = KeysOfStates();
+            // The library stores a state under the Redis key of its first place, and asks for the first such state of a Redis key only.
+            var redisKeys = _redisKeys ??= RedisKeys();
+            var changed = redisKeys.Where((_, i) => cleared || _heard![i] != PeerChangeKinds.None).ToHashSet(StringComparer.Ordinal);
+            var keyOfState = new Dictionary<TState, string>(_entries.Length);
+            for (var i = 0; i < _entries.Length; i++)
+            {
+                keyOfState.TryAdd(_entries[i].Value, redisKeys[i]);
+            }
+
             HashSet<TState> asked = [.. _asked];
             var kept = new List<KeyValuePair<TState, T?>>(made.Length);
-            var unstored = new Dictionary<string, T?>(StringComparer.Ordinal);
+            var leftOut = new Dictionary<string, T?>(StringComparer.Ordinal);
             foreach (var pair in made)
             {
                 // The library passes over an answer for a state it did not ask for.
-                if (!asked.Contains(pair.Key) || !changed.Contains(keys[pair.Key]))
+                if (!asked.Contains(pair.Key) || !changed.Contains(keyOfState[pair.Key]))
                 {
                     kept.Add(pair);
                 }
                 else
                 {
                     // The first answer for a state counts.
-                    unstored.TryAdd(keys[pair.Key], pair.Value);
+                    leftOut.TryAdd(keyOfState[pair.Key], pair.Value);
                 }
             }
 
-            _unstored = unstored;
+            _unstored = keyOfState.Where(pair => leftOut.ContainsKey(pair.Value)).ToDictionary(static pair => pair.Key, pair => leftOut[pair.Value]);
             return [.. kept];
         }
 
@@ -457,7 +478,8 @@ internal sealed partial class RoutedCache<T>
                 }
             }
 
-            _asked = states;
+            // A copy: the generator may write to the array it gets.
+            _asked = [.. states];
             return _made = LeaveOutChanged(await _generator!(states, token).ConfigureAwait(false))!;
         }
     }

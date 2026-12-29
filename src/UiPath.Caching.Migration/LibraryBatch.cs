@@ -6,6 +6,8 @@ internal sealed class LibraryBatch<T>(ICache cache, Func<string, string> redisKe
     // The Redis cache of a router that frames its groups' writes: its batch removal leaves a tombstone, and its notes go with the keys a batch writes or removes.
     private readonly RedisCache? _framed = cache is RedisCache { FramesLibraryWrites: true } redis ? redis : null;
 
+    public string RedisKeyOf(string key) => redisKey(key);
+
     public async ValueTask<KeyValuePair<string, T?>[]> GetAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         var read = await cache.GetAsync<T>(Verbatim(keys), readPolicy?.Invoke(), cancellationToken).ConfigureAwait(false);

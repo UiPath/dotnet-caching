@@ -239,6 +239,76 @@ public sealed class PlainBatchChangeTests : RouterTestBase
         loaded.Should().OnlyContain(static pair => pair.Value == new Item(pair.Key));
     }
 
+    [Theory]
+    [InlineData("01", 0)]
+    [InlineData("1", 0)]
+    [InlineData("01", 70)]
+    [InlineData("1", 70)]
+    public async Task Two_keys_of_one_Redis_key_both_get_the_value_that_a_removal_of_either_keeps_out(string removed, int others)
+    {
+        var node = NewBatchNode();
+        node.LibraryBackend.BatchRedisKey = static key => key.TrimStart('0');
+
+        var loaded = await LoadAsync(node, SharedKeyEntries(others), () => RemoveAsync(node, removed), static state => new Item(state));
+
+        Values(loaded).Take(3).Should().Equal(new Item("same"), new Item("first"), new Item("first"));
+        node.LibraryBackend.BatchStores.Should().HaveCount(others + 1).And.NotContain("1");
+        Stored("x").Should().Be(new Item("same"));
+    }
+
+    [Theory]
+    [InlineData("01", 0)]
+    [InlineData("1", 0)]
+    [InlineData("01", 70)]
+    [InlineData("1", 70)]
+    public async Task A_late_removal_of_either_key_of_one_Redis_key_takes_the_value_back(string removed, int others)
+    {
+        var node = NewBatchNode();
+        node.LibraryBackend.BatchRedisKey = static key => key.TrimStart('0');
+        BeforeStore(node, () => RemoveAsync(node, removed));
+
+        await LoadAsync(node, SharedKeyEntries(others));
+        await BoundedAsync(node.Core.DrainAsync(), "the undo");
+
+        node.LibraryBackend.Log.Should().Equal($"remove:{removed}", "remove:01");
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_state_that_the_generator_wrote_into_its_input_is_passed_over()
+    {
+        var node = NewBatchNode();
+
+        var loaded = await ((ICache<Item>)node.Cache).GetOrAddAsync<string>(
+            Entries("a", "b"),
+            async (states, _) =>
+            {
+                await RemoveAsync(node, "a");
+                states[1] = "nobody";
+                return [new("a", Old), new("nobody", New)];
+            },
+            Ct);
+
+        Values(loaded).Should().Equal(Old, null);
+        node.LibraryBackend.BatchStores.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_missing_generator_is_refused_for_hits_too(bool topics)
+    {
+        var node = NewBatchNode(topics);
+        Store["hit"] = New;
+
+        foreach (var key in new[] { "hit", "miss" })
+        {
+            var load = async () => await ((ICache<Item>)node.Cache).GetOrAddAsync<string>(Entries(key), null!, Ct);
+            await load.Should().ThrowAsync<ArgumentNullException>().WithParameterName("generator");
+        }
+
+        node.LibraryBackend.BatchCalls.Should().BeEmpty();
+    }
+
     // Nothing can load the value again, so the cache keeps what it has.
     [Fact]
     public async Task A_cache_with_no_origin_stores_its_batch_whatever_happened_to_the_key()
@@ -253,6 +323,16 @@ public sealed class PlainBatchChangeTests : RouterTestBase
     }
 
     private static KeyValuePair<CacheKey, string>[] Entries(params string[] keys) => [.. keys.Select(static key => new KeyValuePair<CacheKey, string>(new CacheKey(key), key))];
+
+    /// <summary>"01" and "1" are one Redis key, and the first place of "01" repeats the state of "x".</summary>
+    private static KeyValuePair<CacheKey, string>[] SharedKeyEntries(int others) =>
+    [
+        new("x", "same"),
+        new("01", "same"),
+        new("01", "first"),
+        new("1", "second"),
+        .. Enumerable.Range(0, others).Select(static i => new KeyValuePair<CacheKey, string>(new CacheKey($"k{i}"), $"s{i}")),
+    ];
 
     private static IEnumerable<Item?> Values(KeyValuePair<string, Item?>[] loaded) => loaded.Select(static pair => pair.Value);
 

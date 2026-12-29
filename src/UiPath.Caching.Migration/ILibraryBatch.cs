@@ -4,6 +4,9 @@ namespace UiPath.Caching.Migration;
 internal interface ILibraryBatch<T>
     where T : class
 {
+    /// <summary>The Redis key the batch reads and stores the key under. Two keys of the cache can share one.</summary>
+    string RedisKeyOf(string key);
+
     /// <summary>One pair per input key, in the order of the input, duplicates included.</summary>
     ValueTask<KeyValuePair<string, T?>[]> GetAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken);
 

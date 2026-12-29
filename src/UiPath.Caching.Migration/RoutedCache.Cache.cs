@@ -581,6 +581,7 @@ internal sealed partial class RoutedCache<T>
     private async ValueTask<KeyValuePair<TState, T?>[]> GetOrAddManyAsync<TState>(KeyValuePair<CacheKey, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken token)
         where TState : notnull
     {
+        ArgumentNullException.ThrowIfNull(generator);
         var keyed = KeysAndStates(entries);
         if (_inPlaceSource is not null &&
             await TryGetOrAddSourceBatchAsync(keyed, generator, expiry, token).ConfigureAwait(false) is { } inPlace)
