@@ -278,6 +278,6 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
         return new HashSnap(ReadOutcome.Found, entries, life, _clock.GetUtcNow(), entries.Length);
     }
 
-    // A source the breaker does not admit: a miss for a cache with an origin, whose loads the router caps, and no answer for one without.
-    private HashSnap SourceDownSnap() => HashSnap.Of(_cache.NoOrigin ? ReadOutcome.Unavailable : ReadOutcome.Absent);
+    // A source the breaker does not admit: a miss that nobody read for a cache with an origin, whose loads the router caps, and no answer for one without.
+    private HashSnap SourceDownSnap() => _cache.NoOrigin ? Unanswered : HashSnap.Of(ReadOutcome.Absent) with { NotAsked = true };
 }

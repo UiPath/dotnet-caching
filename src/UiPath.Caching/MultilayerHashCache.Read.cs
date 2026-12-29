@@ -106,6 +106,9 @@ internal sealed partial class MultilayerHashCache
         return GetCacheEntryAsync<T>(new CacheKey(cacheKey), policy, token);
     }
 
+    public ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
+        token.IsCancellationRequested ? HashSnapshots.Cancelled<T>(token) : HashSnapshots.OfAsync(GetCacheEntryAsync<T>(cacheKey, policy, token));
+
     private static bool TryGetOrdinalField<T>(IDictionary<string, T?>? values, string field, out T? value)
     {
         ArgumentNullException.ThrowIfNull(field);
@@ -167,7 +170,7 @@ internal sealed partial class MultilayerHashCache
             {
                 RemoveLocal(options.CacheKey.Name);
                 LogReturningDefaultDisconnected(Logged(options, typeof(T)));
-                return _cacheEntryFactory.Create<IDictionary<string, T?>>(Empty<T>(), default, default);
+                return new UnansweredEntry<IDictionary<string, T?>>(_cacheEntryFactory.Create<IDictionary<string, T?>>(Empty<T>(), default, default));
             }
         }
 

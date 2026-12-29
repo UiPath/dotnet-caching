@@ -313,6 +313,113 @@ public sealed class HashCacheContractTests : RouterTestBase
         bypass.Library.Reads.Should().Be(0);
     }
 
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task TryGetAsync_tells_a_hash_that_is_there_one_cached_empty_and_none(string mode)
+    {
+        var (node, _, _) = Node(mode);
+        Seed("k", ("a", "1"));
+        Hashes["k"].Metadata = new Dictionary<string, string?> { ["m"] = "x" };
+        Seed("empty");
+        Hashes["empty"].CachedEmpty = true;
+
+        var found = await node.Surface.TryGetAsync("k", Ct);
+        found.Outcome.Should().Be(SnapshotOutcome.Found);
+        found.Entry!.Value.Should().ContainKey("a");
+        found.Entry.Metadata.Should().BeEquivalentTo((await node.Surface.GetCacheEntryAsync("k", Ct)).Metadata);
+        (await node.Surface.TryGetAsync("none", Ct)).Should().Be(new SnapshotRead<IDictionary<string, Item?>>(SnapshotOutcome.Absent, null));
+        if (mode == "library")
+        {
+            var empty = await node.Surface.TryGetAsync("empty", Ct);
+            empty.Outcome.Should().Be(SnapshotOutcome.Found);
+            empty.Entry!.Value.Should().BeEmpty();
+        }
+    }
+
+    [Theory]
+    [InlineData("source", ReadOutcome.Unavailable, SnapshotOutcome.Failed)]
+    [InlineData("source", ReadOutcome.Unreadable, SnapshotOutcome.Unreadable)]
+    [InlineData("bypass", ReadOutcome.Unavailable, SnapshotOutcome.Failed)]
+    [InlineData("bypass", ReadOutcome.Unreadable, SnapshotOutcome.Unreadable)]
+    public async Task TryGetAsync_never_calls_a_hash_absent_that_its_only_client_did_not_read(string mode, ReadOutcome client, SnapshotOutcome expected)
+    {
+        var (node, target, _) = Node(mode);
+        target.ReadOverride = client;
+
+        (await node.Surface.TryGetAsync("k", Ct)).Should().Be(new SnapshotRead<IDictionary<string, Item?>>(expected, null));
+        (await node.Surface.GetAsync("k", Ct)).Should().BeEmpty("the plain read answers as before");
+    }
+
+    // An instance move that takes its source as down answers a miss without a read, so that the origin is asked.
+    [Fact]
+    public async Task TryGetAsync_never_calls_a_hash_absent_that_nobody_read()
+    {
+        var (node, library, _) = Node("library");
+        library.NotAsked = true;
+
+        (await node.Surface.TryGetAsync("k", Ct)).Should().Be(new SnapshotRead<IDictionary<string, Item?>>(SnapshotOutcome.Failed, null));
+        (await node.Surface.GetAsync("k", Ct)).Should().BeEmpty("the plain read answers as before");
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task TryGetAsync_that_is_cancelled_throws_whatever_the_client_would_answer(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        target.ReadOverride = ReadOutcome.Unavailable;
+
+        var read = async () => await node.Surface.TryGetAsync("k", new CancellationToken(canceled: true));
+
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        target.Reads.Should().Be(0);
+    }
+
+    // An older client's store that has no such hash does not say that the library's has none.
+    [Theory]
+    [InlineData(ReadOutcome.Unavailable, ReadOutcome.Absent, SnapshotOutcome.Failed)]
+    [InlineData(ReadOutcome.Unavailable, ReadOutcome.Unreadable, SnapshotOutcome.Failed)]
+    [InlineData(ReadOutcome.Unavailable, ReadOutcome.Unavailable, SnapshotOutcome.Failed)]
+    [InlineData(ReadOutcome.Unreadable, ReadOutcome.Absent, SnapshotOutcome.Unreadable)]
+    [InlineData(ReadOutcome.Unreadable, ReadOutcome.Unavailable, SnapshotOutcome.Unreadable)]
+    public async Task TryGetAsync_that_falls_back_and_finds_nothing_answers_what_the_library_answered(ReadOutcome first, ReadOutcome second, SnapshotOutcome expected)
+    {
+        var (node, library, source) = Node("library");
+        library.ReadOverride = first;
+        source.ReadOverride = second;
+
+        (await node.Surface.TryGetAsync("k", Ct)).Should().Be(new SnapshotRead<IDictionary<string, Item?>>(expected, null));
+        source.Reads.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(ReadOutcome.Unavailable)]
+    [InlineData(ReadOutcome.Unreadable)]
+    public async Task TryGetAsync_finds_the_hash_on_the_other_client_unless_the_keys_move(ReadOutcome first)
+    {
+        var (node, library, _) = Node("library");
+        Seed("k", ("a", "1"));
+        library.ReadOverride = first;
+
+        var read = await node.Surface.TryGetAsync("k", Ct);
+        read.Outcome.Should().Be(SnapshotOutcome.Found);
+        read.Entry!.Value.Should().ContainKey("a");
+
+        library.Moving = true;
+        (await node.Surface.TryGetAsync("k", Ct)).Outcome.Should().Be(first == ReadOutcome.Unavailable ? SnapshotOutcome.Failed : SnapshotOutcome.Unreadable);
+    }
+
+    [Fact]
+    public async Task TryGetAsync_through_an_interpolated_key_gives_the_same_answer()
+    {
+        var (node, library, source) = Node("library");
+        Seed("k7", ("a", "1"));
+        const int id = 7;
+
+        (await node.Surface.TryGetAsync($"k{id}", Ct)).Outcome.Should().Be(SnapshotOutcome.Found);
+        library.ReadOverride = source.ReadOverride = ReadOutcome.Unavailable;
+        (await node.Surface.TryGetAsync($"k{id}", Ct)).Outcome.Should().Be(SnapshotOutcome.Failed);
+    }
+
     [Fact]
     public async Task A_write_that_was_not_sent_by_the_library_is_sent_to_the_source_unless_the_keys_move()
     {

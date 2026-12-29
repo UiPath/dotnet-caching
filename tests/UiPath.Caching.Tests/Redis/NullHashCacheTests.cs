@@ -18,6 +18,16 @@ public class NullHashCacheTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
+    public async Task TryGet_answers_absent()
+    {
+        IHashCache sut = new NullHashCache();
+        (await sut.TryGetAsync<TestDto>("k", policy: null, testContextAccessor.Current.CancellationToken)).Outcome.Should().Be(SnapshotOutcome.Absent);
+
+        var cancelled = async () => await sut.TryGetAsync<TestDto>("k", policy: null, new CancellationToken(canceled: true));
+        await cancelled.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task GetOrAdd_TimeSpan_Works()
     {
         var sut = new NullHashCache();

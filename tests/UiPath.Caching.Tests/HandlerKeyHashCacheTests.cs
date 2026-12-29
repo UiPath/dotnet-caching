@@ -25,6 +25,7 @@ public class HandlerKeyHashCacheTests
         ("GetAsync(fields,policy)", true, (c, k, id) => c.GetAsync<string>($"{k}:{id}", Fields, Policy, Ct).AsTask()),
         ("GetAsync(policy)", true, (c, k, id) => c.GetAsync<string>($"{k}:{id}", Policy, Ct).AsTask()),
         ("GetCacheEntryAsync(policy)", true, (c, k, id) => c.GetCacheEntryAsync<string>($"{k}:{id}", Policy, Ct).AsTask()),
+        ("TryGetAsync(policy)", false, (c, k, id) => c.TryGetAsync<string>($"{k}:{id}", Policy, Ct).AsTask()),
         ("GetOrAddAsync(gen,policy)", true, (c, k, id) => c.GetOrAddAsync<string>($"{k}:{id}", HGen, Policy, Ct).AsTask()),
         ("GetOrAddAsync(gen,TimeSpan,policy)", true, (c, k, id) => c.GetOrAddAsync<string>($"{k}:{id}", HGen, Minute, Policy, Ct).AsTask()),
         ("GetOrAddAsync(gen,DateTimeOffset,policy)", true, (c, k, id) => c.GetOrAddAsync<string>($"{k}:{id}", HGen, Later, Policy, Ct).AsTask()),
@@ -67,6 +68,7 @@ public class HandlerKeyHashCacheTests
         ("GetOrAddAsync(state,gen,TimeSpan)", true, (c, k, id) => c.GetOrAddAsync($"{k}:{id}", 1, HStateGen, Minute, Ct).AsTask()),
         ("GetOrAddAsync(state,gen,DateTimeOffset)", true, (c, k, id) => c.GetOrAddAsync($"{k}:{id}", 1, HStateGen, Later, Ct).AsTask()),
         ("GetCacheEntryAsync()", true, (c, k, id) => c.GetCacheEntryAsync($"{k}:{id}", Ct).AsTask()),
+        ("TryGetAsync()", false, (c, k, id) => c.TryGetAsync($"{k}:{id}", Ct).AsTask()),
         ("SetAsync(values)", true, (c, k, id) => c.SetAsync($"{k}:{id}", Values, Ct).AsTask()),
         ("SetAsync(values,TimeSpan)", true, (c, k, id) => c.SetAsync($"{k}:{id}", Values, Minute, Ct).AsTask()),
         ("SetAsync(values,DateTimeOffset)", true, (c, k, id) => c.SetAsync($"{k}:{id}", Values, Later, Ct).AsTask()),
@@ -129,8 +131,8 @@ public class HandlerKeyHashCacheTests
     [Fact]
     public void Cases_cover_every_handler_member()
     {
-        UntypedCases.Select(c => c.Tag).Should().HaveCount(32).And.OnlyHaveUniqueItems();
-        TypedCases.Select(c => c.Tag).Should().HaveCount(30).And.OnlyHaveUniqueItems();
+        UntypedCases.Select(c => c.Tag).Should().HaveCount(33).And.OnlyHaveUniqueItems();
+        TypedCases.Select(c => c.Tag).Should().HaveCount(31).And.OnlyHaveUniqueItems();
         NullCases.Select(c => c.Tag).Should().BeSubsetOf(UntypedCases.Select(c => c.Tag));
         typeof(IHashCache).GetMethods().Count(TakesHandler).Should().Be(UntypedCases.Length);
         typeof(IHashCache<>).GetMethods().Count(TakesHandler).Should().Be(TypedCases.Length);
@@ -304,7 +306,7 @@ public class HandlerKeyHashCacheTests
         cache.ReceivedCalls().Single().GetOriginalArguments()[0].Should().Be(new CacheKey(""));
     }
 
-    /// <summary>Removing single fields and the conditional writes need the capability interface, so its mock has it and the call reaches the <c>CacheKey</c> member there.</summary>
+    /// <summary>Removing single fields, the conditional writes and <c>TryGetAsync</c> need the capability interface, so its mock has it and the call reaches the <c>CacheKey</c> member there.</summary>
     internal static IHashCache Mock(string tag) =>
         NeedsCapability(tag) ? Substitute.For<IHashCache, ISpanKeyHashCache>() : Substitute.For<IHashCache>();
 
@@ -323,7 +325,7 @@ public class HandlerKeyHashCacheTests
         return plain.Replace("fields", "fields,options", StringComparison.Ordinal);
     }
 
-    private static bool NeedsCapability(string tag) => tag.StartsWith("RemoveFieldsAsync", StringComparison.Ordinal) || tag.StartsWith("SetFieldsIf", StringComparison.Ordinal) || tag.StartsWith("RemoveIf", StringComparison.Ordinal);
+    private static bool NeedsCapability(string tag) => tag.StartsWith("TryGetAsync", StringComparison.Ordinal) || tag.StartsWith("RemoveFieldsAsync", StringComparison.Ordinal) || tag.StartsWith("SetFieldsIf", StringComparison.Ordinal) || tag.StartsWith("RemoveIf", StringComparison.Ordinal);
 
     private static bool TakesHandler(MethodInfo method) => method.GetParameters().Any(p => p.ParameterType.GetElementType() == typeof(CacheKeyHandler));
 

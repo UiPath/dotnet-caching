@@ -65,6 +65,18 @@ public interface ISpanKeyHashCache
     /// <inheritdoc cref="ISpanKeyCache.SetAsync{T}(Span{char}, T, CachePolicy, CancellationToken)"/>
     ValueTask<bool> SetAsync<T>(Span<char> cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default);
 
+    /// <summary>Reads the whole hash as <c>GetCacheEntryAsync</c> does, and says why there is none: that read returns an empty hash both when the key is absent and when the read failed.</summary>
+    /// <returns>
+    /// <see cref="SnapshotOutcome.Found"/>: the hash is in <see cref="SnapshotRead{T}.Entry"/>, and is empty when it was cached empty.
+    /// <see cref="SnapshotOutcome.Absent"/>: the store answered that the key holds no hash.
+    /// <see cref="SnapshotOutcome.Unreadable"/>: the key holds a hash that this cache cannot read or deserialize.
+    /// <see cref="SnapshotOutcome.Failed"/>: the read failed or was not sent, so the hash may be there.
+    /// </returns>
+    /// <remarks>A local copy answers as it does for the other reads, and a cancelled read throws.</remarks>
+    /// <exception cref="NotSupportedException">The cache cannot tell an absent hash from a failed read.</exception>
+    ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
+        throw new NotSupportedException($"{GetType().Name} does not tell an absent hash from a failed read.");
+
     /// <summary>Removes the fields from the hash and invalidates the hash on every node; a hash left without fields is gone.</summary>
     /// <exception cref="NotSupportedException">The cache does not remove single fields of a hash.</exception>
     ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>

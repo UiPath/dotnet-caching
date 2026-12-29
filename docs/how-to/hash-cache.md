@@ -303,6 +303,31 @@ The read is a `PTTL` and an `HGETALL` sent together in one round trip, also wher
 
 Code that reads a value and then checks its expiration, as refresh-ahead and staleness checks do, halves its Redis command rate with this call. Replace each `GetAsync` plus `TimeToLiveAsync` (or `ExpireTimeAsync`) pair with `GetCacheEntryAsync`, then use `entry.Value` and `entry.Expiration`.
 
+## Tell an absent hash from a failed read
+
+`GetAsync` and `GetCacheEntryAsync` return an empty hash when the key is absent, and also when Redis did not answer. Call `TryGetAsync` when the two need different handling, for example when an absent hash means that its owner is gone.
+
+```csharp
+var read = await cache.TryGetAsync(key, token);
+if (read.Outcome == SnapshotOutcome.Absent)
+{
+    // Redis answered that there is no such hash.
+}
+```
+
+| `Outcome` | Meaning |
+| --- | --- |
+| `Found` | `read.Entry` has the fields, the expiration and the metadata. A hash cached empty is found, with no field. |
+| `Absent` | Redis answered that there is no hash under the key. |
+| `Unreadable` | The key holds a hash that this cache cannot read or deserialize. |
+| `Failed` | The read failed, or was not sent because the connection is down or the circuit is open. The hash may be there. A key of another type answers this too. |
+
+- A local copy answers `Found` with no read of Redis, as it does for `GetAsync`.
+- `Absent` is what the server that took the read holds. A replica can lag behind, and it may answer while the primary is down, or at any time with `ReadFrom` set to `Replica`.
+- A hash that holds metadata and no field answers `Absent`, as it is a miss for the other reads.
+- Through the router, `Absent` is an answer of the client the route takes. The outcome is `Failed` when that client fails and the other one has no such hash, and when an instance move does not read a source that is down. A hash that the library client cannot deserialize answers `Failed` there.
+- A cancelled read throws `OperationCanceledException`.
+
 ## `GetOrAddAsync`
 
 `GetOrAddAsync` is the hash-cache form of cache-aside: check the cache, call the factory on a miss, write the result back.

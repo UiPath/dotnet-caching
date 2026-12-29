@@ -81,6 +81,31 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
     }
 
     [Fact]
+    public async Task TryGet_tells_the_hash_from_none_and_from_a_key_that_is_no_hash()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var writer = Hashes("a");
+        var reader = Hashes("b");
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await reader.TryGetAsync<string>(key, Ct)).Outcome.Should().Be(SnapshotOutcome.Absent);
+        (await writer.SetAsync<string>(key, new Dictionary<string, string?> { ["a"] = "1" }, TimeSpan.FromMinutes(5), Ct)).Should().BeTrue();
+
+        var read = await reader.TryGetAsync<string>(key, Ct);
+
+        read.Outcome.Should().Be(SnapshotOutcome.Found);
+        read.Entry!.Value.Should().BeEquivalentTo(new Dictionary<string, string?> { ["a"] = "1" });
+        read.Entry.Expiration.Should().BeBefore(DateTimeOffset.MaxValue);
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var other = (CacheKey)$"it-{Guid.NewGuid():N}";
+        await foreach (var found in RedisTestKeys.KeysAsync(redis, $"*{key.Name}"))
+        {
+            await redis.GetDatabase().StringSetAsync(found.ToString().Replace(key.Name, other.Name, StringComparison.Ordinal), "v", TimeSpan.FromMinutes(5));
+        }
+
+        (await reader.TryGetAsync<string>(other, Ct)).Outcome.Should().Be(SnapshotOutcome.Failed, "the server refused the read");
+    }
+
+    [Fact]
     public async Task RemoveFields_removes_only_those_fields_and_the_peer_drops_its_copy()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");

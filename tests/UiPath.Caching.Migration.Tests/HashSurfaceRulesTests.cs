@@ -48,13 +48,13 @@ public sealed class HashSurfaceRulesTests : RouterTestBase
     }
 
     [Fact]
-    public void A_routed_hash_cache_implements_every_span_member_and_the_field_removal_of_the_span_interface()
+    public void A_routed_hash_cache_implements_every_span_member_the_field_removal_and_the_telling_read_of_the_span_interface()
     {
         var map = typeof(RoutedHashCache<Item>).GetInterfaceMap(typeof(ISpanKeyHashCache<Item>));
         var abstractMembers = map.InterfaceMethods.Where(m => m.IsAbstract).ToList();
 
         abstractMembers.Should().HaveCount(18);
-        foreach (var method in map.InterfaceMethods.Where(m => m.Name == "RemoveFieldsAsync" || m.IsAbstract))
+        foreach (var method in map.InterfaceMethods.Where(m => m.Name is "RemoveFieldsAsync" or "TryGetAsync" || m.IsAbstract))
         {
             var target = map.TargetMethods[Array.IndexOf(map.InterfaceMethods, method)];
             target.DeclaringType.Should().Be<RoutedHashCache<Item>>(method.ToString());

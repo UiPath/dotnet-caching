@@ -5,9 +5,9 @@ internal sealed partial class RoutedHashCache<T>
     private delegate ValueTask<WriteResult> Command(IHashPathClient<T> client, CancellationToken token);
 
     private static Loaded Unanswered(HashRead<T> read, string[]? fields, Route route) =>
-        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) with { Evidence = read.Evidence } : read, route, InPlaceUnreadable: read.InPlaceUnreadable);
+        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) with { Evidence = read.Evidence } : read, route, InPlaceUnreadable: read.InPlaceUnreadable) { Unread = read.Kind };
 
-    private static Loaded WithoutAnswer(Route route) => new(HashRead<T>.Of(ReadOutcome.Unavailable), route, NoAnswer: true);
+    private static Loaded WithoutAnswer(Route route) => new(HashRead<T>.Of(ReadOutcome.Unavailable), route, NoAnswer: true) { Unread = ReadOutcome.Unavailable };
 
     /// <summary>The hash as the active path reads it, falling back as the string path does. A call that got no answer says so, and what its generator makes is not stored.</summary>
     private async Task<Loaded> ReadAsync(string key, string[]? fields, Route route, CancellationToken cancellationToken)
@@ -97,7 +97,7 @@ internal sealed partial class RoutedHashCache<T>
 
         // The library just failed, so what the generator makes goes to the source first; the library stays the fallback when the source refuses to send.
         var write = firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead) : route;
-        return Unanswered(second with { Evidence = first.Evidence }, fields, write);
+        return Unanswered(second with { Evidence = first.Evidence }, fields, write) with { Unread = first.Kind };
     }
 
     private Loaded Answered(HashRead<T> read, Route route)
@@ -107,7 +107,7 @@ internal sealed partial class RoutedHashCache<T>
             RouterTelemetry.CountRedisHit(_registration.Name, _registration.Group, route.Path, route.Reason);
         }
 
-        return new Loaded(read, route);
+        return new Loaded(read, route) { Unread = read.NotAsked ? ReadOutcome.Unavailable : null };
     }
 
     private async ValueTask<WriteOutcome> MutateAsync(string key, Route route, Command command, Func<KeyState, bool>? validate, CancellationToken cancellationToken, Func<bool>? finalFill = null)

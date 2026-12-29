@@ -86,6 +86,18 @@ public partial interface IHashCache
         }
     }
 
+    /// <inheritdoc cref="ISpanKeyHashCache.TryGetAsync{T}(CacheKey, CachePolicy, CancellationToken)"/>
+    /// <exception cref="NotSupportedException">The cache does not implement <see cref="ISpanKeyHashCache"/>.</exception>
+    sealed ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default) =>
+        this is ISpanKeyHashCache reader
+            ? reader.TryGetAsync<T>(cacheKey, policy, token)
+            : throw new NotSupportedException($"{GetType().Name} does not tell an absent hash from a failed read.");
+
+    /// <inheritdoc cref="TryGetAsync{T}(CacheKey, CachePolicy, CancellationToken)"/>
+    [OverloadResolutionPriority(2)]
+    sealed ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync<T>(ref CacheKeyHandler cacheKey, CachePolicy? policy, CancellationToken token = default) =>
+        TryGetAsync<T>(cacheKey.ToCacheKey(), policy, token);
+
     /// <remarks>A Redis presence check can report that a tagged hash exists because it does not inspect <c>_tags_</c>.</remarks>
     ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default);
 

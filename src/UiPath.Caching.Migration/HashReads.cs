@@ -16,7 +16,7 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
     {
         if (snap.Kind != ReadOutcome.Found)
         {
-            return HashRead<T>.Of(snap.Kind);
+            return HashRead<T>.Of(snap.Kind) with { NotAsked = snap.NotAsked };
         }
 
         if (snap.Tagged)

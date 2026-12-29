@@ -9,6 +9,9 @@ internal readonly record struct HashRead<T>(ReadOutcome Kind, IDictionary<string
     /// <summary>A miss that is the answer: the hash is cached empty, so a union read stops there and never falls back to an older hash.</summary>
     public bool Stops { get; init; }
 
+    /// <summary>A miss that nobody read, as <see cref="HashSnap.NotAsked"/>: the hash may be there.</summary>
+    public bool NotAsked { get; init; }
+
     /// <summary>What a miss of an instance move saw of the two copies; null for a hit and for a read of one copy.</summary>
     public FillEvidence? Evidence { get; init; }
 

@@ -58,6 +58,10 @@ public interface ISpanKeyHashCache<T>
     /// <inheritdoc cref="ISpanKeyCache.SetAsync{T}(Span{char}, T, CachePolicy, CancellationToken)"/>
     ValueTask<bool> SetAsync(Span<char> cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CancellationToken token = default);
 
+    /// <inheritdoc cref="ISpanKeyHashCache.TryGetAsync{T}(CacheKey, CachePolicy, CancellationToken)"/>
+    ValueTask<SnapshotRead<IDictionary<string, T?>>> TryGetAsync(CacheKey cacheKey, CancellationToken token = default) =>
+        throw new NotSupportedException($"{GetType().Name} does not tell an absent hash from a failed read.");
+
     /// <inheritdoc cref="ISpanKeyHashCache.RemoveFieldsAsync{T}(CacheKey, string[], CancellationToken)"/>
     ValueTask<bool> RemoveFieldsAsync(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not remove single fields of a hash.");

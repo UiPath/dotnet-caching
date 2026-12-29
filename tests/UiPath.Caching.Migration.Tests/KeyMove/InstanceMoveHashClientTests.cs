@@ -524,11 +524,13 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
         var miss = noOrigin ? ReadOutcome.Unavailable : ReadOutcome.Absent;
         breaker.Failed();
 
-        (await client.ReadAsync(Key, null, Ct)).Kind.Should().Be(miss);
+        var held = await client.ReadAsync(Key, null, Ct);
+        (held.Kind, held.NotAsked).Should().Be((miss, !noOrigin), "a miss that nobody read says so");
         (await client.ExpireTimeAsync(Key, Ct)).Should().BeNull();
         (await client.RefreshAsync(Key, CacheExpiry.After(TimeSpan.FromMinutes(1)), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
         await rig.UseAsync(KeyMoveStates.Copying);
-        (await client.ReadAsync(Key, null, Ct)).Kind.Should().Be(miss);
+        held = await client.ReadAsync(Key, null, Ct);
+        (held.Kind, held.NotAsked).Should().Be((miss, !noOrigin));
     }
 
     // A command that could not have left is not sent; one that may have landed is unknown and keeps its unit counted.
