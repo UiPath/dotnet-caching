@@ -419,13 +419,7 @@ public static partial class RouterServiceCollectionExtensions
     internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime, bool instanceMove = false, TimeSpan advertiseInterval = default)
     {
         var section = router.GetSection(KeyMoveSection);
-        var capacity = section.GetValue<long?>(nameof(StageDriverOptions.MemoryCapacityBytes));
         var stable = section.GetValue<TimeSpan?>(nameof(StageDriverOptions.NodeListStableWindow));
-        if (capacity is <= 0)
-        {
-            throw new InvalidOperationException($"{section.Path}:MemoryCapacityBytes must be positive.");
-        }
-
         if (stable is { } window && window <= TimeSpan.Zero)
         {
             throw new InvalidOperationException($"{section.Path}:NodeListStableWindow must be positive.");
@@ -443,14 +437,12 @@ public static partial class RouterServiceCollectionExtensions
             throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, driver.StepInterval, advertiseInterval, minimum));
         }
 
-        var bound = driver with
+        return driver with
         {
             AdvertFresh = lifetime,
             NodeListStableWindow = stable ?? driver.NodeListStableWindow,
-            MemoryCapacityBytes = capacity ?? driver.MemoryCapacityBytes,
             Leftovers = KeyMoveLeftoverConfiguration.Read(router, driver.Leftovers),
         };
-        return instanceMove ? InstanceMoveGateConfiguration.BindCapacity(bound, router) : bound;
     }
 
     /// <summary>The server facts set under the router's <c>KeyMove</c> section over <paramref name="state"/>; an unset one keeps the value the setup holds.</summary>

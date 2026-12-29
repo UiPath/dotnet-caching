@@ -242,7 +242,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task A_long_preflight_can_pass_with_fresh_adverts_and_memory()
+    public async Task A_long_preflight_can_pass_with_fresh_adverts_and_readings()
     {
         var input = Ready();
         var destination = input.Destination with

@@ -121,6 +121,8 @@ public sealed partial class InstanceMoveGateTests
         {
             InstanceMoveGateSide Read(InstanceMoveGateSide side) => side with
             {
+                // The reading is of the real server, so the side's capabilities name that primary.
+                Capabilities = side.Capabilities! with { Masters = [side.Capabilities.Masters[0] with { EndPoint = mux.GetEndPoints()[0] }] },
                 ReadPreflight = token => checker.CheckInstanceAsync(role, input.Time, token, admin),
                 ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(role, input.Time, confirmed, confirmed ? null : "wait_unconfirmed:one:1")),
             };

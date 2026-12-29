@@ -140,7 +140,7 @@ public sealed class InstanceForeignKeyTests
     [Fact]
     public void The_fold_back_makes_accepted_foreign_keys_the_foreign_keys_they_were()
     {
-        var inventory = new InstanceInventory(0, 0, ["BB"], new Dictionary<int, long>(), [])
+        var inventory = new InstanceInventory(0, 0, ["BB"], [])
         {
             ForeignSourceKeysCollected = true,
             ForeignLeftovers = new InstanceLeftovers(["AA"], [], new Dictionary<string, long>()),

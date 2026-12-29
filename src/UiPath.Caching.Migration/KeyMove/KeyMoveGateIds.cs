@@ -20,7 +20,6 @@ internal static class KeyMoveGateIds
     public const string StartSnapshotFreshness = "start.snapshot_freshness";
     public const string StartDryRun = "start.dry_run";
     public const string StartUnsettledKeys = "start.unsettled_keys";
-    public const string StartMemoryHeadroom = "start.memory_headroom";
     public const string StartFormatSettled = "start.format_settled";
     public const string StartGroupListed = "start.group_listed";
     public const string StartServerPreflight = "start.server_preflight";

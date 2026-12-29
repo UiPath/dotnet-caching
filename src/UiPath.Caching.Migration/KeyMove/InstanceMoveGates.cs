@@ -11,7 +11,6 @@ internal static partial class InstanceMoveGates
     private const string DestinationEmpty = "instance.destination_empty";
     private const string OtherGroups = "instance.other_groups";
     private const string CapabilitiesGate = InstanceCapabilityGates.CapabilitiesGate;
-    private const string CapacityGate = InstanceMoveCapacity.Gate;
     private const string OffGate = "instance.off";
     private const string OldLibraryGate = "instance.old_library";
     private const string SlotIndependenceGate = "instance.slot_independence";
@@ -20,8 +19,8 @@ internal static partial class InstanceMoveGates
     /// <summary>The most tolerated key names the start report carries when the settings ask for them.</summary>
     private const int LoggedKeyNames = InstanceLeftoverListing.SmallestKept;
 
-    /// <summary>The oldest memory sample a gate accepts.</summary>
-    private static readonly TimeSpan MemoryMaxAge = TimeSpan.FromMinutes(1);
+    /// <summary>The oldest primary reading a gate accepts.</summary>
+    private static readonly TimeSpan ReadingMaxAge = TimeSpan.FromMinutes(1);
 
     public static Task<InstanceGateDecision> BeforeStartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
@@ -120,12 +119,7 @@ internal static partial class InstanceMoveGates
             return new GateFailure(SourceInventory, "invalid_foreign_source_key_settings");
         }
 
-        if (!settings.LeftoversAreValid || !settings.ForeignKeysAreValid)
-        {
-            return new GateFailure(SourceInventory, "invalid_leftover_settings");
-        }
-
-        return settings.CapacityIsValid ? null : new GateFailure(CapacityGate, "invalid_capacity_settings");
+        return settings.LeftoversAreValid && settings.ForeignKeysAreValid ? null : new GateFailure(SourceInventory, "invalid_leftover_settings");
     }
 
     private static GateFailure? FreshStartRefusal(InstanceMoveGateInput input, GateWindow window)
@@ -271,7 +265,7 @@ internal static partial class InstanceMoveGates
     {
         if (!SharesClock(input))
         {
-            return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "inconsistent_time_provider");
+            return new GateFailure(KeyMoveGateIds.StartServerPreflight, "inconsistent_time_provider");
         }
 
         // The host refuses this at start. A primary change since can make the source enforce slots, so every gate checks it again,
@@ -377,14 +371,10 @@ internal static partial class InstanceMoveGates
         CheckStartView(input, options, dstView, dstView?.View.State, RecordSide.Dst, now, window, failures);
         CheckCapabilityGenerations(input, generations, failures);
         failures.AddRange(InstanceCapabilityGates.Check(input));
-        CheckMemoryAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
-        CheckMemoryAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
+        CheckReadingAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
+        CheckReadingAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
         CheckDurability(input, options, src, dst, generations, now, failures);
         window.Include(options, src, dst);
-        if (failures.Count == 0 && src.Preflight is not null && dst.Preflight is not null)
-        {
-            failures.AddRange(InstanceMoveCapacity.Check(input.Settings, src.Preflight.Memory, dst.Preflight.Memory, source, input.Destination.Capabilities?.SlotEnforced == true, options.MemoryCapacityOf(RecordSide.Dst)));
-        }
 
         Task<bool> ReadPlainWritesAsync()
         {
@@ -465,8 +455,8 @@ internal static partial class InstanceMoveGates
             CheckCopyView(input, options, dstView, dstView?.View.State, RecordSide.Dst, now, readiness, window, failures);
         }
 
-        CheckMemoryAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
-        CheckMemoryAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
+        CheckReadingAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
+        CheckReadingAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
         CheckDurability(input, options, src, dst, generations, now, failures);
         await CheckWritesWaitAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         window.Include(options, src, dst);
@@ -766,11 +756,11 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static void CheckMemoryAge(InstanceMovePreflight? evidence, InstanceMoveGateSide side, RecordSide role, DateTimeOffset now, List<GateFailure> failures)
+    private static void CheckReadingAge(InstanceMovePreflight? evidence, InstanceMoveGateSide side, RecordSide role, DateTimeOffset now, List<GateFailure> failures)
     {
-        if (evidence is not null && !MemoryIsCurrent(evidence.Memory, side.Capabilities, role, now))
+        if (evidence is not null && !ReadingsAreCurrent(evidence.Primaries, side.Capabilities, role, now))
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, $"{SideCapabilities.Label(role)}:missing_stale_or_mislabelled_memory"));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartServerPreflight, $"{SideCapabilities.Label(role)}:missing_stale_or_mislabelled_reading"));
         }
     }
 
@@ -799,10 +789,10 @@ internal static partial class InstanceMoveGates
         ValueTask<bool> ConfirmsAsync() => confirms(cancellationToken);
     }
 
-    private static bool MemoryIsCurrent(IReadOnlyList<InstanceMemoryReading> readings, SideCapabilities? capabilities, RecordSide role, DateTimeOffset now) =>
+    private static bool ReadingsAreCurrent(IReadOnlyList<InstancePrimaryReading> readings, SideCapabilities? capabilities, RecordSide role, DateTimeOffset now) =>
         capabilities is { Masters.Count: > 0 } && readings.Count == capabilities.Masters.Count &&
-        readings.All(reading => reading.Side == role && reading.At <= now && now - reading.At <= MemoryMaxAge && reading.Memory.UsedBytes is >= 0) &&
-        capabilities.Masters.All(master => readings.Any(reading => EndPointMatch.Same(reading.Memory.Endpoint, master.EndPoint)));
+        readings.All(reading => reading.Side == role && reading.At <= now && now - reading.At <= ReadingMaxAge) &&
+        capabilities.Masters.All(master => readings.Any(reading => EndPointMatch.Same(reading.Endpoint, master.EndPoint)));
 
     // The two sides' scans count as one: a finished side is held while the other runs, so a refresh restarts only a side the pair does not carry.
     private static (bool Src, bool Dst) PairHolds(InstanceMoveGateInput input) =>

@@ -46,18 +46,8 @@ public class PreflightTests(RedisContainerFixture fixture)
         PreflightChecker.AppendOnlyHealthy(string.Concat(fields.Select(field => $"{field.Key}:{field.Value}\n"))).Should().BeFalse();
     }
 
-    [Theory]
-    [InlineData("used_memory_dataset:40", null)]
-    [InlineData("used_memory:100\r\nused_memory_startup:20\r\nused_memory_overhead:40\r\nused_memory_dataset:40", 80L)]
-    [InlineData("used_memory:100\r\nused_memory_overhead:40", 100L)]
-    [InlineData("used_memory:100\r\nused_memory_startup:120", 100L)]
-    [InlineData("used_memory:100", 100L)]
-    [InlineData("used_memory_rss:100", null)]
-    public void The_source_dataset_uses_only_available_info_memory_fields(string info, long? expected) =>
-        PrimaryMemory.DatasetBytesFromInfo(info + "\r\n").Should().Be(expected);
-
     [Fact]
-    public async Task Instance_preflight_labels_memory_at_read_time_and_checks_replica_and_layout_evidence()
+    public async Task Instance_preflight_labels_readings_at_read_time_and_checks_replica_and_layout_evidence()
     {
         var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, EvictionPolicy = "noeviction" };
         await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
@@ -69,18 +59,15 @@ public class PreflightTests(RedisContainerFixture fixture)
         result.Failures.Should().BeEmpty("the gate that has the mode of the side judges the replicas");
         var judged = await PreflightChecker.WithReplicaVerdictsAsync(result, () => ValueTask.FromResult(false));
         judged.Failures.Should().ContainSingle().Which.Code.Should().Be("replica_unhealthy");
-        var sample = result.Memory.Should().ContainSingle().Subject;
+        var sample = result.Primaries.Should().ContainSingle().Subject;
         sample.Side.Should().Be(RecordSide.Src);
         sample.At.Should().Be(kit.Time.GetUtcNow());
-        sample.Memory.UsedBytes.Should().BePositive();
-        sample.DatasetBytes.Should().BePositive();
-        sample.DatasetKeys.Should().NotBeNull();
         sample.AppendOnly.Should().NotBeNull();
 
         kit.Topology.Layout = (layout, _) => layout.WithUnsettled([1]);
         var unsettled = await preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
         unsettled.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
-        unsettled.Memory.Should().BeEmpty();
+        unsettled.Primaries.Should().BeEmpty();
     }
 
     [Fact]
@@ -112,10 +99,9 @@ public class PreflightTests(RedisContainerFixture fixture)
         kit.Topology.Probe = _ => new MasterProbe(0, null);
         kit.Topology.BeforeWait = (_, _) => throw RefusedWait();
 
-        var result = await kit.Preflight.CheckAsync(replicasOnly: false, readMemoryLimit: true, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
 
         result.Failures.Should().BeEmpty("the durability probe judges the replicas, and the policy comes from the INFO read after WAIT");
-        result.Memory.Should().ContainSingle().Which.UsedBytes.Should().BePositive();
     }
 
     [Fact]
@@ -140,7 +126,7 @@ public class PreflightTests(RedisContainerFixture fixture)
             : new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "The connection was lost.");
         kit.Topology.BeforeWait = (_, _) => throw failure;
 
-        var result = await kit.Preflight.CheckAsync(replicasOnly: false, readMemoryLimit: true, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("wait_unavailable");
     }
@@ -156,7 +142,7 @@ public class PreflightTests(RedisContainerFixture fixture)
         var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
-        result.Memory.Should().BeEmpty();
+        result.Primaries.Should().BeEmpty();
     }
 
     [Fact]
@@ -197,7 +183,7 @@ public class PreflightTests(RedisContainerFixture fixture)
 
         var result = await kit.Preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
 
-        result.Memory.Should().ContainSingle();
+        result.Primaries.Should().ContainSingle();
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_changed");
     }
 
@@ -211,9 +197,6 @@ public class PreflightTests(RedisContainerFixture fixture)
         var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
 
         result.Ok.Should().BeTrue(string.Join(", ", result.Failures.Select(f => f.Code)));
-        var primary = result.Memory.Should().ContainSingle().Subject;
-        primary.UsedBytes.Should().BePositive();
-        primary.MaxBytes.Should().BeGreaterThanOrEqualTo(0);
     }
 
     [Fact]
@@ -244,7 +227,6 @@ public class PreflightTests(RedisContainerFixture fixture)
         read.Ok.Should().BeTrue("the test server runs noeviction: " + string.Join(", ", read.Failures.Select(f => f.Detail)));
         mismatch.Failures.Select(f => f.Code).Should().Equal("eviction_policy_mismatch");
         replicaCheck.Ok.Should().BeTrue();
-        replicaCheck.Memory.Should().BeEmpty();
     }
 
     [Fact]
@@ -319,7 +301,6 @@ public class PreflightTests(RedisContainerFixture fixture)
 
         result.Ok.Should().BeTrue(string.Join(", ", result.Failures.Select(f => f.Detail)));
         seen.Distinct().Should().HaveCount(3);
-        result.Memory!.Select(p => p.Endpoint.ToString()).Should().BeEquivalentTo(seen);
     }
 
     [Fact]

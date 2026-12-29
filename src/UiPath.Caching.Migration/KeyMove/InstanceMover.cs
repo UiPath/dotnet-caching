@@ -28,7 +28,6 @@ internal sealed class InstanceMover
     private readonly InstanceMoverSides _sides;
     private readonly MoveScan[] _scans;
     private readonly Func<CancellationToken, Task<StateRecord?>> _readState;
-    private readonly InstanceHeadroomGuard _headroom;
     private readonly InstanceMoverOptions _options;
     private readonly KeyProgress _progress;
     private readonly InstancePromotionOptions _promotion;
@@ -49,7 +48,6 @@ internal sealed class InstanceMover
         InstanceMoverSides sides,
         IReadOnlyList<MoveScan> scans,
         Func<CancellationToken, Task<StateRecord?>> readState,
-        InstanceHeadroomGuard headroom,
         InstanceMoverOptions options,
         IInstanceAllowedKeyRecords? records = null)
     {
@@ -63,7 +61,6 @@ internal sealed class InstanceMover
         _sides = sides ?? throw new ArgumentNullException(nameof(sides));
         _scans = [.. scans];
         _readState = readState ?? throw new ArgumentNullException(nameof(readState));
-        _headroom = headroom ?? throw new ArgumentNullException(nameof(headroom));
         _options = options;
         _progress = new KeyProgress(group, InstanceRunner);
         _pace = options.Pace;
@@ -87,7 +84,7 @@ internal sealed class InstanceMover
     /// <summary>The certificate of the last clean confirming pass; null once a pass restarts, fails or moves a key, or the identity changes.</summary>
     public InstanceDrainCertificate? Certificate { get; private set; }
 
-    /// <summary>Runs one step: reads the state, checks the headroom of the side the copy writes to, then scans one page and promotes its keys.</summary>
+    /// <summary>Runs one step: reads the state, then scans one page and promotes its keys.</summary>
     public async Task<InstanceMoverStep> RunOnceAsync(CancellationToken cancellationToken)
     {
         try
@@ -135,9 +132,6 @@ internal sealed class InstanceMover
 
     private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
-    // The side the copy writes to: the destination forward, the source in reverse.
-    private static RecordSide Target(StateRecord state) => state.Direction == MoverPasses.Reverse ? RecordSide.Src : RecordSide.Dst;
-
     private async Task<InstanceMoverStep> StepAsync(CancellationToken cancellationToken)
     {
         var state = await _readState(cancellationToken).ConfigureAwait(false);
@@ -153,10 +147,7 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Waiting(HeldWait);
         }
 
-        if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
-        {
-            return InstanceMoverStep.Waiting(paused);
-        }
+        await EvaluatePaceAsync(cancellationToken).ConfigureAwait(false);
 
         // The stored keys are read again with every state: a pass keeps going only while they are the ones it began with, and a record that no longer reads stops it.
         if (await ReadAllowedAsync(cancellationToken).ConfigureAwait(false) is not { } stored)
@@ -187,15 +178,13 @@ internal sealed class InstanceMover
         return pass.Ended || _scans.Length == 0 ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : await PageAsync(pass, state, cancellationToken).ConfigureAwait(false);
     }
 
-    // The rate's health reading moves its pace but never holds the mover; the sweep only deletes, so it never waits for room.
-    private async Task<string?> PauseReasonAsync(StateRecord state, CancellationToken cancellationToken)
+    // The rate's health reading moves its pace but never holds the mover.
+    private async Task EvaluatePaceAsync(CancellationToken cancellationToken)
     {
         if (_pace is { } pace)
         {
             await pace.Rate.EvaluateAsync(_paceUnit, cancellationToken).ConfigureAwait(false);
         }
-
-        return state.State == KeyMoveStates.Done ? null : await _headroom.PauseReasonAsync(Target(state), cancellationToken).ConfigureAwait(false);
     }
 
     // Charges the keys and the bytes published since the last charge, then waits it out; what is left is asked of the rate after each slice, so a reload moves the end.
@@ -238,7 +227,7 @@ internal sealed class InstanceMover
         return null;
     }
 
-    // A long wait stops on a lost lease, a new state, a hold or low headroom, as the checks before a key would; the cursor stays.
+    // A long wait stops on a lost lease, a new state or a hold, as the checks before a key would; the cursor stays.
     private async Task<InstanceMoverStep?> RecheckAsync(InstanceMoverPace pace, StateRecord state, CancellationToken cancellationToken)
     {
         if (pace.Leads is { } leads && !leads())
@@ -262,7 +251,8 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Waiting(HeldWait);
         }
 
-        return await PauseReasonAsync(now, cancellationToken).ConfigureAwait(false) is { } paused ? InstanceMoverStep.Waiting(paused) : null;
+        await EvaluatePaceAsync(cancellationToken).ConfigureAwait(false);
+        return null;
     }
 
     private InstanceMoverStep Unreadable(StateRecord state)
@@ -355,7 +345,7 @@ internal sealed class InstanceMover
     {
         var view = _sides.View(pass.Side);
         var scan = _scans[pass.Scan];
-        // The delete-only sweep can cover more of the keyspace per step without increasing the copy guard's exposure.
+        // The delete-only sweep copies nothing, so it covers more of the keyspace per step.
         var count = _options.ScanCount ?? (state.State == KeyMoveStates.Done ? InstanceMoverOptions.SweepScanCount : InstanceMoverOptions.CopyScanCount);
         var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, count, cancellationToken).ConfigureAwait(false);
         var candidates = Candidates(pass, view, page.Keys);
@@ -363,16 +353,8 @@ internal sealed class InstanceMover
         var index = 0;
         while (index < candidates.Count)
         {
-            // Asked before each chunk, and before each key near the limit, so the bytes copied between two readings stay within one page and within one key near the limit.
-            // A pause keeps the cursor: the page is scanned again, and a key promoted twice is promoted once.
-            if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
-            {
-                return InstanceMoverStep.Waiting(paused);
-            }
-
-            var width = state.State != KeyMoveStates.Done && _headroom.IsNearReserve(Target(state))
-                ? 1
-                : Math.Min(_options.KeyConcurrency, candidates.Count - index);
+            await EvaluatePaceAsync(cancellationToken).ConfigureAwait(false);
+            var width = Math.Min(_options.KeyConcurrency, candidates.Count - index);
             if (await MoveChunkAsync(pass, state, scan, candidates, index, width, cancellationToken).ConfigureAwait(false) is { } stop)
             {
                 return stop;

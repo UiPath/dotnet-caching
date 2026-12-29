@@ -35,23 +35,11 @@ internal static class InstanceMoveGateConfiguration
         };
     }
 
-    /// <summary>The memory capacity of each side over <paramref name="driver"/>; an unset one keeps the value the setup holds.</summary>
-    public static StageDriverOptions BindCapacity(StageDriverOptions driver, IConfigurationSection router)
-    {
-        var section = router.GetSection(SectionName);
-        return driver with
-        {
-            SourceMemoryCapacityBytes = RegistrationValidator.ReadSideCapacity(section.GetSection(SourceSection)) ?? driver.SourceMemoryCapacityBytes,
-            DestinationMemoryCapacityBytes = RegistrationValidator.ReadSideCapacity(section.GetSection(DestinationSection)) ?? driver.DestinationMemoryCapacityBytes,
-        };
-    }
-
     public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {
         var section = router.GetSection(SectionName);
-        // Only for their refusals: the key move node binds the counts and the capacities.
+        // Only for their refusals: the key move node binds the counts.
         _ = BindReplicas(new KeyMoveStateOptions(), router);
-        _ = BindCapacity(new StageDriverOptions(), router);
         var leftovers = section.GetSection(LeftoversSection);
         // An empty value, as from an unfilled template, or a list or an object would read as no limit.
         var limit = leftovers.GetSection(nameof(InstanceMoveGateSettings.MaxForeignKeys));
@@ -64,8 +52,6 @@ internal static class InstanceMoveGateConfiguration
             section.GetValue<long>(nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyCount)),
             section[nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyListingSha256)],
             section.GetValue(nameof(InstanceMoveGateSettings.ForeignSourceKeyListingMaxBytes), InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes),
-            section.GetValue(nameof(InstanceMoveGateSettings.CapacityGrowthFactor), InstanceMoveGateSettings.DefaultCapacityGrowthFactor),
-            section.GetValue(nameof(InstanceMoveGateSettings.CapacityReserveBytes), InstanceMoveGateSettings.DefaultCapacityReserveBytes),
             Keys(section, nameof(InstanceMoveGateSettings.AllowedSourceKeys)),
             Keys(section, nameof(InstanceMoveGateSettings.AllowedDestinationKeys)))
         {
@@ -91,11 +77,6 @@ internal static class InstanceMoveGateConfiguration
         if (!settings.ForeignKeysAreValid)
         {
             throw new InvalidOperationException($"{leftovers.Path}: {ForeignKeyRefusal(settings)}");
-        }
-
-        if (!settings.CapacityIsValid)
-        {
-            throw new InvalidOperationException($"{section.Path} requires CapacityGrowthFactor of at least 1 and a non-negative CapacityReserveBytes.");
         }
 
         return settings;

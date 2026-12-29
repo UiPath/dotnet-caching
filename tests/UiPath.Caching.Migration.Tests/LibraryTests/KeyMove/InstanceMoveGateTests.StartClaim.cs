@@ -62,7 +62,7 @@ public sealed partial class InstanceMoveGateTests
     [InlineData("foreign_key", "standard_keys:1")]
     public void The_start_counts_the_routers_own_destination_records_as_the_groups_own(string record, string? refused)
     {
-        var empty = new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []);
+        var empty = new InstanceInventory(0, 0, [], []);
         var destination = record switch
         {
             "receiving_stream" => empty with { Streams = 1, ReceivingStreams = 1 },

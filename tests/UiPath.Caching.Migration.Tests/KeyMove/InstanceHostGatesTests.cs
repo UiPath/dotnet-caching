@@ -18,7 +18,7 @@ public sealed class InstanceHostGatesTests
 
         parts.ClockRegressionBound.Should().BeNull("an absent bound refuses every approval");
         parts.Broadcast.Should().Be(new InstanceMoveBroadcast(InstanceBroadcast.Unknown, InstanceBroadcast.Unknown, true, false));
-        parts.Settings.CapacityGrowthFactor.Should().Be(3);
+        parts.Settings.ForeignSourceKeyListingMaxBytes.Should().Be(3);
     }
 
     [Theory]
@@ -356,7 +356,7 @@ public sealed class InstanceHostGatesTests
 
         var registration = InstanceMoveHost.GatesOf(
             Options(null),
-            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()),
             null!,
             Prefixes,
             (null!, null!),
@@ -374,7 +374,7 @@ public sealed class InstanceHostGatesTests
 
         var registration = InstanceMoveHost.GatesOf(
             Options(null),
-            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()) { ApplicationMaintainer = application },
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()) { ApplicationMaintainer = application },
             null!,
             Prefixes,
             (null!, null!),
@@ -436,7 +436,7 @@ public sealed class InstanceHostGatesTests
             new Dictionary<string, InstanceStreams.Streams>(StringComparer.Ordinal) { [Group] = new([key], [], ["orders"]) },
             prefix);
         var options = Options(TimeSpan.Zero);
-        var gates = new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, streams);
+        var gates = new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, streams);
         var side = LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Src, "app:");
         var parts = InstanceMoveHost.GatesOf(options, gates, null!, Prefixes, (side, side), new CapabilitySnapshot(null, null!, null!), _ => throw new InvalidOperationException("no probe in this row"));
 
@@ -523,7 +523,7 @@ public sealed class InstanceHostGatesTests
     }
     private static InstanceKeyRegistration SuffixRegistration(KeyComposer? composer, params KeyMoveCache[] caches) => InstanceMoveHost.GatesOf(
         Options(null),
-        new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+        new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()),
         null!,
         Prefixes,
         (null!, null!),
@@ -534,7 +534,7 @@ public sealed class InstanceHostGatesTests
 
     private static InstanceGateParts Parts(InstanceHostOptions options, IReadOnlyList<KeyMoveCache>? caches = null, InstanceMoveGateSettings? settings = null, IReadOnlyList<string>? routedPatterns = null) => InstanceMoveHost.GatesOf(
         options,
-        new InstanceHostGates(null!, "nodes", settings ?? new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+        new InstanceHostGates(null!, "nodes", settings ?? new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()),
         new RegisteredKeySpace([.. (caches ?? []).Where(cache => cache.Kind != KeyMoveKind.Set)], "l:", null, [], new Dictionary<string, TimeSpan>()),
         Prefixes,
         (LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Src, "app:"), LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Dst, "app:")),

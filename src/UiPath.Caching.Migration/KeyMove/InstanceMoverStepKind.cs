@@ -5,7 +5,7 @@ internal enum InstanceMoverStepKind
     /// <summary>A page was scanned and its keys handled; the next step goes on at once, at the host's pace.</summary>
     Moving,
 
-    /// <summary>The mover waits: the state is held, the destination lacks headroom, or a reading is not available. The pass is kept.</summary>
+    /// <summary>The mover waits: the state is held, or a reading is not available. The pass is kept.</summary>
     Waiting,
 
     /// <summary>The state is neither a durable copying state nor a forward done state before <c>lswept</c>; the pass was dropped.</summary>

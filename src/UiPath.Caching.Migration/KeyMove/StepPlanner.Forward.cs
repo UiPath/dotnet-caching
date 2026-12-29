@@ -81,7 +81,6 @@ internal static partial class StepPlanner
             failures.Add(server);
         }
 
-        failures.AddRange(StartGates.Memory(preflight, dry, options, StartGates.SidesOnInstances(i)));
         if (failures.Count > 0)
         {
             return StartBlocked(failures);

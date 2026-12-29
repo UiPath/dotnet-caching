@@ -4,7 +4,7 @@ using System.Text;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A primary inventory of one move database. Counts include SCAN repeats. Only the foreign source key listing is distinct.</summary>
-internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyList<string> ForeignSourceKeys, IReadOnlyDictionary<int, long> SlotKeys, IReadOnlyList<string> StateGroups)
+internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyList<string> ForeignSourceKeys, IReadOnlyList<string> StateGroups)
 {
     public ServerGeneration? Generation { get; init; }
 

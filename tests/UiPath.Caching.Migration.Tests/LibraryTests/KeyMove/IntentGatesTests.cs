@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using UiPath.Caching.Migration.KeyMove;
 using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
@@ -31,10 +30,6 @@ public class IntentGatesTests
         plan.Kind.Should().Be(StepKind.RunDryRun);
         plan.AlertList.Single().Detail.Should().Contain("start.dry_run");
     }
-
-    [Fact]
-    public async Task Start_refuses_a_primary_view_without_memory_readings() =>
-        Waits(await DecideAsync(Input(ReadyOff(), preflight: new PreflightResult([]))), "start_blocked", "start.memory_headroom");
 
     [Fact]
     public async Task Start_waits_for_each_advertised_node_to_report_the_group_format_settled()
@@ -83,50 +78,12 @@ public class IntentGatesTests
     }
 
     [Fact]
-    public async Task Start_does_not_honor_a_legacy_memory_override()
-    {
-        var state = ReadyOff("start_memory");
-        var memory = Input(state, preflight: new PreflightResult([], [UnlimitedPrimary with { MaxBytes = null }]));
-        Waits(await DecideAsync(memory), "start_blocked", "start.memory_headroom");
-    }
-
-    // A build refuses a router with both kinds of groups today, so the facts of each group say its kind.
-    [Theory]
-    [InlineData(true, "100000", "7000", false)]
-    [InlineData(false, "100000", "7000", true)]
-    [InlineData(true, "7000", "100000", true)]
-    [InlineData(false, "7000", "100000", false)]
-    public async Task The_start_of_an_instance_move_group_takes_the_destination_capacity_and_of_an_in_place_group_the_shared_one(bool instanceGroup, string destination, string shared, bool refused)
-    {
-        var router = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Router:InstanceMove:Destination:MemoryCapacityBytes"] = destination,
-            ["Router:KeyMove:MemoryCapacityBytes"] = shared,
-        }).Build().GetSection("Router");
-        var options = RouterServiceCollectionExtensions.ReadKeyMoveDriver(Defaults, router, null, instanceMove: true);
-        var input = Input(ReadyOff(), facts: new FakeGroupFacts { OnInstances = instanceGroup }, preflight: new PreflightResult([], [UnlimitedPrimary with { UsedBytes = 5_000, MaxBytes = null }]));
-
-        var plan = await StepPlanner.DecideAsync(input, options);
-
-        plan.AlertList.Any(alert => alert.Detail.Contains("start.memory_headroom:insufficient_headroom", StringComparison.Ordinal)).Should().Be(refused);
-    }
-
-    [Fact]
-    public async Task Every_primary_needs_room_for_the_entire_estimate()
-    {
-        var tight = new PrimaryMemory(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 6380), 7_001, 10_000);
-        var result = new PreflightResult([], [UnlimitedPrimary, tight]);
-
-        Waits(await DecideAsync(Input(ReadyOff(), preflight: result)), "start_blocked", "start.memory_headroom:insufficient_headroom:127.0.0.1:6380");
-    }
-
-    [Fact]
     public async Task Start_does_not_honor_a_legacy_eviction_override()
     {
         var state = ReadyOff("control_records_evictable");
         var eviction = Input(state, Fleet(state)) with
         {
-            Preflight = approved => Task.FromResult(new PreflightResult(approved ? [] : [new("eviction_policy", "allkeys-lru")], [UnlimitedPrimary])),
+            Preflight = approved => Task.FromResult(new PreflightResult(approved ? [] : [new("eviction_policy", "allkeys-lru")])),
         };
         Waits(await DecideAsync(eviction), "start_blocked", "eviction_policy");
     }

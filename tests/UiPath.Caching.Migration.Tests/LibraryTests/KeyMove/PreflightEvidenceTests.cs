@@ -23,30 +23,16 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(topology, RecordSide.Src, time);
 
         result.Failures.Should().BeEmpty();
-        var reading = result.Memory.Should().ContainSingle().Subject;
+        var reading = result.Primaries.Should().ContainSingle().Subject;
         reading.Side.Should().Be(RecordSide.Src);
         reading.At.Should().Be(time.GetUtcNow());
-        reading.Memory.UsedBytes.Should().Be(1000);
-        reading.Memory.MaxBytes.Should().Be(0);
-        reading.DatasetBytes.Should().Be(800);
-        reading.DatasetKeys.Should().Be(7);
+        reading.Endpoint.Should().Be(First);
         reading.AppendOnly.Should().BeTrue();
         topology.Disposed.Should().Be(topology.Opened);
     }
 
     [Fact]
-    public async Task A_destination_primary_reads_no_dataset_size()
-    {
-        var topology = new ScriptedTopology(new ScriptedPrimary(First));
-
-        var reading = (await CheckAsync(topology, RecordSide.Dst)).Memory.Should().ContainSingle().Subject;
-
-        reading.DatasetBytes.Should().BeNull();
-        reading.DatasetKeys.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task The_result_view_keeps_the_failures_and_the_memory_of_every_primary()
+    public async Task The_evidence_holds_a_reading_of_every_primary()
     {
         var topology = new ScriptedTopology(new ScriptedPrimary(First), new ScriptedPrimary(Second));
         var preflight = await CheckAsync(topology);
@@ -54,7 +40,7 @@ public class PreflightEvidenceTests
         var result = preflight.ToResult();
 
         result.Ok.Should().BeTrue();
-        result.Memory!.Select(memory => memory.Endpoint).Should().Equal(First, Second);
+        preflight.Primaries.Select(reading => reading.Endpoint).Should().Equal(First, Second);
     }
 
     [Theory]
@@ -72,7 +58,7 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(new ScriptedTopology(primary));
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("primary_identity_changed");
-        result.Memory.Should().ContainSingle();
+        result.Primaries.Should().ContainSingle();
     }
 
     [Fact]
@@ -95,7 +81,7 @@ public class PreflightEvidenceTests
 
         await CheckAsync(new ScriptedTopology(primary));
 
-        order.Should().Equal("identity", "memory", "persistence", "keyspace", "identity");
+        order.Should().Equal("identity", "memory", "persistence", "identity");
     }
 
     [Theory]
@@ -143,7 +129,7 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(new ScriptedTopology(primary));
 
         result.Failures.Should().BeEmpty();
-        result.Memory.Single().AppendOnly.Should().Be(durable);
+        result.Primaries.Single().AppendOnly.Should().Be(durable);
     }
 
     [Theory]
@@ -153,88 +139,26 @@ public class PreflightEvidenceTests
     {
         var primary = new ScriptedPrimary(First) { Info = Sections(persistence: persistence) };
 
-        var reading = (await CheckAsync(new ScriptedTopology(primary))).Memory.Should().ContainSingle().Subject;
+        var reading = (await CheckAsync(new ScriptedTopology(primary))).Primaries.Should().ContainSingle().Subject;
 
         reading.AppendOnly.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task Memory_without_a_used_size_fails_the_preflight()
-    {
-        var primary = new ScriptedPrimary(First) { Info = Sections(memory: "# Memory\r\nmaxmemory:0\r\n") };
-
-        var result = await CheckAsync(new ScriptedTopology(primary), RecordSide.Dst);
-
-        result.Failures.Should().ContainSingle().Which.Code.Should().Be("memory_unreadable");
-    }
-
-    [Fact]
-    public async Task A_memory_limit_that_cannot_be_read_fails_the_preflight_unless_the_report_states_one()
-    {
-        var unreadable = new ScriptedPrimary(First) { MaxMemory = () => throw new RedisCommandException("CONFIG is not allowed") };
-        var stated = new ScriptedPrimary(First)
-        {
-            MaxMemory = () => throw new RedisCommandException("CONFIG is not allowed"),
-            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\nmaxmemory:4096\r\n"),
-        };
-
-        var refused = await CheckAsync(new ScriptedTopology(unreadable));
-        var accepted = await CheckAsync(new ScriptedTopology(stated));
-
-        refused.Failures.Should().ContainSingle().Which.Code.Should().Be("memory_unreadable");
-        accepted.Failures.Should().BeEmpty();
-        accepted.Memory.Single().Memory.MaxBytes.Should().Be(4096);
-    }
-
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_server_that_reports_no_memory_limit_takes_the_configured_capacity(bool source)
+    [InlineData(true, "used_memory:999\r\nmaxmemory:1000\r\n")]
+    [InlineData(false, "used_memory:999\r\nmaxmemory:1000\r\n")]
+    [InlineData(true, "maxmemory:1000\r\n")]
+    [InlineData(false, "maxmemory:1000\r\n")]
+    [InlineData(true, "")]
+    [InlineData(false, "")]
+    public async Task A_server_passes_the_preflight_whatever_memory_it_reports(bool source, string memory)
     {
-        var side = source ? RecordSide.Src : RecordSide.Dst;
-        var primary = new ScriptedPrimary(First)
-        {
-            MaxMemory = () => string.Empty,
-            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\n", persistence: "# Persistence\r\naof_enabled:0\r\n"),
-        };
-
-        var result = await CheckAsync(new ScriptedTopology(primary), side, capacityBytes: 4096);
-
-        result.Failures.Should().BeEmpty();
-        var reading = result.Memory.Single();
-        reading.Memory.UsedBytes.Should().Be(1000);
-        // The report names no used_memory_dataset, so the source counts its whole used memory.
-        reading.DatasetBytes.Should().Be(source ? 1000 : null);
-    }
-
-    [Theory]
-    [InlineData(true, "set InstanceMove:Source:MemoryCapacityBytes in the router's section")]
-    [InlineData(false, "set InstanceMove:Destination:MemoryCapacityBytes or KeyMove:MemoryCapacityBytes in the router's section")]
-    public async Task A_refusal_for_a_missing_memory_limit_names_the_setting_of_its_side(bool source, string advice)
-    {
-        var primary = new ScriptedPrimary(First)
-        {
-            MaxMemory = () => string.Empty,
-            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\n"),
-        };
+        var primary = new ScriptedPrimary(First) { Info = Sections(memory: "# Memory\r\n" + memory) };
 
         var result = await CheckAsync(new ScriptedTopology(primary), source ? RecordSide.Src : RecordSide.Dst);
 
-        var failure = result.Failures.Should().ContainSingle().Subject;
-        failure.Code.Should().Be("memory_unreadable");
-        failure.Detail.Should().EndWith(advice);
-    }
-
-    [Fact]
-    public async Task A_configured_capacity_does_not_stand_in_for_the_used_memory()
-    {
-        var primary = new ScriptedPrimary(First) { Info = Sections(memory: "# Memory\r\nmaxmemory:0\r\n") };
-
-        var result = await CheckAsync(new ScriptedTopology(primary), RecordSide.Dst, capacityBytes: 4096);
-
-        var failure = result.Failures.Should().ContainSingle().Subject;
-        failure.Code.Should().Be("memory_unreadable");
-        failure.Detail.Should().EndWith("the used memory could not be read");
+        result.Failures.Should().BeEmpty();
+        result.Primaries.Should().ContainSingle();
     }
 
     [Fact]
@@ -245,7 +169,7 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(new ScriptedTopology(primary));
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("persistence_unreadable");
-        result.Memory.Single().AppendOnly.Should().BeNull();
+        result.Primaries.Single().AppendOnly.Should().BeNull();
     }
 
     [Theory]
@@ -253,31 +177,23 @@ public class PreflightEvidenceTests
     [InlineData("# Persistence\r\nloading:0\r\n")]
     public async Task A_persistence_report_that_does_not_name_the_append_only_file_leaves_it_unknown(string persistence)
     {
-        var primary = new ScriptedPrimary(First)
-        {
-            MaxMemory = () => throw new RedisCommandException("unknown command 'CONFIG'"),
-            Info = Sections(memory: "# Memory\r\nused_memory:1000\r\nused_memory_dataset:700\r\nmaxmemory:4096\r\n", persistence: persistence),
-        };
+        var primary = new ScriptedPrimary(First) { Info = Sections(persistence: persistence) };
 
         var result = await CheckAsync(new ScriptedTopology(primary));
 
         result.Failures.Should().BeEmpty();
-        result.Memory.Single().AppendOnly.Should().BeNull();
+        result.Primaries.Single().AppendOnly.Should().BeNull();
     }
 
     [Theory]
     [InlineData("probe")]
     [InlineData("open")]
     [InlineData("memory")]
-    [InlineData("keyspace")]
-    [InlineData("keyspace_format")]
     public async Task One_primary_that_cannot_be_read_does_not_discard_the_others(string broken)
     {
         var bad = new ScriptedPrimary(First)
         {
-            Info = Sections(
-                memory: broken == "memory" ? null : ScriptedPrimary.Memory,
-                keyspace: broken switch { "keyspace" => null, "keyspace_format" => "# Keyspace\r\ndb0:nonsense\r\n", _ => ScriptedPrimary.Keyspace }),
+            Info = Sections(memory: broken == "memory" ? null : ScriptedPrimary.Memory),
         };
         var topology = new ScriptedTopology(bad, new ScriptedPrimary(Second))
         {
@@ -290,7 +206,7 @@ public class PreflightEvidenceTests
         var failure = result.Failures.Should().ContainSingle().Subject;
         failure.Code.Should().Be("evidence_unreadable");
         failure.Detail.Should().Contain("10.0.0.1");
-        result.Memory.Should().ContainSingle().Which.Memory.Endpoint.Should().Be(Second);
+        result.Primaries.Should().ContainSingle().Which.Endpoint.Should().Be(Second);
         topology.Disposed.Should().Be(topology.Opened);
     }
 
@@ -310,7 +226,7 @@ public class PreflightEvidenceTests
             return info(section, read);
         };
 
-        var reading = (await CheckAsync(new ScriptedTopology(primary), RecordSide.Dst, time)).Memory.Should().ContainSingle().Subject;
+        var reading = (await CheckAsync(new ScriptedTopology(primary), RecordSide.Dst, time)).Primaries.Should().ContainSingle().Subject;
 
         reading.At.Should().Be(DateTimeOffset.UnixEpoch.AddMinutes(7));
     }
@@ -344,7 +260,7 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(topology);
 
         result.Failures.Select(failure => failure.Code).Should().Contain("cluster_layout_changed");
-        result.Memory.Should().ContainSingle();
+        result.Primaries.Should().ContainSingle();
     }
 
     [Theory]
@@ -358,15 +274,15 @@ public class PreflightEvidenceTests
         var result = await CheckAsync(topology);
 
         result.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_unreadable");
-        result.Memory.Should().HaveCount(readings);
+        result.Primaries.Should().HaveCount(readings);
     }
 
-    private static Func<string, int, string> Sections(string? memory = ScriptedPrimary.Memory, string? persistence = ScriptedPrimary.Persistence, string? keyspace = ScriptedPrimary.Keyspace) =>
-        (section, _) => (section switch { "memory" => memory, "persistence" => persistence, _ => keyspace }) ?? throw new TimeoutException(section);
+    private static Func<string, int, string> Sections(string? memory = ScriptedPrimary.Memory, string? persistence = ScriptedPrimary.Persistence) =>
+        (section, _) => (section switch { "memory" => memory, "persistence" => persistence, _ => throw new NotSupportedException(section) }) ?? throw new TimeoutException(section);
 
-    private static Task<InstanceMovePreflight> CheckAsync(ScriptedTopology topology, RecordSide side = RecordSide.Src, ManualTimeProvider? time = null, long? capacityBytes = null)
+    private static Task<InstanceMovePreflight> CheckAsync(ScriptedTopology topology, RecordSide side = RecordSide.Src, ManualTimeProvider? time = null)
     {
         var clock = time ?? new ManualTimeProvider();
-        return new PreflightChecker(topology, Options, clock) { CapacityBytes = capacityBytes }.CheckInstanceAsync(side, clock, Ct);
+        return new PreflightChecker(topology, Options, clock).CheckInstanceAsync(side, clock, Ct);
     }
 }

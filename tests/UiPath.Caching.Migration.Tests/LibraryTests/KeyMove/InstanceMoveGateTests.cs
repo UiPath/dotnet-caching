@@ -25,7 +25,6 @@ public sealed partial class InstanceMoveGateTests
     [InlineData("old_library")]
     [InlineData("capabilities")]
     [InlineData("destination_empty")]
-    [InlineData("capacity")]
     [InlineData("slot_independence")]
     [InlineData("key_spaces")]
     [InlineData("maintainer_pattern")]
@@ -42,7 +41,6 @@ public sealed partial class InstanceMoveGateTests
             "old_library" => WithAdverts(input, InstanceMoveRegistrationEvidence.SlotIndependent),
             "capabilities" => input with { Destination = input.Destination with { PrimaryOnly = false } },
             "destination_empty" => WithDestination(input, Inventory(movable: 1)),
-            "capacity" => WithSource(input, Inventory(slots: new Dictionary<int, long> { [1] = 201 })),
             "slot_independence" => WithAdverts(input, InstanceMoveRegistrationEvidence.OldLibraryRemoved),
             "key_spaces" => input with { KeySpacesValid = false },
             "maintainer_pattern" => input with { Maintainer = input.Maintainer with { DestinationPattern = Prefix + "*st:*" } },
@@ -115,29 +113,6 @@ public sealed partial class InstanceMoveGateTests
         var inventory = Inventory(foreignSourceKeys: ["FF"]) with { Invalid = 2 };
         var settings = new InstanceMoveGateSettings(1, inventory.ForeignSourceKeyListingSha256);
         (await CheckAsync(WithSource(Ready(), inventory), settings)).Should().Contain(f => f.Gate == "instance.source_inventory");
-    }
-
-    [Theory]
-    [InlineData(15, true)]
-    [InlineData(16, true)]
-    [InlineData(17, false)]
-    public async Task Hot_slot_uses_the_inventory_count_and_source_average_with_growth(long keys, bool allowed)
-    {
-        var input = WithSource(Ready(), Inventory(slots: new Dictionary<int, long> { [31] = keys }));
-        (await CheckAsync(input)).Any(f => f.Gate == "instance.capacity").Should().Be(!allowed);
-    }
-
-    [Theory]
-    [InlineData(489, true)]
-    [InlineData(490, true)]
-    [InlineData(491, false)]
-    public async Task Destination_headroom_uses_current_usage_growth_and_reserve(long used, bool allowed)
-    {
-        var input = Ready();
-        var memory = new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, used, 1000);
-        var destination = input.Destination with { ReadPreflight = _ => Task.FromResult(Preflight(input.Start.Now, RecordSide.Dst, memory)) };
-
-        (await CheckAsync(input with { Destination = destination })).Any(f => f.Gate == "instance.capacity").Should().Be(!allowed);
     }
 
     [Theory]
@@ -465,45 +440,58 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Memory_readings_must_be_fresh_and_labelled_for_the_correct_side(bool source, bool stale)
+    [InlineData(false, "stale")]
+    [InlineData(false, "wrong_side")]
+    [InlineData(false, "missing")]
+    [InlineData(true, "stale")]
+    [InlineData(true, "wrong_side")]
+    [InlineData(true, "missing")]
+    public async Task Primary_readings_must_be_fresh_and_labelled_for_the_correct_side(bool source, string fault)
     {
         var input = Ready();
         var side = source ? RecordSide.Src : RecordSide.Dst;
         var wrong = source ? RecordSide.Dst : RecordSide.Src;
         var now = input.Start.Now;
-        var evidence = Preflight(now, side) with { Memory = [new InstanceMemoryReading(stale ? side : wrong, stale ? now - TimeSpan.FromMinutes(2) : now, PlannerKit.UnlimitedPrimary)] };
+        IReadOnlyList<InstancePrimaryReading> readings = fault switch
+        {
+            "stale" => [new InstancePrimaryReading(side, now - TimeSpan.FromMinutes(2), PlannerKit.Primary)],
+            "wrong_side" => [new InstancePrimaryReading(wrong, now, PlannerKit.Primary)],
+            "missing" => [],
+            _ => throw new ArgumentOutOfRangeException(nameof(fault)),
+        };
+        var evidence = Preflight(now, side) with { Primaries = readings };
         input = source
             ? input with { Source = input.Source with { ReadPreflight = _ => Task.FromResult(evidence) } }
             : input with { Destination = input.Destination with { ReadPreflight = _ => Task.FromResult(evidence) } };
 
-        (await CheckAsync(input)).Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartMemoryHeadroom);
+        (await CheckAsync(input)).Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartServerPreflight && failure.Reason == $"{SideCapabilities.Label(side)}:missing_stale_or_mislabelled_reading");
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task The_hot_slot_check_applies_where_destination_slots_are_enforced(bool clustered)
-    {
-        var input = WithSource(Ready(), Inventory(movable: 40, slots: new Dictionary<int, long> { [31] = 40 }));
-        input = input with { Destination = input.Destination with { Capabilities = Caps() with { SlotEnforced = clustered } } };
-
-        (await CheckAsync(input)).Any(failure => failure.Reason.StartsWith("hot_slot=", StringComparison.Ordinal)).Should().Be(clustered);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData(0L)]
-    public async Task Each_destination_primary_needs_a_positive_redis_maxmemory(long? maxBytes)
+    [InlineData("used_memory:999\r\nmaxmemory:1000\r\n")]
+    [InlineData("maxmemory:1000\r\n")]
+    public async Task A_start_does_not_check_the_memory_either_side_reports(string memory)
     {
         var input = Ready();
-        var memory = PlannerKit.UnlimitedPrimary with { MaxBytes = maxBytes };
-        var dst = input.Destination with { ReadPreflight = _ => Task.FromResult(Preflight(input.Start.Now, RecordSide.Dst, memory)) };
+        var time = (ManualTimeProvider)input.Time;
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction", ClockSkewBound = Timeout.InfiniteTimeSpan };
 
-        (await CheckAsync(input with { Destination = dst })).Should().Contain(failure => failure.Reason.EndsWith(":capacity_unavailable", StringComparison.Ordinal));
+        Task<InstanceMovePreflight> ReportedAsync(RecordSide side, CancellationToken cancellationToken)
+        {
+            var primary = new ScriptedPrimary(PlannerKit.Primary)
+            {
+                Info = (section, _) => section == "memory" ? "# Memory\r\n" + memory : ScriptedPrimary.Persistence,
+            };
+            return new PreflightChecker(new ScriptedTopology(primary), options, time).CheckInstanceAsync(side, time, cancellationToken);
+        }
+
+        input = input with
+        {
+            Source = input.Source with { ReadPreflight = token => ReportedAsync(RecordSide.Src, token) },
+            Destination = input.Destination with { ReadPreflight = token => ReportedAsync(RecordSide.Dst, token) },
+        };
+
+        (await CheckAsync(input)).Should().BeEmpty();
     }
 
     [Theory]
@@ -874,7 +862,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task A_slow_destination_preflight_can_age_the_source_memory_past_the_limit()
+    public async Task A_slow_destination_preflight_can_age_the_source_reading_past_the_limit()
     {
         var input = Ready();
         var time = (ManualTimeProvider)input.Time;
@@ -888,16 +876,16 @@ public sealed partial class InstanceMoveGateTests
         };
 
         (await CheckAsync(input with { Destination = destination }))
-            .Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartMemoryHeadroom && failure.Reason.StartsWith("src:", StringComparison.Ordinal));
+            .Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartServerPreflight && failure.Reason.StartsWith("src:", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Differing_clocks_refuse_memory_evidence()
+    public async Task Differing_clocks_refuse_the_evidence()
     {
         var input = Ready();
         var destination = input.Destination with { TimeProvider = new ManualTimeProvider(input.Time.GetUtcNow()) };
 
-        (await CheckAsync(input with { Destination = destination })).Should().Contain(failure => failure.Reason == "inconsistent_time_provider");
+        (await CheckAsync(input with { Destination = destination })).Should().Contain(failure => failure.Gate == KeyMoveGateIds.StartServerPreflight && failure.Reason == "inconsistent_time_provider");
     }
 
     [Fact]
@@ -955,7 +943,6 @@ public sealed partial class InstanceMoveGateTests
             true,
             time)
         {
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10),
             DestinationBarrierAllowsAdmin = true,
             DestinationClockRegressionBound = TimeSpan.Zero,
             AllowedRecords = FakeAllowedKeyRecords.Empty(Group),
@@ -973,7 +960,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     private static async Task<IReadOnlyList<GateFailure>> CheckAsync(InstanceMoveGateInput input, InstanceMoveGateSettings? settings = null) =>
-        (await InstanceMoveGates.BeforeStartAsync(WithViews(input) with { Settings = settings is null ? input.Settings : settings with { CapacityReserveBytes = input.Settings.CapacityReserveBytes } }, new StageDriverOptions(), Ct)).Failures;
+        (await InstanceMoveGates.BeforeStartAsync(WithViews(input) with { Settings = settings ?? input.Settings }, new StageDriverOptions(), Ct)).Failures;
 
     private static async Task<IReadOnlyList<GateFailure>> CopyAsync(InstanceMoveGateInput input) =>
         (await InstanceMoveGates.BeforeCopyAsync(WithViews(input), PlannerKit.Defaults, Ct)).Failures;
@@ -991,12 +978,12 @@ public sealed partial class InstanceMoveGateTests
 
     private static InstanceMoveGateSide WithDurability(InstanceMoveGateSide side, RecordSide role, bool wait = true, bool? aof = true, int replicas = 1) => side with
     {
-        ReadPreflight = _ => Task.FromResult(new InstanceMovePreflight([], [new InstanceMemoryReading(role, side.TimeProvider.GetUtcNow(), new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, 0, 1000), replicas, aof) { DatasetBytes = 400, DatasetKeys = 40 }])),
+        ReadPreflight = _ => Task.FromResult(new InstanceMovePreflight([], [new InstancePrimaryReading(role, side.TimeProvider.GetUtcNow(), PlannerKit.Primary, replicas, aof)])),
         ReadWaitProof = wait ? _ => Task.FromResult<InstanceWaitProof?>(Proof(role, side.TimeProvider)) : null,
         ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(role, side.TimeProvider) with { Proof = wait ? Proof(role, side.TimeProvider) : null }),
     };
 
-    private static InstanceWaitProof Proof(RecordSide role, TimeProvider time) => new(role, Generation, time.GetUtcNow(), [PlannerKit.UnlimitedPrimary.Endpoint]);
+    private static InstanceWaitProof Proof(RecordSide role, TimeProvider time) => new(role, Generation, time.GetUtcNow(), [PlannerKit.Primary]);
 
     private static InstanceMoveGateInput WithSource(InstanceMoveGateInput input, InstanceInventory inventory) =>
         input with { Source = input.Source with { Inventory = (_, _, _) => Task.FromResult((inventory, false)) } };
@@ -1013,15 +1000,15 @@ public sealed partial class InstanceMoveGateTests
         return input with { Start = input.Start with { Fresh = adverts, Advertised = adverts } };
     }
 
-    private static InstanceInventory Inventory(long movable = 0, IReadOnlyList<string>? foreignSourceKeys = null, IReadOnlyDictionary<int, long>? slots = null, IReadOnlyList<string>? groups = null) =>
-        new(movable, 0, foreignSourceKeys ?? [], slots ?? new Dictionary<int, long>(), groups ?? []) { Generation = Generation, ForeignSourceKeysCollected = true };
+    private static InstanceInventory Inventory(long movable = 0, IReadOnlyList<string>? foreignSourceKeys = null, IReadOnlyList<string>? groups = null) =>
+        new(movable, 0, foreignSourceKeys ?? [], groups ?? []) { Generation = Generation, ForeignSourceKeysCollected = true };
 
-    private static InstanceMovePreflight Preflight(DateTimeOffset now, RecordSide side, PrimaryMemory? memory = null, IReadOnlyList<PreflightFailure>? failures = null) =>
-        new(failures ?? [], [new InstanceMemoryReading(side, now, memory ?? new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, 0, 1000)) { DatasetBytes = 400, DatasetKeys = 40 }]);
+    private static InstanceMovePreflight Preflight(DateTimeOffset now, RecordSide side, IReadOnlyList<PreflightFailure>? failures = null) =>
+        new(failures ?? [], [new InstancePrimaryReading(side, now, PlannerKit.Primary)]);
 
     private static SideCapabilities Caps(bool streams = true, bool wait = false, bool aof = false)
     {
-        var master = new MasterCapabilities(PlannerKit.UnlimitedPrimary.Endpoint, new Version(7, 4), true, true, true, wait, 0, "noeviction")
+        var master = new MasterCapabilities(PlannerKit.Primary, new Version(7, 4), true, true, true, wait, 0, "noeviction")
         {
             ScriptAtomic = true, PExpireTime = true, HashScan = true, HashFieldTtl = true, Streams = streams, AppendOnlyPersistence = aof,
         };

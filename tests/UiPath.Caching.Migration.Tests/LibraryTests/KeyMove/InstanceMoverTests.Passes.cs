@@ -1,4 +1,3 @@
-using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -7,82 +6,8 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed partial class InstanceMoverTests
 {
-    private static readonly IReadOnlyList<PrimaryMemory> Full = [new PrimaryMemory(new DnsEndPoint("full", 1), 1L << 30, 1L << 30)];
-    private static readonly IReadOnlyList<PrimaryMemory> Roomy = [new PrimaryMemory(new DnsEndPoint("roomy", 1), 1L << 20, 1L << 40)];
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task The_copy_pauses_on_the_headroom_of_the_instance_it_writes_to_and_never_on_the_other(bool reverse)
-    {
-        await using var kit = await OpenAsync(scripts: true, reverse);
-        await AcknowledgeAsync(kit);
-        var (source, target) = reverse ? (RecordSide.Dst, RecordSide.Src) : (RecordSide.Src, RecordSide.Dst);
-        var a = kit.LibraryPrefix + "a";
-        await Raw(kit, source).StringSetAsync(Data(kit, source, a), "v-a");
-        var full = target;
-        var run = Run(kit, headroom: side => side == full ? Full : Roomy);
-
-        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceHeadroomGuard.LowHeadroom));
-
-        // The instance the copy reads from is full now, as a destination is before a reverse frees it: the copy goes on.
-        full = source;
-        kit.Time.Advance(TimeSpan.FromSeconds(10));
-        await run.UntilAsync(InstanceMoverStepKind.Drained);
-
-        run.HeadroomSides.Should().NotBeEmpty().And.OnlyContain(side => side == target);
-        (await Raw(kit, target).StringGetAsync(Data(kit, target, a))).Should().Be((RedisValue)"v-a");
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task An_instance_with_no_memory_limit_never_pauses_the_copy_that_writes_to_it(bool reverse)
-    {
-        await using var kit = await OpenAsync(scripts: true, reverse);
-        await AcknowledgeAsync(kit);
-        var (source, target) = reverse ? (RecordSide.Dst, RecordSide.Src) : (RecordSide.Src, RecordSide.Dst);
-        var a = kit.LibraryPrefix + "a";
-        await Raw(kit, source).StringSetAsync(Data(kit, source, a), "v-a");
-
-        // maxmemory 0 reads as a limit of zero.
-        var run = Run(kit, headroom: _ => [new PrimaryMemory(new DnsEndPoint("unlimited", 1), 10L << 30, 0)]);
-        await run.UntilAsync(InstanceMoverStepKind.Drained);
-
-        run.Reports.Should().NotContain(report => report.Kind == InstanceHeadroomGuard.PausedAlert);
-        (await Raw(kit, target).StringGetAsync(Data(kit, target, a))).Should().Be((RedisValue)"v-a");
-    }
-
     [Fact]
-    public async Task Near_the_limit_the_guard_is_asked_before_each_key_of_a_page()
-    {
-        await using var kit = await OpenAsync(scripts: true);
-        await AcknowledgeAsync(kit);
-        string[] keys = [kit.LibraryPrefix + "a", kit.LibraryPrefix + "b"];
-        foreach (var key in keys)
-        {
-            await kit.RawSrc.StringSetAsync(key, "v-" + key);
-        }
-
-        // The step and the first key read a destination near its reserve; the second key reads it full.
-        var near = new PrimaryMemory(new DnsEndPoint("dst", 1), (1L << 30) - (100L << 20), 1L << 30);
-        var reads = 0;
-        var run = Run(kit, headroom: _ => ++reads <= 2 ? [near] : Full, scanCount: 100);
-
-        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceHeadroomGuard.LowHeadroom));
-
-        reads.Should().Be(3);
-        var moved = 0;
-        foreach (var key in keys)
-        {
-            moved += await kit.RawDst.KeyExistsAsync(key) ? 1 : 0;
-        }
-
-        moved.Should().Be(1, "the pause came between the two keys of the page");
-    }
-
-    [Fact]
-    public async Task Far_from_the_limit_a_page_promotes_keys_concurrently_and_pipelines_target_checks()
+    public async Task A_page_promotes_keys_concurrently_and_pipelines_target_checks()
     {
         await using var kit = await OpenAsync(scripts: true);
         var state = await AcknowledgeAsync(kit);
@@ -108,7 +33,7 @@ public sealed partial class InstanceMoverTests
             return InterceptingProxy.Proceed;
         });
 
-        var run = Run(kit, dst: observedDst, headroom: _ => Roomy, scanCount: 100, keyConcurrency: 4);
+        var run = Run(kit, dst: observedDst, scanCount: 100, keyConcurrency: 4);
         var single = kit.LibraryPrefix + "single";
         await kit.RawSrc.StringSetAsync(single, "v-single");
         var outcome = await run.Witnesses.PromoteAsync(kit.Group, single, state, new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes), Ct);

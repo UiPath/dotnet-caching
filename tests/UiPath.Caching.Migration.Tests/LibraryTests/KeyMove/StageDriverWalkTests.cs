@@ -1,5 +1,4 @@
 using System.Globalization;
-using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -149,48 +148,16 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     }
 
     [Theory]
-    [InlineData(null, null, 4_000L, null, "maxmemory_unknown")]
-    [InlineData(null, null, 4_000L, 10_000L, null)]
-    [InlineData(6_249L, 6_249L, 4_000L, 10_000L, null)]
-    [InlineData(6_249L, 10_000L, 4_000L, null, "insufficient_headroom")]
-    [InlineData(6_250L, null, 4_000L, null, null)]
-    [InlineData(null, 6_249L, 4_000L, null, "insufficient_headroom")]
-    [InlineData(null, 6_250L, 4_000L, null, null)]
-    [InlineData(null, null, null, 10_000L, "used_memory_unknown")]
-    [InlineData(0L, null, null, null, null)]
-    [InlineData(null, 0L, 6_000L, null, "maxmemory_unknown")]
-    [InlineData(null, 0L, 8_000L, 10_000L, "insufficient_headroom")]
-    [InlineData(null, 0L, 6_000L, 10_000L, null)]
-    public async Task The_leader_checks_dry_run_bytes_against_primary_memory(long? configLimit, long? infoLimit, long? used, long? capacity, string? reason)
+    [InlineData(9_999L)]
+    [InlineData(null)]
+    public async Task The_leader_starts_whatever_memory_the_primary_reports(long? used)
     {
-        var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, MemoryCapacityBytes = capacity };
+        var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero };
         await using var kit = await DriverKit.CreateAsync(fixture, options: options);
         await kit.PrepareAsync();
-        kit.Kit.Topology.Info = (_, info) => WithMemory(info, used, infoLimit);
-        kit.Kit.Topology.ConfigGet = name =>
-        {
-            name.Should().Be((RedisValue)"maxmemory");
-            capacity.Should().BeNull("the deployment supplied the limit");
-            return configLimit is { } limit
-                ? Task.FromResult<KeyValuePair<string, string>[]>([new("maxmemory", limit.ToString(CultureInfo.InvariantCulture))])
-                : Task.FromException<KeyValuePair<string, string>[]>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM CONFIG GET"));
-        };
+        kit.Kit.Topology.Info = (_, info) => WithMemory(info, used, 10_000);
 
-        var outcome = await kit.StepAsync();
-
-        if (reason is null)
-        {
-            (outcome!.Plan.Spec?.Code).Should().Be("X1");
-        }
-        else
-        {
-            var endpoint = (await kit.Kit.Topology.ReadLayoutAsync(CancellationToken.None)).Masters.Single().Endpoint;
-            var detail = $"start.memory_headroom:{reason}:{endpoint}";
-            var waiting = await kit.StateAsync();
-            waiting.State.Should().Be(KeyMoveStates.Off);
-            waiting.Field(StateFields.Blocked).Should().Contain(detail);
-            kit.Alerts.Should().Contain(("start_blocked", detail));
-        }
+        (await kit.StepAsync())!.Plan.Spec!.Code.Should().Be("X1");
     }
 
     [Theory]
@@ -675,7 +642,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).Field(StateFields.Blocked).Split('\n').Should().ContainSingle(r => r.StartsWith("close_pending:", StringComparison.Ordinal) && r.Contains("close.views:views_not_confirmed", StringComparison.Ordinal));
     }
 
-    private static string WithMemory(string info, long? used, long? limit)
+    private static string WithMemory(string info, long? used, long limit)
     {
         var lines = info.Split('\n').Where(line => !line.StartsWith("used_memory:", StringComparison.Ordinal) && !line.StartsWith("maxmemory:", StringComparison.Ordinal));
         var fields = new List<string>(lines);
@@ -684,11 +651,7 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
             fields.Add(string.Create(CultureInfo.InvariantCulture, $"used_memory:{bytes}"));
         }
 
-        if (limit is { } max)
-        {
-            fields.Add(string.Create(CultureInfo.InvariantCulture, $"maxmemory:{max}"));
-        }
-
+        fields.Add(string.Create(CultureInfo.InvariantCulture, $"maxmemory:{limit}"));
         return string.Join('\n', fields);
     }
 

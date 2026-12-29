@@ -324,7 +324,7 @@ public sealed class InstanceUnclaimedLeftoverTests
     [Fact]
     public void The_unclaimed_fold_back_counts_every_unclaimed_leftover_as_an_invalid_key_and_leaves_the_in_place_ones()
     {
-        var inventory = new InstanceInventory(0, 1, [], new Dictionary<int, long>(), [])
+        var inventory = new InstanceInventory(0, 1, [], [])
         {
             UnclaimedLeftovers = new InstanceLeftovers(["AA", "BB"], ["AA", "BB"], new Dictionary<string, long>()) { Unlisted = 3 },
             InPlaceLeftovers = new InstanceLeftovers(["CC"], ["CC"], new Dictionary<string, long> { ["rows"] = 1 }),

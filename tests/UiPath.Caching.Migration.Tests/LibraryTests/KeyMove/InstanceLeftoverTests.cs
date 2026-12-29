@@ -304,7 +304,7 @@ public sealed class InstanceLeftoverTests
         leftovers.Count.Should().Be(30);
         leftovers.Unlisted.Should().Be(27, "only the first three keys fit the budget");
         leftovers.Smallest.Should().Equal(Enumerable.Range(1, InstanceLeftoverListing.SmallestKept).Select(number => Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes($"app:rows:{number:D2}"))));
-        InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept)
+        InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept)
             .Names.Should().Equal(Enumerable.Range(1, 20).Select(number => $"app:rows:{number:D2}"));
     }
 
@@ -333,7 +333,7 @@ public sealed class InstanceLeftoverTests
         listing.Add(huge, "rows", wasInvalid: false);
 
         var leftovers = listing.ToLeftovers();
-        var report = InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept);
+        var report = InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept);
 
         leftovers.Count.Should().Be(2);
         leftovers.Smallest.Should().Equal(Convert.ToHexString("app:rows:1"u8));

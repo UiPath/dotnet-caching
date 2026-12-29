@@ -29,7 +29,7 @@ public sealed partial class InstanceMoveGateTests
     [Fact]
     public async Task A_node_that_restarted_with_other_caps_after_the_first_look_is_caught_on_the_views_the_start_reads_last()
     {
-        var settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedKeys = 1 };
+        var settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = 1 };
         var ready = Ready();
         var agreeing = Advertising(ready.Start.Advertised, settings.AdvertisedLeftoverCaps);
         var input = ready with { Settings = settings, CompareLeftoverCaps = true, Start = ready.Start with { Advertised = agreeing, Fresh = agreeing } };
@@ -49,7 +49,7 @@ public sealed partial class InstanceMoveGateTests
     [InlineData(false)]
     public async Task One_view_that_shows_another_cap_is_enough_and_a_start_that_does_not_ask_the_fleet_ignores_the_tokens(bool compare)
     {
-        var settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 1 };
+        var settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 1 };
         var ready = Ready();
         var agreeing = Advertising(ready.Start.Advertised, settings.AdvertisedLeftoverCaps);
         var input = ready with { Settings = settings, CompareLeftoverCaps = compare, Start = ready.Start with { Advertised = agreeing, Fresh = agreeing } };

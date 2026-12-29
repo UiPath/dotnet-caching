@@ -126,9 +126,8 @@ Two settings matter outside the sample:
   `INFO` and pauses with no alert.
 
 The `MoveSample` values in `appsettings.json` are short waits for this
-walk-through. Do not copy them: set `ClockRegressionBound` from your servers,
-size `MemoryCapacityBytes` to the new server and keep the library's default
-windows.
+walk-through. Do not copy them: set `ClockRegressionBound` from your servers
+and keep the library's default windows.
 
 Each machine serves the move at `/move-sample`. `PUT /move-sample/flags/{flag}/{value}`
 sets a flag both machines read from the secondary Redis, outside both moved

@@ -370,21 +370,21 @@ internal static partial class InstanceMoveGates
     private static void CheckDurableSide(StartSideReading evidence, RecordSide side, string caches, ServerGeneration generation, DateTimeOffset now, TimeSpan fresh, List<GateFailure> failures)
     {
         var proof = evidence.Wait;
-        if (evidence.Preflight is not { Memory.Count: > 0 } preflight || proof is null ||
+        if (evidence.Preflight is not { Primaries.Count: > 0 } preflight || proof is null ||
             proof.Side != side || proof.Generation != generation || proof.At > now || now - proof.At > fresh ||
-            preflight.Memory.Any(reading => reading.AppendOnly != true) ||
-            !CoversDistinctPrimaries(preflight.Memory, proof))
+            preflight.Primaries.Any(reading => reading.AppendOnly != true) ||
+            !CoversDistinctPrimaries(preflight.Primaries, proof))
         {
             failures.Add(new GateFailure(DurabilityGate, $"{SideCapabilities.Label(side)}:wait_or_aof_unavailable:{caches}"));
         }
     }
 
-    private static bool CoversDistinctPrimaries(IReadOnlyList<InstanceMemoryReading> readings, InstanceWaitProof proof)
+    private static bool CoversDistinctPrimaries(IReadOnlyList<InstancePrimaryReading> readings, InstanceWaitProof proof)
     {
         var claimed = new HashSet<System.Net.EndPoint>();
         foreach (var reading in readings)
         {
-            var matches = proof.Primaries.Where(endpoint => EndPointMatch.Same(endpoint, reading.Memory.Endpoint)).Take(2).ToArray();
+            var matches = proof.Primaries.Where(endpoint => EndPointMatch.Same(endpoint, reading.Endpoint)).Take(2).ToArray();
             if (matches is not [var endpoint] || !claimed.Add(endpoint))
             {
                 return false;

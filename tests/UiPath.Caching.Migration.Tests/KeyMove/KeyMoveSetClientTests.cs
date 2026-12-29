@@ -335,7 +335,7 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         foreach (var scripts in new[] { false, true })
         {
             var topology = new MultiplexerTopology(kit.Kit.Mux, string.Empty, useScripts: scripts, version, time: kit.Kit.Clock);
-            var result = await new PreflightChecker(topology, new KeyMoveStateOptions(), kit.Kit.Clock).CheckAsync(replicasOnly: false, readMemoryLimit: false, Ct, drainCaches: true);
+            var result = await new PreflightChecker(topology, new KeyMoveStateOptions(), kit.Kit.Clock).CheckAsync(replicasOnly: false, Ct, drainCaches: true);
 
             result.Failures.Any(f => f.Code == DrainScriptsRequiredException.Reason).Should().Be(!scripts);
         }

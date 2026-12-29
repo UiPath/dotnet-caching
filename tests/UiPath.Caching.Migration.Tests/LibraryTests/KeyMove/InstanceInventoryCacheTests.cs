@@ -21,7 +21,7 @@ public sealed class InstanceInventoryCacheTests
         Task<InstanceInventory> Scan()
         {
             scans++;
-            return Task.FromResult(new InstanceInventory(scans, 0, [], new Dictionary<int, long>(), []));
+            return Task.FromResult(new InstanceInventory(scans, 0, [], []));
         }
 
         (await cache.ReadAsync(generation, layout, 1024, new(false), _ => Scan(), Ct)).Inventory.Movable.Should().Be(1);
@@ -334,7 +334,7 @@ public sealed class InstanceInventoryCacheTests
         result.Reused.Should().BeFalse();
     }
 
-    private static InstanceInventory Inventory(long count) => new(count, 0, [], new Dictionary<int, long>(), []);
+    private static InstanceInventory Inventory(long count) => new(count, 0, [], []);
 
     private static ClusterLayout Layout(int port) =>
         new([new MasterLayout(new DnsEndPoint("primary", port), [new SlotRange(0, HashSlot.Count - 1)], 0)]);

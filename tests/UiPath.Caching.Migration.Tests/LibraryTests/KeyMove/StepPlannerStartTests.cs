@@ -173,7 +173,7 @@ public class StepPlannerStartTests
     [Fact]
     public async Task A_server_that_fails_the_protocol_probe_blocks_the_start()
     {
-        var refused = new PreflightResult([new PreflightFailure("eviction_policy", "m"), new PreflightFailure("replica_unhealthy", "m")], [UnlimitedPrimary]);
+        var refused = new PreflightResult([new PreflightFailure("eviction_policy", "m"), new PreflightFailure("replica_unhealthy", "m")]);
         var plan = await DecideAsync(Input(ReadyOff(), preflight: refused));
 
         Blocked(plan, "start.server_preflight");
@@ -189,7 +189,7 @@ public class StepPlannerStartTests
             Preflight = approved =>
             {
                 asked = approved;
-                return Task.FromResult(new PreflightResult([], [UnlimitedPrimary]));
+                return Task.FromResult(new PreflightResult([]));
             },
         };
 

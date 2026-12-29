@@ -111,7 +111,7 @@ public sealed partial class InstanceMoveGateTests
     {
         var settings = Accepting(30) with { LogKeyNames = logKeyNames };
         var primary = ForeignKeys([.. Enumerable.Range(1, 25).Select(number => ($"2.0.0_key:{number:D2}", "string"))]);
-        var input = WithSource(Ready(), await ReadForeignAsync(primary, settings)) with { Settings = settings with { CapacityReserveBytes = 10 } };
+        var input = WithSource(Ready(), await ReadForeignAsync(primary, settings)) with { Settings = settings };
 
         var decision = await InstanceMoveGates.BeforeStartAsync(WithViews(input), new StageDriverOptions(), Ct);
 
@@ -152,7 +152,7 @@ public sealed partial class InstanceMoveGateTests
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
         var (input, target) = CopyCase();
-        input = Recording(input, requests) with { Settings = Accepting(null) with { CapacityReserveBytes = 10 } };
+        input = Recording(input, requests) with { Settings = Accepting(null) };
 
         await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
 
