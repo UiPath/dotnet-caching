@@ -11,7 +11,7 @@ internal sealed class ClockSkewCheck(TimeSpan bound, TimeSpan readTimeout, TimeP
     private bool _alerted;
     private int _cleanRounds;
 
-    public static List<EndPoint> Connected(IEnumerable<IServer> servers) => [.. servers.Where(server => server.IsConnected).Select(server => server.EndPoint)];
+    public static List<EndPoint> Connected(IEnumerable<IServer> servers) => [.. ClusterServers.Nodes(servers).Where(server => server.IsConnected).Select(server => server.EndPoint)];
 
     /// <summary>Runs one round at a time: reads every server at once, all under one read timeout.</summary>
     public async Task RunAsync(IReadOnlyList<EndPoint> servers, Func<EndPoint, CancellationToken, Task<ClockReading?>> read, CancellationToken cancellationToken)

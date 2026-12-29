@@ -32,7 +32,7 @@ internal sealed partial class KeyMoveNode
     private static async Task<IReadOnlyList<PrimaryMemory>> HeadroomAsync(SideConnections connections, RecordSide side, CancellationToken cancellationToken)
     {
         var readings = new List<PrimaryMemory>();
-        foreach (var server in connections.Barrier(side).Multiplexer.GetServers().Where(server => !server.IsReplica))
+        foreach (var server in ClusterServers.Nodes(connections.Barrier(side).Multiplexer.GetServers()).Where(server => !server.IsReplica))
         {
             readings.Add(await PreflightChecker.ReadMemoryAsync(server, cancellationToken).ConfigureAwait(false));
         }

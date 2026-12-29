@@ -165,6 +165,37 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         kit.Trace.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task An_entry_address_of_a_cluster_that_is_down_is_no_dst_master_that_blocks_the_preflight()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var node = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 7000);
+        const System.Reflection.BindingFlags Internal = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var configuration = (ClusterConfiguration)typeof(ClusterConfiguration).GetConstructors(Internal).Single()
+            .Invoke([null, $"id0 {node}@17000 myself,master - 0 0 1 connected 0-16383", node]);
+        var primary = Substitute.For<IServer>();
+        primary.EndPoint.Returns(node);
+        primary.ServerType.Returns(ServerType.Cluster);
+        primary.IsConnected.Returns(true);
+        primary.ClusterConfiguration.Returns(configuration);
+        var denied = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to run the 'role' command");
+        primary.RoleAsync().Returns(Task.FromException<Role>(denied));
+        var entry = Substitute.For<IServer>();
+        entry.EndPoint.Returns(new System.Net.DnsEndPoint("cache.example", 10000));
+        entry.ServerType.Returns(ServerType.Cluster);
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.DstMux, (method, _) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { entry, primary } : InterceptingProxy.Proceed);
+        var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
+            method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
+        await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time, replicas: TwoServerKit.UnconfirmedModes());
+
+        var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        result.Failures.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData(1, false)]

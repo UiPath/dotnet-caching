@@ -8,7 +8,7 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
         try
         {
             var connection = multiplexer(side);
-            var servers = connection.GetEndPoints().Select(e => connection.GetServer(e)).Where(static s => !s.IsReplica).ToArray();
+            var servers = Primaries(connection);
             if (servers.Length == 0)
             {
                 return null;
@@ -44,5 +44,17 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
         {
             return null;
         }
+    }
+
+    // A cluster lists an entry address beside its primaries, and its connection can reach any of them, so without a node list the generation is unknown.
+    private static IServer[] Primaries(IConnectionMultiplexer connection)
+    {
+        var servers = connection.GetEndPoints().Select(e => connection.GetServer(e)).ToArray();
+        if (Array.Exists(servers, static s => s.ServerType == ServerType.Cluster) && !Array.Exists(servers, static s => s.IsConnected && s.ClusterConfiguration is not null))
+        {
+            return [];
+        }
+
+        return [.. ClusterServers.Nodes(servers).Where(static s => !s.IsReplica)];
     }
 }
