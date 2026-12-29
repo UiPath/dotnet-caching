@@ -378,10 +378,10 @@ public class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
         // The first WAIT is held until every other primary was answered.
         var others = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int waits = 0, answered = 0, inFlight = 0, most = 0;
-        kit.Topology.TransactionInfo = (_, text) =>
+        kit.Topology.LoseReply = _ =>
         {
             InterlockedMax(ref most, Interlocked.Increment(ref inFlight));
-            return text;
+            return false;
         };
         kit.Topology.BeforeWait = (_, _) => Interlocked.Increment(ref waits) == 1 ? others.Task : Task.CompletedTask;
         kit.Topology.Wait = (_, _) =>
