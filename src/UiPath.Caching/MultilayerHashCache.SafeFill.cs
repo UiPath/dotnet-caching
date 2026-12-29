@@ -114,6 +114,7 @@ internal sealed partial class MultilayerHashCache
                 break;
             case FillState.Failed when !options.Token.IsCancellationRequested:
                 // As a refused write is kept: for the disconnected cap.
+                options.NotLanded = true;
                 KeepIfIntact(keeper, options, values, DisconnectedLifetime(policy), 0, policy, fill);
                 break;
         }
@@ -257,6 +258,11 @@ internal sealed partial class MultilayerHashCache
             if (sent)
             {
                 FillStored<T>(options, counted, fill);
+            }
+
+            if (counted is { Written: false, Existed: false })
+            {
+                MarkNotLanded(options.CacheKey.Name, local.Entry, new LostWrite(0, null, false));
             }
         }
     }

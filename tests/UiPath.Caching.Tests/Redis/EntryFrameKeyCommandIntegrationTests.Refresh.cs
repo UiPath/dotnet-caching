@@ -1,6 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
-using System.Net.Sockets;
 using StackExchange.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -1289,11 +1287,11 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
     private async Task<(T Result, List<(string Source, string Command)> Server, List<(string Command, CommandFlags Flags)> Client)> RefreshObservedAsync<T>(RefreshCase c, Func<Task<T>> act)
     {
         Assert.SkipWhen(fixture.IsCluster, "MONITOR sees one node.");
-        await using var monitor = await RefreshMonitor.StartAsync(fixture.ConnectionString);
+        await using var monitor = await RedisMonitor.StartAsync(fixture.ConnectionString, RefreshCt);
         c.Rig.Log.Take();
         var result = await act();
         var client = c.Rig.Log.Take();
-        var server = await monitor.SettleAsync(c.Node.Connector.Database, c.Id);
+        var server = await monitor.SettleAsync(c.Node.Connector.Database, c.Id, RefreshCt);
         return (result, server, client);
     }
 
@@ -1312,112 +1310,5 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         public RedisCache Redis => node.Redis;
 
         public ValueTask DisposeAsync() => rig.DisposeAsync();
-    }
-
-    /// <summary>A MONITOR connection of its own: the server shows each command with the name of its client, which is lua for the ones a script runs.</summary>
-    private sealed class RefreshMonitor : IAsyncDisposable
-    {
-        private readonly TcpClient _tcp = new();
-        private readonly List<string> _lines = [];
-        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _seen = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private Task _reading = Task.CompletedTask;
-        private volatile string? _marker;
-
-        public static async Task<RefreshMonitor> StartAsync(string connectionString)
-        {
-            var options = ConfigurationOptions.Parse(connectionString);
-            var (host, port) = options.EndPoints[0] switch
-            {
-                DnsEndPoint dns => (dns.Host, dns.Port),
-                IPEndPoint ip => (ip.Address.ToString(), ip.Port),
-                var other => throw new NotSupportedException(other.ToString()),
-            };
-            var monitor = new RefreshMonitor();
-            await monitor._tcp.ConnectAsync(host, port, RefreshCt);
-            var stream = monitor._tcp.GetStream();
-            var expected = 1;
-            var greeting = string.Empty;
-            if (!string.IsNullOrEmpty(options.Password))
-            {
-                greeting = options.User is { Length: > 0 } user ? $"AUTH {user} {options.Password}\r\n" : $"AUTH {options.Password}\r\n";
-                expected++;
-            }
-
-            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(greeting + "MONITOR\r\n"), RefreshCt);
-            monitor._reading = Task.Run(() => monitor.ReadAsync(new StreamReader(stream), expected));
-            await monitor._ready.Task.WaitAsync(TimeSpan.FromSeconds(30), RefreshCt);
-            return monitor;
-        }
-
-        /// <summary>Sends a command of <paramref name="db"/> that names nothing of the key and waits until the server shows it, then answers what it showed for <paramref name="key"/>.</summary>
-        public async Task<List<(string Source, string Command)>> SettleAsync(IDatabase db, string key)
-        {
-            var marker = "settled-" + Guid.NewGuid().ToString("N");
-            _marker = marker;
-            await db.StringSetAsync(marker, "1", TimeSpan.FromSeconds(30), flags: CommandFlags.DemandMaster);
-            await _seen.Task.WaitAsync(TimeSpan.FromSeconds(30), RefreshCt);
-            lock (_lines)
-            {
-                return [.. _lines.Where(line => line.Contains(key, StringComparison.Ordinal) && !line.Contains(marker, StringComparison.Ordinal)).Select(Parse)];
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            _tcp.Dispose();
-            try
-            {
-                await _reading;
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
-            {
-                // Expected: the connection is closed under the reader.
-            }
-        }
-
-        private static (string Source, string Command) Parse(string line)
-        {
-            var open = line.IndexOf('[', StringComparison.Ordinal);
-            var close = line.IndexOf(']', StringComparison.Ordinal);
-            var source = line[(open + 1)..close].Contains("lua", StringComparison.Ordinal) ? "lua" : "client";
-            var first = line.IndexOf('"', close);
-            var end = line.IndexOf('"', first + 1);
-            return (source, line[(first + 1)..end].ToLowerInvariant());
-        }
-
-        private async Task ReadAsync(StreamReader reader, int expected)
-        {
-            try
-            {
-                while (await reader.ReadLineAsync() is { } line)
-                {
-                    if (expected > 0)
-                    {
-                        if (--expected == 0)
-                        {
-                            _ready.TrySetResult();
-                        }
-
-                        continue;
-                    }
-
-                    lock (_lines)
-                    {
-                        _lines.Add(line);
-                    }
-
-                    if (_marker is { } marker && line.Contains(marker, StringComparison.Ordinal))
-                    {
-                        _seen.TrySetResult();
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException)
-            {
-                _ready.TrySetException(ex);
-                _seen.TrySetException(ex);
-            }
-        }
     }
 }

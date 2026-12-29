@@ -167,6 +167,18 @@ internal class AdoptionHashProxy : AdoptionProxyBase, ISharedHashTier
         return new VersionedWrite(written, 0, null);
     }
 
+    async ValueTask<VersionedWrite> ISharedHashTier.MergeUncountedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token)
+        where T : default
+    {
+        if (Target is ISharedHashTier shared)
+        {
+            return await shared.MergeUncountedAsync(cacheKey, values, options, policy, token).ConfigureAwait(false);
+        }
+
+        var written = await ((IHashCache)Target!).SetAsync<T>(cacheKey, values, options, policy, token).ConfigureAwait(false);
+        return new VersionedWrite(written, 0, null);
+    }
+
     ValueTask<bool> ISharedHashTier.RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) =>
         Target is ISharedHashTier shared ? shared.RemoveIfUnreadableAsync<T>(cacheKey, policy, token) : new(false);
 

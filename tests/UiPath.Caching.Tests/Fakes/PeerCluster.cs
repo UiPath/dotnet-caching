@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
@@ -31,6 +32,12 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
     /// <summary>Whether each node's local tier is the library's own memory cache, with none of the hooks here; read when the node is built.</summary>
     public bool ListableLocal { get; set; }
+
+    /// <summary>Makes the tokens of each node's local entries in place of the library's own factory; read when the node is built.</summary>
+    public IChangeTokenFactory? Tokens { get; set; }
+
+    /// <summary>Takes what each node logs; read when the node is built.</summary>
+    public ILogger Logger { get; set; } = NullLogger.Instance;
 
     public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null, InMemoryRedisCacheOptions? options = null)
     {
@@ -168,11 +175,13 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 }
 
                 var merge = options.SetOption == HashCacheSetOption.HashReplace;
-                if (!_hashes.TryGetValue(key, out var hash) || !merge)
+                var found = _hashes.TryGetValue(key, out var hash) && merge;
+                if (hash is null || !merge)
                 {
                     hash = _hashes[key] = new Hash();
                 }
 
+                found = found && (!counted || hash.Version != 0);
                 foreach (var (field, value) in values)
                 {
                     hash.Fields[field] = value;
@@ -187,7 +196,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
                 if (!counted)
                 {
-                    return new VersionedWrite(true, 0, null);
+                    return new VersionedWrite(true, 0, null, found);
                 }
 
                 CountedWrites++;
@@ -200,16 +209,17 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 var carried = values.ToDictionary(f => f.Key, f => (byte[]?)Encoding.UTF8.GetBytes(f.Value ?? string.Empty));
                 var bytes = values.Sum(f => Encoding.UTF8.GetByteCount(f.Key) + Encoding.UTF8.GetByteCount(f.Value ?? string.Empty));
                 var fits = merge && values.Count > 0 && values.Count <= limits.MaxFields && bytes <= limits.MaxBytes;
-                return new VersionedWrite(true, hash.Version, fits ? carried : null);
+                return new VersionedWrite(true, hash.Version, fits ? carried : null, found);
             }
         }
 
-        public void WriteUncounted(string key, IDictionary<string, string?> values, HashCacheEntryOptions options)
+        public VersionedWrite WriteUncounted(string key, IDictionary<string, string?> values, HashCacheEntryOptions options)
         {
             lock (_gate)
             {
-                Write(key, values, options, default, counted: false);
+                var written = Write(key, values, options, default, counted: false);
                 _hashes[key].Version = 0;
+                return written;
             }
         }
 
@@ -316,7 +326,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Inner.Limits = new PeerFieldLimits(maxFields, maxBytes);
 
             var events = new CacheEventFactory(Options.Create(cacheOptions));
-            var tokens = new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
+            var tokens = cluster.Tokens ?? new ChangeTokenFactory<byte[]>(Options.Create(cacheOptions), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>());
             Topic = new NodeTopic(this, cluster);
             var provider = Substitute.For<ITopicProvider>();
             provider.Enabled.Returns(true);
@@ -337,7 +347,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 NullDistributedLock.Instance,
                 NullCachePolicyFactory.Instance,
                 clock,
-                NullLogger.Instance));
+                cluster.Logger));
         }
 
         public string Name { get; }
@@ -532,6 +542,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         private int _reads;
         private int _countedWrites;
         private int _plainWrites;
+        private int _askedMerges;
 
         public event EventHandler? OnConnectionFailed;
 
@@ -562,6 +573,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         public int CountedWrites => Volatile.Read(ref _countedWrites);
 
         public int PlainWrites => Volatile.Read(ref _plainWrites);
+
+        /// <summary>The plain writes that asked whether they found a hash.</summary>
+        public int AskedMerges => Volatile.Read(ref _askedMerges);
 
         /// <summary>When set, a counted write waits for it before it reaches the store.</summary>
         public Task? Hold { get; set; }
@@ -602,6 +616,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         /// <summary>When set, a write does not reach the store and answers that it was not written.</summary>
         public bool Refuses { get; set; }
 
+        /// <summary>When set, says by its fields which write is refused, as <see cref="Refuses"/> refuses all.</summary>
+        public Func<IDictionary<string, string?>, bool>? Refusing { get; set; }
+
         /// <summary>When set, hands up what it makes of each entry the store answers, as a tier that reads frames would.</summary>
         public Func<ICacheEntry<IDictionary<string, string?>>, ICacheEntry<IDictionary<string, string?>>>? Shape { get; set; }
 
@@ -632,6 +649,12 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
         public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default) =>
             WriteVersionedAsync(cacheKey, values, options, limits, onlyIfAbsent: true, token, counted);
+
+        public ValueTask<VersionedWrite> MergeUncountedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token)
+        {
+            Interlocked.Increment(ref _askedMerges);
+            return new(WritePlainAsync(cacheKey.Name, Texts(values), options));
+        }
 
         public ValueTask<bool> RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) => new(Store.RemoveIfUnreadable(cacheKey.Name));
 
@@ -732,18 +755,34 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                     var removed = ((CacheKey)args![0]!).Name;
                     return Sending?.Invoke(true) is { } landing ? new ValueTask<bool>(RemoveAfterAsync(landing, removed)) : new ValueTask<bool>(Store.Remove(removed));
                 case nameof(IHashCache.SetAsync):
-                    Interlocked.Increment(ref _plainWrites);
-                    if (Refuses)
-                    {
-                        return new ValueTask<bool>(false);
-                    }
-
-                    Store.WriteUncounted(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
-                    return AfterWrite?.Invoke((IDictionary<string, string?>)args[1]!) is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
+                    var plain = WritePlainAsync(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
+                    return plain.IsCompletedSuccessfully ? new ValueTask<bool>(plain.Result.Written) : new ValueTask<bool>(plain.ContinueWith(static p => p.Result.Written, TaskScheduler.Default));
                 default:
                     throw new NotSupportedException(targetMethod.Name);
             }
         }
+
+        private static IDictionary<string, string?> Texts<T>(IDictionary<string, T?> values) =>
+            values as IDictionary<string, string?> ?? values.ToDictionary(static v => v.Key, static v => v.Value?.ToString());
+
+        private async Task<VersionedWrite> WritePlainAsync(string key, IDictionary<string, string?> values, HashCacheEntryOptions options)
+        {
+            Interlocked.Increment(ref _plainWrites);
+            if (Refused(values))
+            {
+                return default;
+            }
+
+            var written = Store.WriteUncounted(key, values, options);
+            if (AfterWrite?.Invoke(values) is { } after)
+            {
+                await after;
+            }
+
+            return written;
+        }
+
+        private bool Refused(IDictionary<string, string?> values) => Refuses || Refusing?.Invoke(values) == true;
 
         private async ValueTask<VersionedWrite> WriteVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, PeerFieldLimits limits, bool onlyIfAbsent, CancellationToken token, bool counted = true)
         {
@@ -758,13 +797,14 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 await hold.WaitAsync(token);
             }
 
-            if (Refuses)
+            var texts = Texts(values);
+            if (Refused(texts))
             {
                 return default;
             }
 
-            var written = Store.Write(cacheKey.Name, (IDictionary<string, string?>)values, options, limits, counted, onlyIfAbsent);
-            if (AfterWrite?.Invoke((IDictionary<string, string?>)values) is { } after)
+            var written = Store.Write(cacheKey.Name, texts, options, limits, counted, onlyIfAbsent);
+            if (AfterWrite?.Invoke(texts) is { } after)
             {
                 await after.WaitAsync(token);
             }

@@ -228,6 +228,12 @@ public class PeerTokenCallbackTests
         await SetAsync(node, Whole, ("a", "1"));
         var observers = node.Subscribers.ToArray();
         var removal = await PublishAsync(other, Told.Removal);
+        if (shared)
+        {
+            // Written again since, so the merges find a hash and are kept over the removed one until its event comes.
+            c.Redis.Write(removal.Key!, Fields(("b", "2")), Whole, default, counted: false);
+        }
+
         foreach (var own in custom[1..])
         {
             entries.Custom = own;

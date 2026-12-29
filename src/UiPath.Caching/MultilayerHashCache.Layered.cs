@@ -59,11 +59,13 @@ internal sealed partial class MultilayerHashCache
         public bool KeepObserved(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, ObservedBounds observed, TimeSpan? maxExpiration, CachePolicy policy) => false;
 
         public bool KeepWhileDisconnected(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, CachePolicy policy) =>
-            cache.MemorySet(options, value, maxExpiration, keepWhenAbsent: true, read: true);
+            cache.MemorySet(options with { NotLanded = true }, value, maxExpiration, keepWhenAbsent: true, read: true);
 
-        public bool KeepWritten(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, long version, CachePolicy policy)
+        public bool KeepWritten(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, InnerWrite write, CachePolicy policy)
         {
-            options.Version = version;
+            options.Version = write.Version;
+            options.Existed = write.Counted.Existed;
+            options.NotLanded = !write.Written;
             return keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy), static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name, s.Keeper), options.Version);
         }
 
@@ -71,44 +73,30 @@ internal sealed partial class MultilayerHashCache
 
         public VersionedWrite Counted(InnerWrite write) => write.Counted;
 
-        public long Version(InnerWrite write) => write.Version;
-
         [AsyncMethodBuilder(typeof(Pooled<>))]
         public async ValueTask<InnerWrite> WriteInnerAsync(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper)
         {
             VersionedWrite counted = default;
-            var version = options.Version;
             var stored = options.Partial ? 0 : cache.StoredFill(options.CacheKey.Name);
-            bool ret;
             try
             {
-                if (cache._versioned is { } versioned)
-                {
-                    counted = await versioned.SetVersionedAsync<T?>(options.CacheKey, value, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, cache._peerLimits, options.Token).ConfigureAwait(false);
-                    ret = counted.Written;
-                    version = counted.Written ? counted.Version : 0;
-                }
-                else
-                {
-                    ret = await cache._innerCache.SetAsync<T?>(options.CacheKey, value, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, options.Token).ConfigureAwait(false);
-                }
+                counted = await cache.WriteHashAsync(options, value, policy, cache._peerLimits, options.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
             {
-                ret = false;
+                // Reads as not written.
             }
             catch (Exception ex) when (keepRefused && !(ex is OperationCanceledException && options.Token.IsCancellationRequested))
             {
                 cache.LogInnerCacheSetError(ex, cache.Logged(options, typeof(T)));
-                ret = false;
             }
             finally
             {
                 cache.Returned(keeper, options.CacheKey.Name, counted.Written ? counted.Version : 0);
             }
 
-            cache.FillReplaced(options.CacheKey.Name, stored, ret);
-            return new(ret, counted, version);
+            cache.FillReplaced(options.CacheKey.Name, stored, counted.Written);
+            return new(counted.Written, counted, counted.Written ? counted.Version : 0);
         }
 
         public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause)

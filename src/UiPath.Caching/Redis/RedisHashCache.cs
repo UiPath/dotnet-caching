@@ -268,7 +268,14 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     {
         var report = new WriteReport(limits);
         var written = await SetCountingAsync(cacheKey, values, options, policy, report, token).ConfigureAwait(false);
-        return new VersionedWrite(written, report.Version, report.Fields);
+        return new VersionedWrite(written, report.Version, report.Fields, report.Existed);
+    }
+
+    public async ValueTask<VersionedWrite> MergeUncountedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token)
+    {
+        var report = new WriteReport(default) { Counts = false };
+        var written = await SetCountingAsync(cacheKey, values, options, policy, report, token).ConfigureAwait(false);
+        return new VersionedWrite(written, 0, null, report.Existed);
     }
 
     public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default) =>

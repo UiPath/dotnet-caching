@@ -59,7 +59,7 @@ internal sealed partial class MultilayerHashCache
         HashVersions.Stamp<T>(merged, update.Version, version.LocalDeadline, ahead);
         Track(merged, held is not ILocalEntry { IsTracked: false });
         InheritRead(held, merged);
-        LinkBuilt(held, merged);
+        LinkMade(held, merged);
         foreach (var write in ahead)
         {
             write.Updated = true;
@@ -231,7 +231,7 @@ internal sealed partial class MultilayerHashCache
     private Lock MergeLock(string name) => _mergeLocks[(int)((uint)StringComparer.Ordinal.GetHashCode(name) % (uint)_mergeLocks.Length)];
 
     /// <summary>False when the local tier holds no hash to merge over, or holds one newer than the write.</summary>
-    private bool TryMergeLocal<T>(ref InternalHashCacheEntryOptions options, IDictionary<string, T?> fields, [MaybeNullWhen(false)] out IDictionary<string, T?> merged, out ICacheEntry<IDictionary<string, T?>>? held)
+    private bool TryMergeLocal<T>(ref InternalHashCacheEntryOptions options, IDictionary<string, T?> fields, [MaybeNullWhen(false)] out IDictionary<string, T?> merged, out ICacheEntry<IDictionary<string, T?>>? held, OwnWrite? pending = null)
     {
         if (!_memoryCache.TryGetValue(options.CacheKey.Name, out held) || held is null || !held.Found || held.Value is null
             || Foreign(held) || _awaitingRefresh.TryGetValue(held, out _))
@@ -243,8 +243,7 @@ internal sealed partial class MultilayerHashCache
         }
 
         // The merge stands on what the held hash stands on, with the write laid over it; a hash that stands on nothing known leaves the entry without a version.
-        var write = options.Pending ?? (options.Version > 0 ? new OwnWrite([.. fields.Keys]) { Version = options.Version } : null);
-        options.Pending = null;
+        var write = pending ?? (options.Version > 0 ? new OwnWrite([.. fields.Keys]) { Version = options.Version } : null);
         options.Version = 0;
         options.Own = null;
         if (_versioned is not null && write is not null && HashVersions.TryGet(held, out var stamp) && stamp.TryResolve(out var number, out var ahead))

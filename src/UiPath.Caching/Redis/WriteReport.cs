@@ -21,7 +21,7 @@ internal sealed class WriteReport(PeerFieldLimits limits)
 
     public long Version { get; set; }
 
-    /// <summary>Set when a write that is <see cref="OnlyIfAbsent"/> found the key held.</summary>
+    /// <summary>Set when a write that is <see cref="OnlyIfAbsent"/> found the key held, or when the replies of a merge prove that it found a hash.</summary>
     public bool Existed { get; set; }
 
     public IReadOnlyDictionary<string, byte[]?>? Fields { get; private set; }
@@ -36,7 +36,7 @@ internal sealed class WriteReport(PeerFieldLimits limits)
     /// <summary>Only a merge within the limits is carried: a replacement leaves nothing a peer could add its fields to.</summary>
     public void Capture(HashEntry[] entries, HashCacheSetOption setOption)
     {
-        if (setOption != HashCacheSetOption.HashReplace)
+        if (setOption != HashCacheSetOption.HashReplace || !Counts)
         {
             return;
         }

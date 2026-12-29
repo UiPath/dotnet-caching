@@ -444,9 +444,18 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>In the key's local turn, in place of keeping a write that a peer's change, or a write of this node that overlapped it, may have replaced: the next read takes the key from the inner tier.</summary>
     private protected bool DropOverheard(string key)
     {
-        RemovingLocal(key);
-        RemoveEntry(key);
-        return true;
+        try
+        {
+            RemovingLocal(key);
+            RemoveEntry(key);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // The write has landed: as with a local set that fails, its event is still sent.
+            LogDropFailed(ex, LoggedKey.Composed(_masker, key));
+            return false;
+        }
     }
 
     /// <summary>Runs in the key's local turn, before <see cref="RemoveLocal"/> takes its entry.</summary>

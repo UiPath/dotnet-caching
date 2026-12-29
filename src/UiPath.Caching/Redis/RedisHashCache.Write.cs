@@ -5,16 +5,18 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisHashCache
 {
     // The arguments of MergeScript before its field and value pairs.
-    private const int MergeScriptFixedArguments = 2;
+    private const int MergeScriptFixedArguments = 3;
 
-    // KEYS 1 hash. ARGV 1 life in milliseconds, or '' for a hash that does not expire, 2 '1' when the metadata field goes too, then field and value pairs.
-    // What the transaction of a merge queues, in its order: the fields, the tag and count fields off, the expiry or none.
+    // KEYS 1 hash. ARGV 1 life in milliseconds, or '' for a hash that does not expire, 2 '1' when the metadata field goes too, 3 '1' when the caller asks whether the hash was there, then field and value pairs.
+    // What the transaction of a merge queues, in its order: the fields, the tag and count fields off, the expiry or none. Answers 1 when it asked and found the hash; a user that may not send EXISTS gets 0.
     private const string MergeScript = $"""
-        for i = 3, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
+        local found = 0
+        if ARGV[3] == '1' then found = redis.pcall('EXISTS', KEYS[1]) end
+        for i = 4, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
         if ARGV[2] == '1' then redis.call('HDEL', KEYS[1], '{KnownFieldNames.TagsKey}', '{KnownFieldNames.VersionKey}', '{KnownFieldNames.MetadataKey}')
         else redis.call('HDEL', KEYS[1], '{KnownFieldNames.TagsKey}', '{KnownFieldNames.VersionKey}') end
         if ARGV[1] == '' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
-        return 1
+        return found == 1 and 1 or 0
         """;
 
     private bool _mergeScriptRefused;
@@ -45,20 +47,41 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private static void QueueHashWrite(ITransaction transaction, RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, bool dropMetadata, bool counted, List<Task>? commands)
+    /// <summary>For a merge that is asked whether it found a hash, before its fields and beside them.</summary>
+    private static void QueueQuestion(IDatabaseAsync queue, HashWrite write)
     {
+        if (!write.AsksUncounted)
+        {
+            return;
+        }
+
+        try
+        {
+            write.Asked = queue.KeyExistsAsync(write.Key, CommandFlags.DemandMaster);
+            write.Asked.Forget();
+        }
+        catch (RedisCommandException)
+        {
+            // The client's command map has no EXISTS, and nothing was queued: no answer, which proves nothing, and the merge goes on.
+        }
+    }
+
+    private static void QueueHashWrite(ITransaction transaction, HashWrite write, bool counted, List<Task>? commands)
+    {
+        var redisKey = write.Key;
         var flags = QueuedFlags(commands);
-        if (setOption == HashCacheSetOption.KeyReplace)
+        if (write.SetOption == HashCacheSetOption.KeyReplace)
         {
             var replaced = transaction.KeyDeleteAsync(redisKey, flags);
             replaced.Forget();
             commands?.Add(replaced);
         }
 
-        var stored = transaction.HashSetAsync(redisKey, hashEntries, flags);
+        QueueQuestion(transaction, write);
+        var stored = transaction.HashSetAsync(redisKey, write.Entries, flags);
         stored.Forget();
         commands?.Add(stored);
-        if (setOption == HashCacheSetOption.HashReplace)
+        if (write.SetOption == HashCacheSetOption.HashReplace)
         {
             // A merge that is not counted ends the epoch, so no copy that missed it is one write behind the next.
             Task cleared = counted
@@ -66,12 +89,27 @@ internal sealed partial class RedisHashCache
                 : transaction.HashDeleteAsync(redisKey, [KnownFieldNames.TagsKey, KnownFieldNames.VersionKey], flags);
             cleared.Forget();
             commands?.Add(cleared);
-            if (dropMetadata)
+            if (write.DropMetadata)
             {
                 var dropped = transaction.HashDeleteAsync(redisKey, KnownFieldNames.MetadataKey, flags);
                 dropped.Forget();
                 commands?.Add(dropped);
             }
+        }
+    }
+
+    /// <summary>Whether the replies of a merge tell that it found a hash: the hash had a write count, or the merge asked. A question the server refused, or whose reply was lost, proves nothing.</summary>
+    private static async ValueTask<bool> FoundHashAsync(HashWrite write)
+    {
+        try
+        {
+            return write.Found
+                || (write.Seeded is { } seeded && !await seeded.ConfigureAwait(false))
+                || (write.Asked is { } asked && await asked.ConfigureAwait(false));
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -398,7 +436,7 @@ internal sealed partial class RedisHashCache
                 return false;
             }
 
-            await RecordCommitAsync(committed, report, write.Counted).ConfigureAwait(false);
+            await RecordCommitAsync(committed, report, write).ConfigureAwait(false);
             return committed;
         }
         finally
@@ -415,7 +453,7 @@ internal sealed partial class RedisHashCache
         write.Ran = true;
         write.NoTag = null;
         write.Hash = null;
-        write.Counted = null;
+        write.ForgetReplies();
         var expires = write.Expiration != DateTimeOffset.MaxValue;
         var left = expires ? write.Expiration - Clock.GetUtcNow() : TimeSpan.Zero;
         write.Lapsed = expires && !RedisUtils.Sendable(left);
@@ -431,7 +469,7 @@ internal sealed partial class RedisHashCache
 
         if (_pipelinedMerges && expires && write.IsPlainMerge)
         {
-            return MergeInPipelineAsync(write.Key, write.Entries, left, token);
+            return MergeInPipelineAsync(write, left, token);
         }
 
         return WriteInOneTransactionAsync(write, expires, left, token);
@@ -446,6 +484,7 @@ internal sealed partial class RedisHashCache
         var arguments = new RedisValue[MergeScriptFixedArguments + (entries.Length * 2)];
         arguments[0] = expires ? RedisUtils.ScriptMilliseconds(left) : RedisValue.EmptyString;
         arguments[1] = write.DropMetadata ? 1 : 0;
+        arguments[2] = write.AsksUncounted ? 1 : 0;
         for (var i = 0; i < entries.Length; i++)
         {
             arguments[MergeScriptFixedArguments + (i * 2)] = entries[i].Name;
@@ -454,7 +493,8 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            await Database.ScriptEvaluateAsync(MergeScript, [write.Key], arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
+            var found = await Database.ScriptEvaluateAsync(MergeScript, [write.Key], arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
+            write.Found = write.AsksUncounted && (long)found == 1;
             return true;
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
@@ -480,10 +520,11 @@ internal sealed partial class RedisHashCache
         }
 
         var counted = write.Report is { Counts: true };
-        QueueHashWrite(transaction, write.Key, write.Entries, write.SetOption, write.DropMetadata, counted, commands);
+        QueueHashWrite(transaction, write, counted, commands);
         if (counted)
         {
-            transaction.HashSetAsync(write.Key, KnownFieldNames.VersionKey, HashVersion.NewEpochSeed(), When.NotExists, CommandFlags.DemandMaster).Forget();
+            write.Seeded = transaction.HashSetAsync(write.Key, KnownFieldNames.VersionKey, HashVersion.NewEpochSeed(), When.NotExists, CommandFlags.DemandMaster);
+            write.Seeded.Forget();
             write.Counted = transaction.HashIncrementAsync(write.Key, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster);
             write.Counted.Forget();
         }
@@ -499,12 +540,13 @@ internal sealed partial class RedisHashCache
 
     /// <summary>The fields and the expiry as two commands of one pipeline (<c>PipelinedHashMerges</c>), with no transaction around them and the tag field left as it is. The batch keeps the two together on the wire. A refused field write fails the call; its expiry was sent with it, as the transaction sends it.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<bool> MergeInPipelineAsync(RedisKey redisKey, HashEntry[] hashEntries, TimeSpan left, CancellationToken token)
+    private async ValueTask<bool> MergeInPipelineAsync(HashWrite write, TimeSpan left, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var batch = Database.CreateBatch();
-        var stored = batch.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
-        var expiring = batch.KeyExpireAsync(redisKey, left, CommandFlags.DemandMaster);
+        QueueQuestion(batch, write);
+        var stored = batch.HashSetAsync(write.Key, write.Entries, CommandFlags.DemandMaster);
+        var expiring = batch.KeyExpireAsync(write.Key, left, CommandFlags.DemandMaster);
         batch.Execute();
         Exception? notExpiring = null;
         bool expires;
@@ -536,7 +578,7 @@ internal sealed partial class RedisHashCache
         return true;
     }
 
-    private async ValueTask RecordCommitAsync(bool committed, WriteReport? report, Task<long>? counted)
+    private async ValueTask RecordCommitAsync(bool committed, WriteReport? report, HashWrite write)
     {
         if (!committed && report?.OnlyIfAbsent == true)
         {
@@ -547,9 +589,10 @@ internal sealed partial class RedisHashCache
         {
             LogRedisTransactionFailed();
         }
-        else if (counted is not null)
+        else if (report is not null)
         {
-            report!.Version = await VersionOrUncountedAsync(counted).ConfigureAwait(false);
+            report.Version = write.Counted is { } counted ? await VersionOrUncountedAsync(counted).ConfigureAwait(false) : 0;
+            report.Existed = write.IsReportedMerge && await FoundHashAsync(write).ConfigureAwait(false);
         }
     }
 
@@ -609,8 +652,14 @@ internal sealed partial class RedisHashCache
 
         public RedisType? Held { get; private set; }
 
-        /// <summary>A merge that asks the server for nothing but the write: no count, no trace and no type held.</summary>
-        public bool IsUnconditionalMerge => SetOption == HashCacheSetOption.HashReplace && Report is null && Trace is null && Held is null;
+        /// <summary>A merge whose caller asks whether it found a hash.</summary>
+        public bool IsReportedMerge => SetOption == HashCacheSetOption.HashReplace && Report is { OnlyIfAbsent: false, OnlyIfTagged: false };
+
+        /// <summary>An <see cref="IsReportedMerge"/> with no write count to tell it.</summary>
+        public bool AsksUncounted => IsReportedMerge && Report is { Counts: false };
+
+        /// <summary>A merge that asks the server for nothing but the write, and at most whether it found a hash: no count, no trace and no type held.</summary>
+        public bool IsUnconditionalMerge => SetOption == HashCacheSetOption.HashReplace && (Report is null || AsksUncounted) && Trace is null && Held is null;
 
         /// <summary>An <see cref="IsUnconditionalMerge"/> with no metadata to drop.</summary>
         public bool IsPlainMerge => IsUnconditionalMerge && !DropMetadata;
@@ -620,6 +669,15 @@ internal sealed partial class RedisHashCache
         public ConditionResult? Hash { get; set; }
 
         public Task<long>? Counted { get; set; }
+
+        /// <summary>The reply that a count was put into the hash; false when it had one.</summary>
+        public Task<bool>? Seeded { get; set; }
+
+        /// <summary>The reply to the question of an <see cref="AsksUncounted"/> merge, whether the key was there.</summary>
+        public Task<bool>? Asked { get; set; }
+
+        /// <summary>The script of an <see cref="AsksUncounted"/> merge found the hash.</summary>
+        public bool Found { get; set; }
 
         /// <summary>The attempt that ran last sent nothing: the life left was under 1 ms.</summary>
         public bool Lapsed { get; set; }
@@ -646,9 +704,17 @@ internal sealed partial class RedisHashCache
             Start(null!, default, [], default, default, null, false, null, null);
             NoTag = null;
             Hash = null;
-            Counted = null;
+            ForgetReplies();
             Lapsed = false;
             Ran = false;
+        }
+
+        public void ForgetReplies()
+        {
+            Counted = null;
+            Seeded = null;
+            Asked = null;
+            Found = false;
         }
     }
 }
