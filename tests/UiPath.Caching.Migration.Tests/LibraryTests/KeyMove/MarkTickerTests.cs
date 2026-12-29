@@ -170,22 +170,16 @@ public sealed class MarkTickerTests
     [Fact]
     public async Task A_look_that_fails_while_the_node_stops_does_not_fail_the_stop()
     {
-        var server = new FakeMarkServer(_time);
         var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var release = new ManualResetEventSlim();
-        server.Before = _ =>
-        {
-            looked.TrySetResult();
-            release.Wait(TimeSpan.FromSeconds(30), Ct);
-            throw new RedisConnectionException(ConnectionFailureType.ConnectionDisposed, CommandFlags.None, "gone");
-        };
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new FakeMarkServer(_time) { Before = _ => looked.TrySetResult(), Held = answer.Task };
         var ticker = Ticker(Source(server), moving: true);
         ticker.Start();
         _time.Advance(MarkTicker.Interval);
         await looked.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
         var stop = ticker.DisposeAsync().AsTask();
-        release.Set();
+        answer.SetException(new RedisConnectionException(ConnectionFailureType.ConnectionDisposed, CommandFlags.None, "gone"));
 
         await stop.WaitAsync(TimeSpan.FromSeconds(30), Ct);
         server.Commands.Should().Equal("LOOK");

@@ -69,6 +69,9 @@ internal sealed class FakeMarkServer
     /// <summary>Runs before each command with its name; may change the server or throw to make the command fail.</summary>
     public Action<string>? Before { get; set; }
 
+    /// <summary>What each command waits for before its answer.</summary>
+    public Task Held { get; set; } = Task.CompletedTask;
+
     public List<string> Commands { get; } = [];
 
     public int Raises => Commands.Count(command => command == "RAISE");
@@ -89,18 +92,12 @@ internal sealed class FakeMarkServer
         return server;
     }
 
-    private Task<T> Answer<T>(string command, Func<T> answer)
+    private async Task<T> Answer<T>(string command, Func<T> answer)
     {
         Commands.Add(command);
-        try
-        {
-            Before?.Invoke(command);
-            return Task.FromResult(answer());
-        }
-        catch (Exception ex)
-        {
-            return Task.FromException<T>(ex);
-        }
+        Before?.Invoke(command);
+        await Held;
+        return answer();
     }
 
     private RedisResult Raise(int database, object[] call, CommandFlags flags)

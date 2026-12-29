@@ -20,7 +20,7 @@ internal static class MarkScripts
           id = ARGV[2]
           redis.call('DEL', KEYS[1])
           redis.call('HSET', KEYS[1], 'g', id, 'r', ARGV[1])
-          if ticker and life > 0 then redis.call('PEXPIRE', KEYS[1], string.format('%.0f', life)) end
+          if ticker and life >= 0 then redis.call('PEXPIRE', KEYS[1], string.format('%.0f', math.max(life, 1))) end
         elseif not ticker then
           redis.call('PERSIST', KEYS[1])
         end
