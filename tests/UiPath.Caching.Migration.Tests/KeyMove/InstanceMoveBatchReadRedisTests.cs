@@ -97,8 +97,14 @@ public sealed class InstanceMoveBatchReadRedisTests(TwoServerFixture fixture) : 
             ? MoveViews.Create(database, rig.ReadsOn(RecordSide.Dst), prefix)
             : MoveViews.Create(rig.ReadsOn(RecordSide.Src), database, kit.SrcPrefix, prefix);
         var placement = new MovePlacement(views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, kit.DstCapabilities, dstCluster: !onSource, srcCluster: onSource);
-        var runtime = new InstanceMoveRuntimeStub { Witness = placement.Witnesses(kit.Generations, kit.Time), Writer = rig.Runtime.Writer, Breaker = rig.Breaker, Time = kit.Time };
-        runtime.Current = InstanceMoveRig.At((await kit.ReadStateAsync())!, onSource ? KeyMoveStates.Off : KeyMoveStates.Done);
+        var runtime = new InstanceMoveRuntimeStub
+        {
+            Witness = placement.Witnesses(kit.Generations, kit.Time),
+            Writer = rig.Runtime.Writer,
+            Breaker = rig.Breaker,
+            Time = kit.Time,
+            Current = InstanceMoveRig.At((await kit.ReadStateAsync())!, onSource ? KeyMoveStates.Off : KeyMoveStates.Done),
+        };
         var client = new InstanceMoveClient<Item>(kit.Group, rig.Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, runtime, kit.Time, () => InstanceMoveRig.Settle);
         string[] keys = ["{t}1", "one", "two", "{t}2", "three", "four", "{t}1"];
         foreach (var key in keys)

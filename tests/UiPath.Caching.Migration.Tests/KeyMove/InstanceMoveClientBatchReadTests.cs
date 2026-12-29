@@ -135,6 +135,51 @@ public sealed class InstanceMoveClientBatchReadTests
         rig.Breaker.State.Should().Be(counts ? SourceBreakerState.Open : SourceBreakerState.Closed);
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Off, "NOPERM User app has no permissions to run the 'mget' command")]
+    [InlineData(KeyMoveStates.Done, "NOPERM User app has no permissions to run the 'mget' command")]
+    [InlineData(KeyMoveStates.Off, "NOPERM No permissions to access a key")]
+    [InlineData(KeyMoveStates.Off, "ERR unknown command 'MGET', with args beginning with: 'lib:a' 'lib:b'")]
+    public async Task A_batch_the_server_refuses_reads_nothing_and_does_not_count_for_the_breaker(string stage, string reply)
+    {
+        var rig = Rig().At(stage);
+        rig.Src.Answering = rig.Dst.Answering = _ => throw Refused(reply);
+
+        for (var i = 0; i < 2; i++)
+        {
+            (await rig.Path.TryReadManyAsync(["a", "b"], Ct)).Should().BeNull("each key can still be read by itself");
+        }
+
+        rig.Breaker.State.Should().Be(SourceBreakerState.Closed);
+    }
+
+    [Fact]
+    public async Task A_batch_refused_for_one_slot_reads_nothing_and_holds_its_admission_until_every_slot_replied()
+    {
+        var rig = Rig(new(SourceCluster: true)).At(KeyMoveStates.Off);
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Src.Answering = keys => keys[0] == "lib:{b}" ? throw Refused("NOPERM No permissions to access a key") : late.Task;
+
+        var batch = rig.Path.TryReadManyAsync(["{a}", "{b}"], Ct).AsTask();
+        batch.IsCompleted.Should().BeFalse("the other slot has not replied");
+        late.SetResult();
+
+        (await batch).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_slot_with_no_reply_counts_for_the_breaker_when_another_slot_is_refused()
+    {
+        var rig = Rig(new(SourceCluster: true)).At(KeyMoveStates.Off);
+        rig.Src.Answering = keys => throw (keys[0] == "lib:{a}" ? Refused("NOPERM No permissions to access a key") : Failure("timeout"));
+
+        (await rig.Path.TryReadManyAsync(["{a}", "{b}"], Ct)).Should().BeNull();
+        rig.Breaker.State.Should().Be(SourceBreakerState.Closed, "the breaker opens at the second failure");
+        (await rig.Path.TryReadManyAsync(["{a}", "{b}"], Ct)).Should().BeNull();
+
+        rig.Breaker.State.Should().Be(SourceBreakerState.Open);
+    }
+
     [Fact]
     public async Task A_batch_the_destination_does_not_answer_is_unavailable_and_does_not_count_for_the_breaker()
     {
@@ -235,6 +280,8 @@ public sealed class InstanceMoveClientBatchReadTests
         "timeout" => new RedisTimeoutException(CommandFlags.DemandMaster, "no reply", CommandStatus.Sent),
         _ => new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.DemandMaster, "ERR the server refused the command"),
     };
+
+    private static RedisServerException Refused(string reply) => new(RedisErrorKind.UnknownError, CommandFlags.DemandMaster, reply);
 
     private static void AssertSilent(MemoryMoveRig rig)
     {
