@@ -185,12 +185,13 @@ internal static class RegistrationValidator
     internal static long? ReadSideCapacity(IConfigurationSection side)
     {
         var setting = side.GetSection(nameof(StageDriverOptions.MemoryCapacityBytes));
-        if (setting.Value is null && !setting.GetChildren().Any())
+        var nested = setting.GetChildren().Any();
+        if (setting.Value is null && !nested)
         {
             return null;
         }
 
-        if (!long.TryParse(setting.Value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var capacity) || capacity <= 0)
+        if (nested || !long.TryParse(setting.Value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var capacity) || capacity <= 0)
         {
             throw new InvalidOperationException($"{setting.Path} must be a positive whole number: the memory capacity of each Redis primary of that instance, in bytes.");
         }

@@ -454,6 +454,20 @@ public sealed class InstanceMoveGateConfigurationTests
         read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith($"Router:InstanceMove:{side}:MemoryCapacityBytes must be a positive whole number");
     }
 
+    [Fact]
+    public void A_capacity_that_also_holds_child_values_is_refused_with_its_path()
+    {
+        var router = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Source:MemoryCapacityBytes"] = "100",
+            ["Router:InstanceMove:Source:MemoryCapacityBytes:0"] = "50",
+        }).Build().GetSection("Router");
+
+        var read = () => InstanceMoveGateConfiguration.Read(router);
+
+        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith("Router:InstanceMove:Source:MemoryCapacityBytes must be a positive whole number");
+    }
+
     private static IConfigurationSection Replicas(string? source, string? destination) =>
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
