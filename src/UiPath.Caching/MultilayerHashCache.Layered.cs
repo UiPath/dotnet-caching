@@ -111,9 +111,17 @@ internal sealed partial class MultilayerHashCache
             return new(ret, counted, version);
         }
 
-        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause) =>
-            counted.Fields is { } fields && counted.Version > 0
+        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause)
+        {
+            if (options.Lapsed)
+            {
+                // A peer that keeps its copy on a set would serve the old hash until it has read Redis.
+                return cache._eventPublisher.CacheRemovedAsync(options, typeof(T));
+            }
+
+            return counted.Fields is { } fields && counted.Version > 0
                 ? cache._eventPublisher.CacheSetAsync(options, typeof(T), counted.Version, fields, cause)
                 : cache._eventPublisher.CacheSetAsync(options, typeof(T), cause);
+        }
     }
 }

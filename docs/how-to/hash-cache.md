@@ -325,7 +325,7 @@ if (read.Outcome == SnapshotOutcome.Absent)
 - A local copy answers `Found` with no read of Redis, as it does for `GetAsync`.
 - `Absent` is what the server that took the read holds. A replica can lag behind, and it may answer while the primary is down, or at any time with `ReadFrom` set to `Replica`.
 - A hash that holds metadata and no field answers `Absent`, as it is a miss for the other reads.
-- Through the router, `Absent` is an answer of the client the route takes. The outcome is `Failed` when that client fails and the other one has no such hash, and when an instance move does not read a source that is down. A hash that the library client cannot deserialize answers `Failed` there.
+- Through the router, `Absent` is an answer of the client the route takes. The outcome is `Failed` when that client fails and the other one has no such hash, and when an instance move does not read a source that is down. A field that the library client cannot deserialize answers `Unreadable` there when its value has a format header, and `Failed` when it has none.
 - A cancelled read throws `OperationCanceledException`.
 
 ## `GetOrAddAsync`

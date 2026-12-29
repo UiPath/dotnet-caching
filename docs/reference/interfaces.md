@@ -349,7 +349,7 @@ Namespace: `UiPath.Caching`. Package: `UiPath.Caching.Queue`.
 | `CountAsync` | `(key)` | Number of members. `SCARD`. |
 | `RemoveItemAsync` | `(key, item)` | Remove one member. `SREM`. |
 | `RemoveItemsAsync` | `(key, items)` | Remove several members. Returns the number removed. |
-| `RemoveAsync` | `(key)` | Delete the whole set. Returns `true` when it is gone, also when it was not there; `false` when the command failed. |
+| `RemoveAsync` | `(key)` | Delete the whole set. Returns `true` when it is gone, also when it was not there; `false` when the command failed. While Redis is away, a layered set cache with `ConnectionMonitorEnabled` and `UseLocalOnlyWhenDisconnected` removes only its local set, and answers `true` when it held one. |
 | `ContainsAsync` | `(key)` | Whether the key exists. |
 
 Despite the `Caching.Queue` package name, a set is not a queue. Members have no insertion order, and `PopAsync` removes a random member. Code that needs FIFO or LIFO ordering must not use this surface.

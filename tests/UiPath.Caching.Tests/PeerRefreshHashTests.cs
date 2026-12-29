@@ -42,6 +42,79 @@ public class PeerRefreshHashTests
         b.InnerReads.Should().Be(before + 1);
     }
 
+    [Theory]
+    [InlineData(HashCacheSetOption.KeyReplace, false)]
+    [InlineData(HashCacheSetOption.HashReplace, false)]
+    [InlineData(HashCacheSetOption.KeyReplace, true)]
+    public async Task A_write_past_its_deadline_drops_the_copy_of_a_peer_at_once(HashCacheSetOption option, bool many)
+    {
+        using var c = new PeerCluster(Clock);
+        var (a, b) = (c.Add("a"), c.Add("b"));
+        await Seed(a);
+        (await b.Cache.GetAsync<string>(Key, Awaited, Ct)).Should().HaveCount(2);
+        await b.Cache.GetAsync<string>(Key, Awaited, Ct);
+        var gate = new TaskCompletionSource();
+        b.Cache.PeerRefreshHold = gate.Task;
+        var past = new HashCacheEntryOptions(ExpireTime: Clock.GetUtcNow().AddMinutes(-1), SetOption: option);
+
+        if (many)
+        {
+            (await a.Cache.SetManyAsync<string>([new(Key, Fields(("a", "9")))], past, Awaited, Ct)).Should().BeEmpty();
+        }
+        else
+        {
+            (await a.Cache.SetAsync<string>(Key, Fields(("a", "9")), past, Awaited, Ct)).Should().BeTrue();
+        }
+
+        a.Published[^1].Type.Should().Be(KnownEventTypes.CacheRemoved);
+        Held(b).Should().BeNull();
+        gate.SetResult();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_write_whose_answer_comes_after_its_deadline_is_still_told_as_a_write(bool many)
+    {
+        var clock = new ManualTimeProvider(Clock.GetUtcNow());
+        using var c = new PeerCluster(clock);
+        var a = c.Add("a");
+        a.Inner.AfterWrite = _ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(2));
+            return null;
+        };
+        var brief = new HashCacheEntryOptions(ExpireTime: clock.GetUtcNow().AddSeconds(1));
+
+        if (many)
+        {
+            await a.Cache.SetManyAsync<string>([new(Key, Fields(("a", "9")))], brief, Awaited, Ct);
+        }
+        else
+        {
+            await a.Cache.SetAsync<string>(Key, Fields(("a", "9")), brief, Awaited, Ct);
+        }
+
+        clock.GetUtcNow().Should().BeAfter(brief.ExpireTime!.Value);
+        a.Published[^1].Type.Should().Be(KnownEventTypes.CacheSet);
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    public async Task A_batch_told_as_one_change_of_its_topic_is_a_removal_when_its_deadline_has_passed(int minutes, bool removal)
+    {
+        using var c = new PeerCluster(Clock);
+        var a = c.Add("a", options: new InMemoryRedisCacheOptions { BatchTopicInvalidationThreshold = 1 });
+        var options = new HashCacheEntryOptions(ExpireTime: Clock.GetUtcNow().AddMinutes(minutes));
+
+        (await a.Cache.SetManyAsync<string>([new("x", Fields(("a", "1"))), new("y", Fields(("a", "1")))], options, Awaited, Ct)).Should().BeEmpty();
+
+        var sent = a.Published.Should().ContainSingle().Which;
+        sent.Type.Should().Be(KnownEventTypes.TopicInvalidated);
+        PeerChanges.Of(sent).Should().Be(removal ? PeerChangeKinds.Removal : PeerChangeKinds.Write);
+    }
+
     [Fact]
     public async Task A_peer_update_applied_in_place_keeps_the_read_time()
     {
