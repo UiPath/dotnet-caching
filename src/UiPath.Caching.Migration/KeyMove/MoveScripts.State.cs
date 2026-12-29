@@ -79,13 +79,18 @@ internal sealed partial class MoveScripts
 
     private const string DurableScript = DurableChecks + DurableLease + DurableMutation;
 
-    private const string DurableChecks = """
+    private const string DurableChecks = DurableOwner + DurableDeadline;
+
+    private const string DurableOwner = """
         if ARGV[5] and ARGV[5] ~= '' then
           local info = redis.call('INFO')
           if string.match(info, '\nrun_id:([^\r\n]+)') ~= ARGV[5] or
              string.match(info, '\nmaster_replid:([^\r\n]+)') ~= ARGV[6] or
              string.match(info, '\nrole:([^\r\n]+)') ~= 'master' then return -10 end
         end
+        """ + "\n";
+
+    private const string DurableDeadline = """
         if ARGV[7] and ARGV[7] ~= '0' then
           local t = redis.call('TIME')
           if t[1] * 1000 + math.floor(t[2] / 1000) >= tonumber(ARGV[7]) then return -11 end
@@ -125,6 +130,9 @@ internal sealed partial class MoveScripts
           local run, repl = generation()
           if not run or not repl then return -12 end
         end
+        """ + "\n" + CommitBeginApply;
+
+    private const string CommitBeginApply = """
         redis.call('HSET', KEYS[1], 'cmt', ARGV[1])
         return 1
         """;
@@ -158,7 +166,7 @@ internal sealed partial class MoveScripts
     public Write TransitWrite(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence = null)
     {
         var (args, optional, clear) = TransitArguments(expected, target, fence);
-        return new Write(this, TransitScript, KeysOf(state, fence), args, () => PlanTransitAsync(state, expected, target, fence, clear, optional));
+        return new Write(this, new ScriptCall(TransitScript, KeysOf(state, fence), args), () => PlanTransitAsync(state, expected, target, fence, clear, optional));
     }
 
     /// <summary>DURABLE: marks the stored identity committed and copies it into <c>prev</c>; a repeat writes both again, so a following WAIT has an offset to confirm.</summary>
@@ -166,8 +174,11 @@ internal sealed partial class MoveScripts
         await DurableWrite(state, id, release).RunAsync().ConfigureAwait(false);
 
     /// <summary>DURABLE as a write that runs alone or inside the transaction of a barrier; see <see cref="DurableAsync"/> for its codes.</summary>
-    public Write DurableWrite(RedisKey state, string id, string release = "", LeaseFence? fence = null, ConnectionProof? generation = null) =>
-        new(this, DurableScript, KeysOf(state, fence), DurableArguments(id, release, fence, stage: false, generation?.RunId, generation?.ReplicationId, deadline: 0), async () =>
+    public Write DurableWrite(RedisKey state, string id, string release = "", LeaseFence? fence = null, ConnectionProof? generation = null, MarkGuard? guard = null)
+    {
+        return new Write(this, DurableCall(state, id, release, fence, generation: generation), PlanAsync, guard);
+
+        async Task<FallbackPlan> PlanAsync()
         {
             // WATCH protects Redis keys, so it cannot make INFO and the activation atomic.
             if (generation is not null)
@@ -185,15 +196,20 @@ internal sealed partial class MoveScripts
             var generations = await _db.HashGetAsync(state, [StateFields.Fg, StateFields.Rg], Master).ConfigureAwait(false);
 
             return new FallbackPlan(Written, (transaction, queued) => QueueDurable(transaction, queued, state, id, release, fence, held, generations));
-        });
+        }
+    }
 
     /// <summary>CMTBEGIN: marks on the state that the commit of this identity begins, before the first CTLCOMMIT. An abandon is refused from then on, and a begin is refused once the id is replaced, so the two are arbitrated by the one key both write. A repeat writes the marker again.</summary>
     public async Task<long> CommitBeginAsync(RedisKey state, string id, LeaseFence? fence = null) =>
         await CommitBeginWrite(state, id, fence).RunAsync().ConfigureAwait(false);
 
     /// <summary>CMTBEGIN as a write that runs alone or inside the transaction of a barrier; see <see cref="CommitBeginAsync"/> for its codes.</summary>
-    public Write CommitBeginWrite(RedisKey state, string id, LeaseFence? fence = null, bool guarded = false) =>
-        new(this, CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, guarded ? "1" : "0"], async () =>
+    public Write CommitBeginWrite(RedisKey state, string id, LeaseFence? fence = null, bool guarded = false, MarkGuard? guard = null)
+    {
+        var call = new ScriptCall(CommitBeginScript, KeysOf(state, fence), [id, fence?.Token ?? string.Empty, guarded ? "1" : "0"], MarkedCommitBegin);
+        return new Write(this, call, PlanAsync, guard);
+
+        async Task<FallbackPlan> PlanAsync()
         {
             if (guarded)
             {
@@ -219,7 +235,8 @@ internal sealed partial class MoveScripts
                 transaction.AddCondition(held[5].IsNull ? Condition.HashNotExists(state, StateFields.ExitSettleConfirmed) : Condition.HashEqual(state, StateFields.ExitSettleConfirmed, held[5]));
                 queued.Add(transaction.HashSetAsync(state, StateFields.CommitBegun, id, When.Always, Master));
             });
-        });
+        }
+    }
 
     /// <summary>ALLACK: records that every fresh node acknowledged the identity, only while it is the stored one; a repeat writes the same value again.</summary>
     public async Task<long> AllAckAsync(RedisKey state, string id, LeaseFence? fence = null, long? t3At = null)
@@ -296,11 +313,18 @@ internal sealed partial class MoveScripts
         return new InitResult(code, ep, id);
     }
 
-    internal static async Task<bool> CanGuardActivationAsync(IDatabase database, RedisKey state, CancellationToken cancellationToken)
+    /// <summary>Whether a script on the server of <paramref name="state"/> can bind an activation to its generation: by INFO, or by the mark of the guard.</summary>
+    internal static async Task<bool> CanGuardActivationAsync(IDatabase database, RedisKey state, CancellationToken cancellationToken, MarkGuard? guard = null)
     {
         try
         {
-            var result = await database.ScriptEvaluateAsync(GuardedActivationProbe, [state], flags: Master | CommandFlags.NoRedirect | CommandFlags.NoScriptCache)
+            if (guard is not null)
+            {
+                await guard.TakeAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var (probe, keys) = guard is null ? (GuardedActivationProbe, new[] { state }) : (MarkedActivationProbe, [state, guard.Key]);
+            var result = await database.ScriptEvaluateAsync(probe, keys, flags: Master | CommandFlags.NoRedirect | CommandFlags.NoScriptCache)
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
             return (long)result == Written;
         }

@@ -4,7 +4,7 @@ using System.Net;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A transition (TRANSIT, EPSYNC, barrier 1 with slot-map verification, COMMIT, barrier 2, DURABLE): each step is idempotent, so a run that stopped anywhere is resumed from the stored state.</summary>
-internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : ITransitionSequence
+internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null, MoveMarks? marks = null) : ITransitionSequence
 {
     private const int SlotBatch = 256;
     private const string BarrierStuckAlert = "barrier_stuck";
@@ -24,7 +24,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             var key = names.State(group);
             var master = await StateMasterAsync(key, cancellationToken).ConfigureAwait(false);
             await using var channel = await topology.OpenAsync(master, cancellationToken).ConfigureAwait(false);
-            return channel.State.UsesScripts && await MoveScripts.CanGuardActivationAsync(channel.StateDatabase, key, cancellationToken).ConfigureAwait(false);
+            return channel.State.UsesScripts && await MoveScripts.CanGuardActivationAsync(channel.StateDatabase, key, cancellationToken, Guard(group, null)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
@@ -421,7 +421,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         var key = names.State(group);
         var bind = episode.Sequence.BindClaimPublication;
         var guarded = bind && state.Field(StateFields.CommitBegun) != state.Id && episode.ClaimProof is null;
-        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.CommitBeginWrite(key, state.Id, episode.Sequence.Fence, guarded), c => c == MoveScripts.Written, bind, cancellationToken).ConfigureAwait(false);
+        var present = guarded ? Guard(group, null) : null;
+        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.CommitBeginWrite(key, state.Id, episode.Sequence.Fence, guarded, present), c => c == MoveScripts.Written, bind, cancellationToken).ConfigureAwait(false);
         switch (confirmed)
         {
             case BarrierResult.Refused when code == MoveScripts.DurableGenerationUnverified:
@@ -529,7 +530,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
 
         var expected = episode.ClaimProof;
         var fence = expected is null ? null : episode.Sequence.Fence;
-        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.DurableWrite(key, state.Id, episode.Sequence.Release, fence, expected), code => code == MoveScripts.Written, expected is not null, cancellationToken).ConfigureAwait(false);
+        var guard = expected is { } settled ? Guard(group, settled.Generation) : null;
+        var (confirmed, code, proof) = await StateStepAsync(episode, key, channel => channel.State.DurableWrite(key, state.Id, episode.Sequence.Release, fence, expected, guard), code => code == MoveScripts.Written, expected is not null, cancellationToken).ConfigureAwait(false);
         if (confirmed == BarrierResult.Refused)
         {
             return code switch
@@ -787,7 +789,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return (BarrierResult.Misrouted, false);
         }
 
-        var barrier = new ServerBarrier(bound.Database, bound.Owner, time, replicaFree)
+        var barrier = new ServerBarrier(bound.Database, bound.Owner, time, replicaFree, marks?.Key)
         {
             Retries = 0,
             Timeout = options.BarrierWait,
@@ -854,6 +856,9 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
 
         return (BarrierResult.Failed, observed.Code, null);
     }
+
+    // Both forms of a key are on one server, so either side names its mark.
+    private MarkGuard? Guard(string group, ServerGeneration? expected) => marks?.Guard(RecordSide.Dst, group, expected);
 
     private void NoteSkipped(Episode episode, string what)
     {

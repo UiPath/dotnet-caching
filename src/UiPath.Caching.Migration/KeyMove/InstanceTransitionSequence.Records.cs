@@ -137,12 +137,13 @@ internal sealed partial class InstanceTransitionSequence
         {
             var slot = (side == RecordSide.Src ? source : destination)[key];
             var held = (side == RecordSide.Src ? admission.Src : admission.Dst).GetValueOrDefault(slot) ?? RecoveryControlIdentity.Absent;
+            var generation = admission.ControlGeneration(side, slot);
             return MoveScripts.ControlSyncOp(key, record with
             {
                 RecoveryExpectation = held,
-                RecoveryGeneration = admission.ControlGeneration(side, slot),
+                RecoveryGeneration = generation,
                 RecoveryReceipt = RecoveryAdmission.ControlDigest(held),
-            });
+            }).Under(Guard(side, group, generation));
         }
 
         Dictionary<RedisKey, int> ControlSlots(RecordSide side) =>

@@ -15,7 +15,7 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var proof = pair.Src.ControlProof();
-            _ = await src.RunManyAsync([.. Keys(RecordSide.Src, group).Select(key => MoveScripts.ClearFinishedControlOp(key, finished.Id, proof))], wayBack: false).ConfigureAwait(false);
+            _ = await src.RunManyAsync([.. Keys(RecordSide.Src, group).Select(key => MoveScripts.ClearFinishedControlOp(key, finished.Id, proof).Under(Guard(RecordSide.Src, group, pair.Src)))], wayBack: false).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException or FormatException)
         {

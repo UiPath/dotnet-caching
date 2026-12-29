@@ -171,8 +171,8 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             || ex.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
             || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase));
 
-    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => CanProveWrites
-        ? MoveScripts.CanGuardActivationAsync(database, owner, cancellationToken)
+    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken, MarkGuard? guard = null) => CanProveWrites
+        ? MoveScripts.CanGuardActivationAsync(database, owner, cancellationToken, guard)
         : Task.FromResult(false);
 
     private static async Task<(bool[] Committed, Exception? Failure, Exception? Error)> ObserveWritesAsync(List<Sent> sent, Tally tally, Exception? failure)
@@ -414,6 +414,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             {
                 try
                 {
+                    await write.PrepareAsync().ConfigureAwait(false);
                     var real = database.CreateTransaction();
                     write.Queue(TransactionRecorder.Wrap(real, out var recorder));
                     var committed = await real.ExecuteAsync(Master).ConfigureAwait(false);
@@ -582,6 +583,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     /// <summary>The proof of the connection the writes ran on, null when a transaction did not commit or ran elsewhere; or the first error of a queued write that ran, of an EXEC that may have applied, or of a partly applied set.</summary>
     private async Task<(Proven? Proof, Exception? Error)> WriteAsync(Target target, IReadOnlyList<KeyedWrite> writes, Tally tally)
     {
+        foreach (var write in writes)
+        {
+            await write.PrepareAsync().ConfigureAwait(false);
+        }
+
         var (sent, failure) = DispatchWrites(writes, _marked?.Open(target.Server, target.MasterRole is null));
         var (committed, finalFailure, error) = await ObserveWritesAsync(sent, tally, failure).ConfigureAwait(false);
 

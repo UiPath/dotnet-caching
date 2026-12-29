@@ -5,7 +5,7 @@ using System.Runtime.ExceptionServices;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Checks every master before a forward transition.</summary>
-internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null)
+internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null, MoveMarks? marks = null)
 {
     internal const string ReplicasMismatch = "replicas_mismatch";
     internal const string ServerIdentityUnreadable = "server_identity_admin_or_script_required";
@@ -91,7 +91,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 {
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
                     var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
-                    identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
+                    identities.Add((master.Endpoint, server, await ReadIdentityAsync(side, server, cancellationToken).ConfigureAwait(false)));
                     var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, CapacityBytes, clock, cancellationToken).ConfigureAwait(false);
                     // The gate that has the mode of the side judges the replicas.
                     memory.Add(reading with { ExpectedReplicas = Known(master.ConfiguredReplicas), ExpectedFromSettings = options.ExpectedReplicasFromSettings });
@@ -111,7 +111,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
 
             foreach (var (master, server, before) in identities)
             {
-                await CheckIdentityAsync(failures, master, server, before, cancellationToken).ConfigureAwait(false);
+                await CheckIdentityAsync(failures, side, master, server, before, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -187,31 +187,6 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     private static bool IsSameLayout(ClusterLayout before, ClusterLayout after) =>
         after.IsSettledAndComplete() && after.HasSamePrimaryIdentities(before) && after.SamePrimaries(before) &&
         before.Masters.All(master => after.MasterAt(master.Endpoint).ConfiguredReplicas == master.ConfiguredReplicas);
-
-    private static async Task<ServerGeneration?> ReadIdentityAsync(IServer server, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false));
-        }
-        catch (Exception ex) when (IsUnreadable(ex))
-        {
-            return null;
-        }
-    }
-
-    private static async Task CheckIdentityAsync(List<PreflightFailure> failures, EndPoint master, IServer server, ServerGeneration? before, CancellationToken cancellationToken)
-    {
-        var after = await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false);
-        if (before is null || after is null)
-        {
-            failures.Add(new PreflightFailure("primary_identity_unreadable", $"{master}: the process and replication identity could not be read"));
-        }
-        else if (before != after)
-        {
-            failures.Add(new PreflightFailure("primary_identity_changed", $"{master}: the process or replication identity changed during preflight"));
-        }
-    }
 
     // The reading, and the maxmemory-policy the admin INFO memory names: a connection without admin commands probes none.
     private static async Task<(InstanceMemoryReading Reading, string? Policy)> ReadPrimaryAsync(
@@ -421,6 +396,33 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             failures.Add(new PreflightFailure(ClockSkew, $"{master}: the server clock could not be read: {ex.Message}"));
+        }
+    }
+
+    private async Task<ServerGeneration?> ReadIdentityAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return marks is null
+                ? RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(server, cancellationToken).ConfigureAwait(false))
+                : await marks.ReadPrimaryAsync(side, server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    private async Task CheckIdentityAsync(List<PreflightFailure> failures, RecordSide side, EndPoint master, IServer server, ServerGeneration? before, CancellationToken cancellationToken)
+    {
+        var after = await ReadIdentityAsync(side, server, cancellationToken).ConfigureAwait(false);
+        if (before is null || after is null)
+        {
+            failures.Add(new PreflightFailure("primary_identity_unreadable", $"{master}: the process and replication identity could not be read"));
+        }
+        else if (before != after)
+        {
+            failures.Add(new PreflightFailure("primary_identity_changed", $"{master}: the process or replication identity changed during preflight"));
         }
     }
 

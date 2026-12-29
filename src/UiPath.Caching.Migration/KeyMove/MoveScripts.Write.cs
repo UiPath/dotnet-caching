@@ -5,8 +5,8 @@ internal sealed partial class MoveScripts
     /// <summary>What the fallback read and decided: the code to return, and how to queue its writes; null when it has none to run.</summary>
     internal readonly record struct FallbackPlan(long Code, Action<ITransaction, List<Task>>? Apply);
 
-    /// <summary>One move write as the script and as the same writes under the same conditions for a server without scripts; it runs alone, or inside the transaction of a <see cref="ServerBarrier"/>.</summary>
-    internal sealed class Write(MoveScripts owner, string script, RedisKey[] keys, RedisValue[] args, Func<Task<FallbackPlan>> fallback)
+    /// <summary>One move write as the script and as the same writes under the same conditions for a server without scripts; it runs alone, or inside the transaction of a <see cref="ServerBarrier"/>. A guard gives the script a new receipt for each send.</summary>
+    internal sealed class Write(MoveScripts owner, ScriptCall call, Func<Task<FallbackPlan>> fallback, MarkGuard? guard = null)
     {
         private Task<RedisResult>? _scripted;
         private FallbackPlan? _plan;
@@ -29,7 +29,9 @@ internal sealed partial class MoveScripts
         /// <summary>The script, or once scripts are off the watched fallback transaction.</summary>
         public async Task<long> RunAsync()
         {
-            var reply = await owner.EvaluateAsync(script, keys, args).ConfigureAwait(false);
+            await TakeReceiptAsync().ConfigureAwait(false);
+            var send = call.Under(guard);
+            var reply = await owner.EvaluateAsync(send.Script, send.Keys, send.Arguments).ConfigureAwait(false);
             if (reply is not null)
             {
                 return (long)reply;
@@ -50,7 +52,7 @@ internal sealed partial class MoveScripts
             }).ConfigureAwait(false);
         }
 
-        /// <summary>Before every attempt of a barrier: the fallback reads the key, so an attempt that is repeated sees what the last one left. Scripts need nothing.</summary>
+        /// <summary>Before every attempt of a barrier: the fallback reads the key, so an attempt that is repeated sees what the last one left. A script needs nothing but its receipt.</summary>
         public async Task PrepareAsync()
         {
             _scripted = null;
@@ -61,6 +63,8 @@ internal sealed partial class MoveScripts
                 owner.EnsureFallbackAllowed();
                 _plan = await fallback().ConfigureAwait(false);
             }
+
+            await TakeReceiptAsync().ConfigureAwait(false);
         }
 
         /// <summary>Queues the write on the transaction of a barrier, as prepared.</summary>
@@ -68,7 +72,7 @@ internal sealed partial class MoveScripts
         {
             if (_asScript)
             {
-                _scripted = transaction.ScriptEvaluateAsync(script, keys, args, Master);
+                _scripted = call.Under(guard).SendAsync(transaction);
             }
             else if (_plan is { Apply: { } apply })
             {
@@ -77,7 +81,7 @@ internal sealed partial class MoveScripts
             else
             {
                 // Nothing to write: a read of the key still routes the transaction, and its proof, to the key's master.
-                _ = transaction.KeyExistsAsync(keys[0], Master);
+                _ = transaction.KeyExistsAsync(call.Keys[0], Master);
             }
         }
 
@@ -91,7 +95,7 @@ internal sealed partial class MoveScripts
 
             try
             {
-                await owner._db.ScriptEvaluateAsync("return 1", keys, null, Master).ConfigureAwait(false);
+                await owner._db.ScriptEvaluateAsync("return 1", call.Keys, null, Master).ConfigureAwait(false);
                 return false;
             }
             catch (Exception ex) when (RedisUtils.RefusesScript(ex))
@@ -104,5 +108,7 @@ internal sealed partial class MoveScripts
                 return true;
             }
         }
+
+        private Task TakeReceiptAsync() => guard is not null && owner.UsesScripts ? guard.TakeAsync(CancellationToken.None) : Task.CompletedTask;
     }
 }

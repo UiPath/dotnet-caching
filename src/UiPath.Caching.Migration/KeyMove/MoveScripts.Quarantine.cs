@@ -25,7 +25,7 @@ internal sealed partial class MoveScripts
 
     internal static RecordOp ReviseReleaseScopeOp(RedisKey state, string id, InstanceWitness.ReleaseScopeChange change, LeaseFence fence) => new(
         state,
-        transaction => transaction.ScriptEvaluateAsync(ReviseReleaseScopeScript, [state, fence.Key], [fence.Token, id, change.Field, change.Previous, change.Next, change.ProgressField, change.Progress], Master),
+        new ScriptCall(ReviseReleaseScopeScript, [state, fence.Key], [fence.Token, id, change.Field, change.Previous, change.Next, change.ProgressField, change.Progress]),
         held => PlanReleaseScope(state, id, held, change, fence),
         held => IsIdentityPending(held, id, InstanceWitness.QuarantineRelease) && Field(held, change.Field) == change.Next && RawField(held, change.ProgressField).IsNull,
         fence);

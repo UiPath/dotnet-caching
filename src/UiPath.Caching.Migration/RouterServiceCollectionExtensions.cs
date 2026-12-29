@@ -1413,6 +1413,7 @@ public static partial class RouterServiceCollectionExtensions
             {
                 PollClock = time,
                 SweepWork = (state, ct) => node.SweepWorkAsync(g.Name, state, ct),
+                ReadGeneration = node.PrimaryGenerationAsync,
             }),
         ];
     }

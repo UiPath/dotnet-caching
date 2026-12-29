@@ -12,4 +12,8 @@ internal sealed record BoundPublication(
     string Direction = "none",
     int NPop = 0,
     bool Fresh = true,
-    string Release = "");
+    string Release = "")
+{
+    /// <summary>What the script proves the generation with, on a side that has a mark.</summary>
+    public MarkGuard? Guard { get; init; }
+}

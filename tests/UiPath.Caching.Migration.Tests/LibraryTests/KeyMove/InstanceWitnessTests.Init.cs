@@ -92,7 +92,7 @@ public sealed partial class InstanceWitnessTests
         var op = MoveScripts.BoundDurableOp(new BoundPublication(kit.StateKey, kit.DstRecord, null, 5, id, generation));
 
         var transaction = kit.RawDst.CreateTransaction();
-        var reply = op.Script(transaction);
+        var reply = op.Call.SendAsync(transaction);
         (await transaction.ExecuteAsync()).Should().BeTrue();
 
         ((long)await reply).Should().Be(listed ? MoveScripts.Written : MoveScripts.DurableOwnerChanged);

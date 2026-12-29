@@ -18,7 +18,8 @@ internal sealed class InstanceInventoryReader(
     int hashCap = 0,
     int pageSize = InstanceInventoryReader.DefaultPageSize,
     IReadOnlyList<string>? allowedKeys = null,
-    KeyPrefixSet? allowedPrefixes = null)
+    KeyPrefixSet? allowedPrefixes = null,
+    MoveMarks? marks = null)
 {
     /// <summary>The COUNT of one inventory SCAN call; the pace is charged once per page.</summary>
     internal const int DefaultPageSize = 2_048;
@@ -46,7 +47,7 @@ internal sealed class InstanceInventoryReader(
     public void RenewGateFence() => _cache.Renew();
 
     public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
-        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap, allowedKeys: allowedKeys, allowedPrefixes: allowedPrefixes);
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap, allowedKeys: allowedKeys, allowedPrefixes: allowedPrefixes, marks: marks);
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -251,15 +252,17 @@ internal sealed class InstanceInventoryReader(
     }
 
     // One primary at a time, so a failure or a cancellation leaves no other INFO read in flight.
-    private static async Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken)
+    private async Task<ServerGeneration[]> ReadPrimaryGenerationsAsync(IReadOnlyList<IServer> primaries, CancellationToken cancellationToken)
     {
         var generations = new ServerGeneration[primaries.Count];
         for (var i = 0; i < generations.Length; i++)
         {
             try
             {
-                var info = await RedisGenerationInfo.ReadAsync(primaries[i], cancellationToken).ConfigureAwait(false);
-                generations[i] = RedisGenerationInfo.ParsePrimary(info) ?? throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
+                var generation = marks is null
+                    ? RedisGenerationInfo.ParsePrimary(await RedisGenerationInfo.ReadAsync(primaries[i], cancellationToken).ConfigureAwait(false))
+                    : await marks.ReadPrimaryAsync(side.IsDestination ? RecordSide.Dst : RecordSide.Src, primaries[i], cancellationToken).ConfigureAwait(false);
+                generations[i] = generation ?? throw new InstanceEvidenceException("dependency_inventory_generation_unavailable");
             }
             catch (Exception ex) when (ex is RedisCommandException or RedisServerException or TimeoutException)
             {

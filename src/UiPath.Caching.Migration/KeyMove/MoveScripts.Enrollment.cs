@@ -70,7 +70,7 @@ internal sealed partial class MoveScripts
 
         return new RecordOp(
             key,
-            transaction => transaction.ScriptEvaluateAsync(BootstrapReadmissionScript, [key, fence.Key], [.. args], Master),
+            new ScriptCall(BootstrapReadmissionScript, [key, fence.Key], [.. args]),
             held => PlanBootstrapReadmission(key, held, expected, next, fence),
             held => next.All(entry => RawField(held, entry.Name) == entry.Value),
             fence);
@@ -78,14 +78,14 @@ internal sealed partial class MoveScripts
 
     internal static RecordOp PendingIdentityFieldOp(RedisKey key, string id, string guard, string field, LeaseFence fence) => new(
         key,
-        transaction => transaction.ScriptEvaluateAsync(PendingIdentityFieldScript, [key, fence.Key], [fence.Token, id, guard, field], Master),
+        new ScriptCall(PendingIdentityFieldScript, [key, fence.Key], [fence.Token, id, guard, field]),
         held => PlanPendingIdentityField(key, held, id, guard, field, fence),
         held => IsIdentityPending(held, id, guard) && Field(held, field) == id,
         fence);
 
     internal static RecordOp SourceBootstrapOp(RedisKey key, RedisValue expected, string id) => new(
         key,
-        transaction => transaction.ScriptEvaluateAsync(SourceBootstrapScript, [key], [EnrollmentField, expected.ToString(), SourceBootstrap, id], Master),
+        new ScriptCall(SourceBootstrapScript, [key], [EnrollmentField, expected.ToString(), SourceBootstrap, id]),
         held => RawField(held, EnrollmentField) == expected
             ? new ConditionPlan(Written, [Condition.HashEqual(key, EnrollmentField, expected)], transaction =>
                 _ = transaction.HashSetAsync(key, SourceBootstrap, id, When.Always, Master))
@@ -95,7 +95,7 @@ internal sealed partial class MoveScripts
     internal static RecordOp EnrollmentOp(RedisKey key, RedisValue expected, RedisValue next, LeaseFence? fence, string? sourceBootstrap = null) =>
         new(
             key,
-            t => t.ScriptEvaluateAsync(EnrollmentScript, KeysOf(key, fence), [fence?.Token ?? string.Empty, expected.ToString(), EnrollmentField, next, SourceBootstrap, sourceBootstrap ?? string.Empty], Master),
+            new ScriptCall(EnrollmentScript, KeysOf(key, fence), [fence?.Token ?? string.Empty, expected.ToString(), EnrollmentField, next, SourceBootstrap, sourceBootstrap ?? string.Empty]),
             held => PlanEnrollment(key, held, expected, next, fence, sourceBootstrap),
             held => Field(held, EnrollmentField) == next,
             fence);

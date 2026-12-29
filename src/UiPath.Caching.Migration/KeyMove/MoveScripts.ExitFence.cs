@@ -7,12 +7,18 @@ internal sealed partial class MoveScripts
     internal const string ExitFenceGenerationField = "xg";
     internal const string ExitFenceRequiresScripts = "exit_fence_requires_scripts";
 
-    internal const string FenceExitScript = $$"""
+    internal const string FenceExitScript = """
         local info = redis.call('INFO')
         local run_id = string.match(info, '[\r\n]run_id:([^\r\n]+)')
         local repl_id = string.match(info, '[\r\n]master_replid:([^\r\n]+)')
         local role = string.match(info, '[\r\n]role:([^\r\n]+)')
         if role ~= 'master' or not run_id or not repl_id then return {-6} end
+        """ + "\n" + FenceExitBody;
+
+    internal const string ExitFenceControlRefused = "exit_fence_control_refused";
+    private const string ExitFenceRequiresPrimary = "exit_fence_requires_primary";
+
+    private const string FenceExitBody = $$"""
         local ctl = redis.call('HMGET', KEYS[1], 'id', 'ep', 'dur', '{{ExitFenceEpochField}}', '{{ExitFenceGenerationField}}')
         if ctl[1] ~= ARGV[1] or ctl[2] ~= ARGV[2] or ctl[3] ~= '1' or
           tonumber(ARGV[3]) ~= tonumber(ctl[2]) + 1 then return {0} end
@@ -27,9 +33,6 @@ internal sealed partial class MoveScripts
         return {1, ctl[2], ctl[1], fenced, generation, tokens, witnesses}
         """;
 
-    internal const string ExitFenceControlRefused = "exit_fence_control_refused";
-    private const string ExitFenceRequiresPrimary = "exit_fence_requires_primary";
-
     private const string ControlLiveLua = $$"""
         local exit_fenced = -18
         local function live(ctl, id)
@@ -43,7 +46,7 @@ internal sealed partial class MoveScripts
 
     private static readonly RedisValue[] ExitGuardFields = [StateFields.Id, ExitFenceEpochField];
 
-    internal async Task<(ExitReceipt? Receipt, string? Reason)> FenceExitAsync(CheckpointKeys keys, string expectedId, long expectedEp, long fenceEp)
+    internal async Task<(ExitReceipt? Receipt, string? Reason)> FenceExitAsync(CheckpointKeys keys, string expectedId, long expectedEp, long fenceEp, MarkGuard? guard = null)
     {
         if (!UsesScripts)
         {
@@ -58,8 +61,9 @@ internal sealed partial class MoveScripts
         RedisResult[] parts;
         try
         {
-            var reply = await _db.ScriptEvaluateAsync(
-                FenceExitScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], [expectedId, expectedEp, fenceEp], Master).ConfigureAwait(false);
+            RedisValue[] arguments = guard is null ? [expectedId, expectedEp, fenceEp] : [expectedId, expectedEp, fenceEp, guard.Expected?.RunId ?? string.Empty];
+            var call = new ScriptCall(FenceExitScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], arguments, MarkedFenceExit);
+            var reply = await SendAsync(call, guard).ConfigureAwait(false);
             parts = ((RedisResult[]?)reply)!;
         }
         catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex))

@@ -7,6 +7,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The parts of an instance move, set by its host before the node starts; null runs the node on the router's own connection only.</summary>
     internal InstanceNodeParts? InstanceParts { get; set; }
 
+    /// <summary>Turns on the proof by marks for every group of this node, and names the node in their receipts. Set by the host before it opens the connections of a move; null proves by the replication id of the servers.</summary>
+    internal string? MarkNode { get; set; }
+
     /// <summary>The rate the instance movers keep, set by the router before the node starts; null moves at the speed of the server.</summary>
     internal IMovePace? InstancePace { get; set; }
 
@@ -36,12 +39,12 @@ internal sealed partial class KeyMoveNode
         IReplicaModes modes = new RedisReplicaModes(database, dstNames, app, stateScripts);
         modes = parts.Modes?.Invoke(modes) ?? modes;
         var rules = new ReplicaRules(modes, side => side == RecordSide.Src ? srcCaps.Wait : dstCaps.Wait);
-        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, null);
+        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, placement.Marks, null);
         var sequence = new InstanceTransitionSequence(
             placement,
             connections,
-            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, fence => HoldsFenceAsync(dst, fence)),
-            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, rules, null),
+            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, placement.Marks, fence => HoldsFenceAsync(dst, fence)),
+            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, rules, placement.Marks, null),
 
             // The host refuses a clustered destination whose prefix has no hash tag, so the master of the prefix's slot takes every record.
             _ => dstControl,
@@ -63,7 +66,7 @@ internal sealed partial class KeyMoveNode
         var tokens = new StateAcquisitionTokens(stateScripts, database, group => dstNames.State(group));
         var claim = new InstanceMoveClaim(srcClaim, dstClaim, generations, _time, state, HoldsLease, Alert, tokens);
         var baselines = new RedisAdmissionBaselines(database, dstNames, stateScripts);
-        var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens, rules);
+        var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens, rules) { Marks = placement.Marks?.Records ?? [] };
         var reader = new InstanceClaimReader(srcClaim, dstClaim);
         var records = new InstanceRecordReader(
             new ControlRecordReader(() => views.SourcePrefixed, srcNames),
@@ -128,19 +131,19 @@ internal sealed partial class KeyMoveNode
         return new SetDrainGate(scanner, barrier, caps.MoveScriptsOn(barrier, SideCapabilities.Label(side)), parts.Placement.Names(side), Setup.Caches, _time, sidesOnInstances: true);
     }
 
-    private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, Action<string, string> report)
+    private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, MoveMarks? marks, Action<string, string> report)
     {
         var store = new StateStore(database, names, stateScripts, sampler, _time, Setup.ContractJournal);
-        var sequence = new TransitionSequence(topology, names, Setup.State, _time, report);
+        var sequence = new TransitionSequence(topology, names, Setup.State, _time, report, marks);
         _claims = claim is RouterMoveClaim router ? new RouterClaimCommands(new ClaimOperator(router.Store, new RouterClaimEvidence(records, store.ReadAsync)), router.Store) : null;
         var recovery = new StateRecovery(store, store, records, sequence, _time) { ReadRouterClaim = claim is RouterMoveClaim held ? held.ReadAsync : null };
         return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), recovery, claim, store, null);
     }
 
-    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, Func<LeaseFence, Task<bool>>? holdsFence)
+    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, MoveMarks? marks, Func<LeaseFence, Task<bool>>? holdsFence)
     {
         var state = Setup.State;
-        var barrier = new ServerBarrier(database, owner, _time, () => rules.OfAsync(side))
+        var barrier = new ServerBarrier(database, owner, _time, () => rules.OfAsync(side), marks?.Key)
         {
             Retries = state.BarrierRetries,
             Timeout = state.BarrierWait,

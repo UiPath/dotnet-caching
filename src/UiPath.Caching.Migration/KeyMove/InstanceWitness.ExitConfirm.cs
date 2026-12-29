@@ -4,8 +4,15 @@ internal sealed partial class InstanceWitness
 {
     internal Task<long> ConfirmExitSettleAsync(string group, ExitSettleRecord settle) =>
         ExitCheckpointRecords(group, settle.Kept) is { } keys
-            ? scripts(settle.Kept).ConfirmExitSettleAsync(keys.Control, settle.CopiedId, settle.FenceEp, settle.KeptGeneration)
+            ? scripts(settle.Kept).ConfirmExitSettleAsync(
+                keys.Control, settle.CopiedId, settle.FenceEp, settle.KeptGeneration, placement.Marks?.Guard(settle.Kept, group, ServerGeneration.TryParse(settle.KeptGeneration)))
             : Task.FromResult(MoveScripts.ExpectationFailed);
+
+    internal async Task<(ExitReceipt? Receipt, string? Reason)> FenceExitAsync(string group, RecordSide side, CheckpointKeys keys, string expectedId, long expectedEp, long fenceEp)
+    {
+        var guard = placement.Marks is { } marks ? await marks.GuardNowAsync(side, group, CancellationToken.None).ConfigureAwait(false) : null;
+        return await scripts(side).FenceExitAsync(keys, expectedId, expectedEp, fenceEp, guard).ConfigureAwait(false);
+    }
 
     internal Task<long> ReleaseExitSettleAsync(string group, ExitSettleRecord settle, LeaseFence lease, bool keptEntered = false) =>
         ExitCheckpointRecords(group, RecordSide.Dst) is { } keys

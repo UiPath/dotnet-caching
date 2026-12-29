@@ -707,7 +707,7 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
         try
         {
             var transaction = kit.RawDst.CreateTransaction();
-            var reply = MoveScripts.QueueDurable(transaction, kit.StateKey, target.Id, string.Empty, null, generation);
+            var reply = MoveScripts.DurableCall(kit.StateKey, target.Id, string.Empty, null, generation).SendAsync(transaction);
             await transaction.ExecuteAsync();
             code = (long)await reply;
         }

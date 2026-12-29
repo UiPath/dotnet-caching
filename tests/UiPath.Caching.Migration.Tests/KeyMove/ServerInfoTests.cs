@@ -29,7 +29,7 @@ public sealed class ServerInfoTests(RedisFixture fixture)
         {
             (await ServerInfo.RunIdAsync(plainServer, Ct)).Should().Be(expected!.Value.RunId);
             (await ServerInfo.GenerationAsync(plainServer, Ct)).Should().Be(expected);
-            (await DoneSweep.GenerationAsync(plainServer, Ct)).Should().Be(expected);
+            (await DoneSweep.GenerationAsync(plainServer, null, Ct)).Should().Be(expected);
         }
 
         (await ServerInfo.RunIdAsync(adminServer, Ct)).Should().Be(expected!.Value.RunId);

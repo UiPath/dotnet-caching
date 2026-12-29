@@ -11,6 +11,6 @@ internal sealed class InstanceExitFence(InstanceWitness witness)
             return Task.FromResult<(ExitReceipt?, string?)>((null, RequiresSingleControlSlot));
         }
 
-        return witness.ScriptsOf(side).FenceExitAsync(keys, expectedId, expectedEp, fenceEp);
+        return witness.FenceExitAsync(group, side, keys, expectedId, expectedEp, fenceEp);
     }
 }

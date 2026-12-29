@@ -13,6 +13,9 @@ internal sealed partial class MoveScripts
           if role ~= 'master' or not run_id or not repl_id or
             not string.find(ARGV[4], '|' .. run_id .. ':' .. repl_id .. '|', 1, true) then return -6 end
         end
+        """ + "\n" + ClearFinishedControlBody;
+
+    private const string ClearFinishedControlBody = """
         if redis.call('EXISTS', KEYS[1]) == 0 then return 1 end
         local held = redis.call('HMGET', KEYS[1], 'id', 'st', 'dur')
         if held[1] ~= ARGV[1] or held[2] ~= ARGV[2] or held[3] ~= ARGV[3] then return 0 end
@@ -26,7 +29,7 @@ internal sealed partial class MoveScripts
         RedisValue[] args = [id, KeyMoveStates.Done, "1", generationProof];
         return new RecordOp(
             key,
-            transaction => transaction.ScriptEvaluateAsync(ClearFinishedControlScript, [key], args, Master),
+            new ScriptCall(ClearFinishedControlScript, [key], args, MarkedClearFinishedControl),
             held => PlanClearFinished(key, held, id),
             static held => held.Length == 0);
     }

@@ -7,6 +7,9 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public string App { get; } = app;
 
+    /// <summary>The marks that stand for the replication ids of both sides; null asks the servers for them.</summary>
+    public MoveMarks? Marks { get; init; }
+
     public MoveKeyNames Names(RecordSide side) => side == RecordSide.Src ? _src : _dst;
 
     public (IDatabase Db, RedisKey Key) State(string group) => (views.Destination, _dst.State(group));
