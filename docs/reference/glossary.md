@@ -96,7 +96,7 @@ A cache with a local tier in front of a distributed one. `InMemoryRedis` is the 
 
 ### Peer field update
 
-A write that tells the other nodes which hash fields it wrote, so a node whose local copy is exactly one write behind patches the copy instead of dropping it. On by default, see `PeerFieldUpdates` in [settings](settings.md). See [version / epoch](#version--epoch).
+A write that tells the other nodes which hash fields it wrote, so a node whose local copy is exactly one write behind patches the copy instead of dropping it. Off by default, see `PeerFieldUpdates` in [settings](settings.md). See [version / epoch](#version--epoch).
 
 ### Per-topic overlay
 
