@@ -32,7 +32,8 @@ internal sealed partial class MultilayerHashCache
         policy ??= _defaultPolicy;
         // An empty write replaces the key whole in the inner tier, so it does locally too.
         var setOption = IsNullOrEmpty(values) ? HashCacheSetOption.KeyReplace : options.SetOption;
-        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, GetExpiration(options, policy), setOption, token) with { Partial = setOption == HashCacheSetOption.HashReplace };
+        var expiration = GetExpiration(options, policy);
+        var cacheEntryOptions = _entryBuilder.BuildEntryOptions<T>(cacheKey, expiration, setOption, token) with { Partial = setOption == HashCacheSetOption.HashReplace, Lapsed = expiration <= _clock.GetUtcNow() };
         cacheEntryOptions.Metadata = options.Metadata;
         if (IsNullOrEmpty(values) && !_multiLayerCacheOptions.CacheNullValues)
         {

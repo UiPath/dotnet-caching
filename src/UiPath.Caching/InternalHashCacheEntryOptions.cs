@@ -22,6 +22,9 @@ internal record struct InternalHashCacheEntryOptions : ILayeredOptions<InternalH
     /// <summary>The fields of this write are merged into a hash that holds others, so they are not the whole hash.</summary>
     public bool Partial { get; init; }
 
+    /// <summary>The deadline had passed before this write was sent, so the write deletes the hash.</summary>
+    public bool Lapsed { get; init; }
+
     /// <summary>The count of the hash's writes the entry is the state of; zero when it is not known.</summary>
     public long Version { get; set; }
 

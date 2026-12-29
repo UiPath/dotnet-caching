@@ -71,6 +71,34 @@ public class PeerRefreshHashTests
         gate.SetResult();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_write_whose_answer_comes_after_its_deadline_is_still_told_as_a_write(bool many)
+    {
+        var clock = new ManualTimeProvider(Clock.GetUtcNow());
+        using var c = new PeerCluster(clock);
+        var a = c.Add("a");
+        a.Inner.AfterWrite = _ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(2));
+            return null;
+        };
+        var brief = new HashCacheEntryOptions(ExpireTime: clock.GetUtcNow().AddSeconds(1));
+
+        if (many)
+        {
+            await a.Cache.SetManyAsync<string>([new(Key, Fields(("a", "9")))], brief, Awaited, Ct);
+        }
+        else
+        {
+            await a.Cache.SetAsync<string>(Key, Fields(("a", "9")), brief, Awaited, Ct);
+        }
+
+        clock.GetUtcNow().Should().BeAfter(brief.ExpireTime!.Value);
+        a.Published[^1].Type.Should().Be(KnownEventTypes.CacheSet);
+    }
+
     [Fact]
     public async Task A_peer_update_applied_in_place_keeps_the_read_time()
     {

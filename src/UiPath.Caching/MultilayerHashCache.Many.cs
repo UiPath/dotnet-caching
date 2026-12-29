@@ -159,6 +159,7 @@ internal sealed partial class MultilayerHashCache
         var entries = new (InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[folded.Count];
         var keys = new CacheKey[folded.Count];
         var entryCount = 0;
+        var lapsed = expiration <= _clock.GetUtcNow();
         foreach (var (key, values, setOption) in folded)
         {
             if (values is null)
@@ -167,7 +168,7 @@ internal sealed partial class MultilayerHashCache
                 continue;
             }
 
-            var entryOptions = _entryBuilder.BuildEntryOptions<T>(key, expiration, setOption, token) with { Partial = setOption == HashCacheSetOption.HashReplace };
+            var entryOptions = _entryBuilder.BuildEntryOptions<T>(key, expiration, setOption, token) with { Partial = setOption == HashCacheSetOption.HashReplace, Lapsed = lapsed };
             entryOptions.Metadata = options.Metadata;
             keys[entryCount] = key;
             entries[entryCount++] = (entryOptions, values);

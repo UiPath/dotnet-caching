@@ -113,9 +113,9 @@ internal sealed partial class MultilayerHashCache
 
         public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause)
         {
-            if (cause == EventCause.None && options.Expiration <= cache._clock.GetUtcNow())
+            if (options.Lapsed)
             {
-                // The write ended as a delete: a peer that keeps its copy on a set would serve the old hash until it has read Redis.
+                // A peer that keeps its copy on a set would serve the old hash until it has read Redis.
                 return cache._eventPublisher.CacheRemovedAsync(options, typeof(T));
             }
 
