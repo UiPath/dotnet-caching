@@ -25,7 +25,8 @@ internal sealed partial class MultilayerCache
         token.ThrowIfCancellationRequested();
 
         // Read before the scan: a write still queued, or kept for replay, can reach the shared tier at any time after it, with no local copy left to name it.
-        string[] held = [.. _background.PendingKeys(), .. _replay?.Keys ?? []];
+        // The keys being generated are removed too, so none of their values is stored after the clear.
+        string[] held = [.. _background.PendingKeys(), .. _replay?.Keys ?? [], .. _background.FillingKeys()];
         var removed = true;
         if (scanning is not null)
         {

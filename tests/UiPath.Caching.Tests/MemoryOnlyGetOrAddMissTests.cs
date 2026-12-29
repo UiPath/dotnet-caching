@@ -122,7 +122,7 @@ public class MemoryOnlyGetOrAddMissTests
 
     [Theory]
     [MemberData(nameof(Shapes))]
-    public async Task A_set_while_the_generator_runs_is_replaced_by_the_generated_value(string shape)
+    public async Task A_set_while_the_generator_runs_keeps_the_set_value(string shape)
     {
         using var cache = InMemoryMultilayer.Cache(clock: Clock);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -140,12 +140,12 @@ public class MemoryOnlyGetOrAddMissTests
         release.SetResult("generated");
 
         (await call).Should().Be("generated");
-        (await cache.GetAsync<string>("k", Ct)).Should().Be("generated");
+        (await cache.GetAsync<string>("k", Ct)).Should().Be("written");
     }
 
     [Theory]
     [MemberData(nameof(Shapes))]
-    public async Task A_remove_while_the_generator_runs_is_followed_by_the_generated_value(string shape)
+    public async Task A_remove_while_the_generator_runs_keeps_the_generated_value_out(string shape)
     {
         using var cache = InMemoryMultilayer.Cache(clock: Clock);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,7 +162,7 @@ public class MemoryOnlyGetOrAddMissTests
         release.SetResult("generated");
 
         (await call).Should().Be("generated");
-        (await cache.GetAsync<string>("k", Ct)).Should().Be("generated");
+        (await cache.GetAsync<string>("k", Ct)).Should().BeNull();
     }
 
     [Theory]

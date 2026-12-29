@@ -499,6 +499,8 @@ internal sealed partial class MultilayerCache
         {
             if (!_sharedInner)
             {
+                NoteElapsedRefresh(cacheEntryOptions.CacheKey.Name, cacheEntryOptions.Expiration, policy);
+
                 // No tier below to extend: the peers are told, then the held entry is moved in place.
                 var published = await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
                 if (!(published && _extendsLocalEntries))

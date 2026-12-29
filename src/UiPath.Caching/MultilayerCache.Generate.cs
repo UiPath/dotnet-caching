@@ -249,7 +249,7 @@ internal sealed partial class MultilayerCache
         // With no inner tier the store is a local write: it is made here, so the frame that awaits the inner tier is not entered.
         if (localOnly && (ret is not null || _multiLayerCacheOptions.CacheNullValues) && !scope.IsAbandoned && !GetInnerCacheDisconnected())
         {
-            RecordLateWrite(KeepGeneratedLocally(cacheEntryOptions, ret, policy, entry));
+            RecordLateWrite(Layered<T>().KeepGenerated(cacheEntryOptions, ret, false, policy, scope.Fill, entry) == true);
             return new(entry);
         }
 
@@ -318,9 +318,9 @@ internal sealed partial class MultilayerCache
 
         // A tier whose read just failed is written no more than a disconnected one: the value is kept locally for the disconnected cap, and the next read after it asks the tier again.
         disconnected = GetInnerCacheDisconnected() || scope.InnerUnconfirmed;
-        if (localOnly && !disconnected)
+        if (localOnly || !_sharedInner)
         {
-            RecordLateWrite(KeepGeneratedLocally(options, value, policy, entry));
+            RecordLateWrite(Layered<T>().KeepGenerated(options, value, disconnected, policy, scope.Fill, entry) == true);
             return false;
         }
 
@@ -345,20 +345,6 @@ internal sealed partial class MultilayerCache
         InLateStore
             ? StoreLateAndAnnounceAsync(store, value, disconnected, policy, entry)
             : Layered<T>().InternalSetAsync(store, value, disconnected, policy, keepRefused: true, entry);
-
-    /// <summary>Keeps a generated value as a written one is kept, for the connected lifetime; a failure is logged and the caller still gets the value.</summary>
-    private bool KeepGeneratedLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry)
-    {
-        try
-        {
-            return ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy));
-        }
-        catch (Exception ex)
-        {
-            LogInnerCacheSetError(ex, Logged(options, typeof(T)));
-            return false;
-        }
-    }
 
     /// <summary>The probe a key overload, or a span key the local tier could not look up, has not made yet; true on a found entry.</summary>
     private bool ProbeMemoryOnly<T>(CacheKey cacheKey, CancellationToken token, out T? value, out bool missed)

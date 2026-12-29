@@ -293,7 +293,11 @@ internal sealed partial class MultilayerHashCache
                 var innerCacheDisconnected = GetInnerCacheDisconnected();
                 // The starter's token, unless it cancelled while callers that joined still wait for the value: then the run's, which outlives it.
                 var store = cacheEntryOptions.Token.IsCancellationRequested && !scope.IsAbandoned ? cacheEntryOptions with { Token = scope.Token } : cacheEntryOptions;
-                if (!innerCacheDisconnected && !_background.FillIntact(cacheEntryOptions.CacheKey.Name, fill))
+                if (!_sharedInner)
+                {
+                    Layered<T>().KeepGenerated(store, ret ?? Empty<T>(), innerCacheDisconnected, policy, fill);
+                }
+                else if (!innerCacheDisconnected && !_background.FillIntact(cacheEntryOptions.CacheKey.Name, fill))
                 {
                     // Written or removed since the generator started, so this hash may be older than what it left: neither stored nor kept.
                     _background.FillSuperseded();

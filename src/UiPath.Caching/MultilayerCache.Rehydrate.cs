@@ -128,16 +128,24 @@ internal sealed partial class MultilayerCache
             return;
         }
 
-        var produced = await generator(rehydrateStates, token).ConfigureAwait(false);
-
-        var (freshExpiration, anchor) = rehydrate.Fresh(this, duration, rehydrateJitter);
-        var groups = GroupRehydratedAt<T, TState>(produced, rehydrateStates, byState, freshExpiration);
-        if (groups.Count == 0)
+        var watched = BeginRehydrateFill(rehydrateStates, byState);
+        try
         {
-            return;
-        }
+            var produced = await generator(rehydrateStates, token).ConfigureAwait(false);
 
-        await WriteRehydrateGroupsAsync(groups, freshExpiration, anchor, rehydrate, policy, token).ConfigureAwait(false);
+            var (freshExpiration, anchor) = rehydrate.Fresh(this, duration, rehydrateJitter);
+            var groups = GroupRehydratedAt<T, TState>(produced, rehydrateStates, byState, freshExpiration);
+            if (groups.Count == 0)
+            {
+                return;
+            }
+
+            await WriteRehydrateGroupsAsync(groups, freshExpiration, anchor, rehydrate, policy, watched, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndBatchFill(watched);
+        }
     }
 
     /// <summary>Keeps the inner copies another node already refreshed and returns the states still to generate: those not fresh, not kept, or all of them when the read fails.</summary>
@@ -251,6 +259,7 @@ internal sealed partial class MultilayerCache
         WriteAnchor anchor,
         TRehydrate rehydrate,
         CachePolicy policy,
+        Dictionary<string, long> watched,
         CancellationToken token)
         where TRehydrate : struct, IRehydrateWrite
     {
@@ -259,7 +268,9 @@ internal sealed partial class MultilayerCache
         foreach (var (expiration, group) in groups)
         {
             var entries = group.ConvertAll(e => e.Entry);
-            var (written, kept) = await rehydrate.SetAsync(this, entries.ToArray(), expiration == freshExpiration ? anchor : default, innerCacheDisconnected, policy, token).ConfigureAwait(false);
+            var (written, kept) = !_sharedInner
+                ? (true, KeepBatch(entries, watched, innerCacheDisconnected, policy))
+                : await rehydrate.SetAsync(this, entries.ToArray(), expiration == freshExpiration ? anchor : default, innerCacheDisconnected, policy, token).ConfigureAwait(false);
 
             // Written before the events, so a node they wake reads the new value; announced even when the write reports
             // failure, since across Redis Cluster slots it can have written some keys.

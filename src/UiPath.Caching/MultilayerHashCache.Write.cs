@@ -169,6 +169,8 @@ internal sealed partial class MultilayerHashCache
         {
             if (!_sharedInner)
             {
+                NoteElapsedRefresh(cacheEntryOptions.CacheKey.Name, cacheEntryOptions.Expiration, policy);
+
                 // No tier below to extend: the peers are told, then the held entry is moved in place. New metadata needs a new entry.
                 var published = await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
                 return published && _extendsLocalEntries && options.Metadata is null && ExtendLocal(cacheEntryOptions, policy);

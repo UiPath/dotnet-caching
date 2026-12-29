@@ -259,7 +259,7 @@ public sealed class MultilayerCacheConditionalRefreshFailSafeTests : IDisposable
         _contexts.Should().HaveCount(2);
         _contexts[0].HasPreviousValue.Should().BeTrue();
         _contexts[1].HasPreviousValue.Should().BeFalse();
-        (await _cache.GetAsync<string>(Key, FailSafe, Ct)).Should().Be("v2");
+        (await _cache.GetAsync<string>(Key, FailSafe, Ct)).Should().BeNull("the key was removed during the call, as over a shared tier");
         NotModifiedEvents.Should().ContainSingle();
     }
 

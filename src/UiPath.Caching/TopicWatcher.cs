@@ -16,6 +16,9 @@ internal sealed class TopicWatcher(ITopicWatcherOwner owner, TopicKey topic) : I
 
     public bool Failed => _failed;
 
+    /// <summary>The subscription was made, or could not be: no caller is still attaching it.</summary>
+    public bool Settled => _failed || Volatile.Read(ref _subscription) is not null || Volatile.Read(ref _ended) != 0;
+
     /// <summary>Subscribed, or failed too recently to try again.</summary>
     public bool Covers(TimeProvider clock, TimeSpan retryDelay) => !_failed || clock.GetElapsedTime(Volatile.Read(ref _failedAt)) < retryDelay;
 

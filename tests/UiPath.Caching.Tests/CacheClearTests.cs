@@ -210,6 +210,33 @@ public sealed class CacheClearTests : IDisposable
         await ShouldHaveNoCopyAsync(onB);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_clear_stops_the_generators_that_run_on_its_node(bool layered, bool backgroundWrite)
+    {
+        var peers = Cluster();
+        // No event reaches the node itself.
+        peers.AutoDeliver = false;
+        var node = peers.Add("a", clock: _clock, localClock: _clock, shared: layered);
+        var policy = new CachePolicy { BackgroundDistributedWrite = backgroundWrite };
+        var (roles, neighbour) = (new Cache<Item>(node.Cache, Prefix("roles"), policy), new Cache<Item>(node.Cache, Prefix("rolesx"), policy));
+        var release = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = roles.GetOrAddAsync("a", _ => release.Task, token: Ct).AsTask();
+        var kept = neighbour.GetOrAddAsync("a", _ => release.Task, token: Ct).AsTask();
+
+        await roles.ClearAsync(Ct);
+        release.SetResult(new Item(1));
+
+        (await stopped).Should().Be(new Item(1));
+        (await kept).Should().Be(new Item(1));
+        await node.Settled();
+        (await roles.GetAsync("a", Ct)).Should().BeNull();
+        (await neighbour.GetAsync("a", Ct)).Should().Be(new Item(1), "the clear is of another prefix");
+        peers.Store.Values.Keys.Should().NotContain("roles:a").And.HaveCount(layered ? 1 : 0);
+    }
+
     [Fact]
     public async Task A_clear_removes_in_pages_of_500()
     {
