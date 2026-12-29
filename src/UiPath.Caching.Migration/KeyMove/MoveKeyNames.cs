@@ -48,6 +48,9 @@ internal sealed class MoveKeyNames
     /// <summary>The one slot a tagged connector prefix puts every key of the application in, on a cluster; null otherwise.</summary>
     public int? PrefixSlot => _prefixSlot;
 
+    /// <summary>The record that shows whether the server lost writes; one per server, in the slot of the state and the controls under a tagged prefix.</summary>
+    public RedisKey Mark => MarkOf(LibraryPrefix);
+
     public bool NeedsContractSlotIndex => Cluster && !_prefixSlot.HasValue;
 
     public int FixedContractSlot => _prefixSlot ?? 0;
@@ -310,6 +313,8 @@ internal sealed class MoveKeyNames
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
 
     public string ReplicaMode(string app, string kind) => $"{Claim(app)}:replicas:{kind}";
+
+    internal static string MarkOf(string libraryPrefix) => $"{libraryPrefix}{Keyspace}:mark";
 
     internal static bool IsNonce(ReadOnlySpan<char> hex)
     {

@@ -142,6 +142,9 @@ internal sealed record InstanceKeyRegistration(
         return MoveKeyNames.IsValidName(group) && ClaimGrammar.ValidGroup(group);
     }
 
+    /// <summary>Whether the key is the mark of a server, which belongs to no group and counts as a claim record.</summary>
+    public static bool IsMark(string library, string logical, RedisType type) => type == RedisType.Hash && logical == MoveKeyNames.MarkOf(library);
+
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
     public static string? LeaderGroup(string library, string logical) => TaggedGroup(library, logical, "}:lead");
@@ -600,7 +603,7 @@ internal sealed record InstanceKeyRegistration(
 
     // Every classification path asks whether a stream name is the library's here, so the allowance, the unclaimed check and the inventory agree.
     private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type) =>
-        ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, StreamNamesOwned?.Invoke() ?? true, side.IsDestination);
+        IsMark(side.LibraryPrefix, key, type) ? InstanceKeyClass.Claim : ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, StreamNamesOwned?.Invoke() ?? true, side.IsDestination);
 
     private InstanceKeyClass? ClassifyReserved(InstanceSide side, string key, RedisType type)
     {

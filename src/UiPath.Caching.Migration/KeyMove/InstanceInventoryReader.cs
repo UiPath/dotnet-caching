@@ -332,6 +332,7 @@ internal sealed class InstanceInventoryReader(
     }
 
     private bool IsDestinationClaimControl(string key, RedisType type) =>
+        InstanceKeyRegistration.IsMark(side.LibraryPrefix, key, type) ||
         (key == destinationClaimKey && type == RedisType.Hash) ||
         (destinationClaimKey is not null && type == RedisType.String &&
             (key == destinationClaimKey + ":gen:src" || key == destinationClaimKey + ":gen:dst" ||

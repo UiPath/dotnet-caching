@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -40,6 +41,24 @@ public class MoveKeyNamesTests
         names.InstanceMarkedKey(marker).Should().Be(data);
         names.InstanceMarkedKey(records.Effect.Tokens.ToString()).Should().BeNull();
         names.InstanceMarkedKey(marker.Replace(":key:", ":key:x", StringComparison.Ordinal)).Should().Be(cluster ? null : "x" + data, "a name of another slot does not round trip");
+    }
+
+    [Theory]
+    [InlineData("{shard}:", true)]
+    [InlineData("app:{shard}:", true)]
+    [InlineData("app:", false)]
+    [InlineData("", false)]
+    public void The_mark_shares_one_slot_with_the_state_and_the_controls_when_the_prefix_has_a_tag(string prefix, bool cluster)
+    {
+        var names = new MoveKeyNames(prefix, "lib:", cluster);
+
+        names.Mark.ToString().Should().Be("lib:mg:mark");
+        ReservedKeys.IsReserved("lib:", names.Mark.ToString()).Should().BeTrue("no registration and no dry run may take it for a data key");
+        if (cluster)
+        {
+            RedisKey[] keys = [names.Mark, names.State(Group), names.State("other"), names.Control(Group, 77), names.Control("other", 5), names.Claim("app")];
+            keys.Select(key => names.SlotOf(key.ToString())).Distinct().Should().Equal(HashSlot.Of(prefix));
+        }
     }
 
     [Theory]
