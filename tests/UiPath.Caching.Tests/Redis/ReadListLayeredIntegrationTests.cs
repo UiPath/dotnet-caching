@@ -140,7 +140,7 @@ public class ReadListLayeredIntegrationTests(RedisContainerFixture fixture)
                 b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                 b.AddRedis(o => o.FormatNegotiation.Mode = FormatNegotiationMode.Force);
                 b.AddValueSerializer("fast", _serializer.FormatIds, _ => _serializer);
-                b.AddInMemoryRedis(_ => { });
+                b.AddInMemoryRedis(o => o.PeerFieldUpdates = versioned);
                 if (versioned)
                 {
                     b.AddBroadcast();

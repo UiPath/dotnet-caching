@@ -49,12 +49,12 @@ public sealed class InnerTierTests
     }
 
     [Fact]
-    public void Versioned_writes_are_on_by_default_and_stop_with_peer_field_updates_off()
+    public void Versioned_writes_are_off_by_default_and_start_with_peer_field_updates_on()
     {
         var cache = FullFeatured();
 
-        InnerTier.For(cache, new InMemoryRedisCacheOptions()).Versioned.Should().BeSameAs(cache);
-        InnerTier.For(cache, new InMemoryRedisCacheOptions { PeerFieldUpdates = false }).Versioned.Should().BeNull();
+        InnerTier.For(cache, new InMemoryRedisCacheOptions()).Versioned.Should().BeNull();
+        InnerTier.For(cache, new InMemoryRedisCacheOptions { PeerFieldUpdates = true }).Versioned.Should().BeSameAs(cache);
         InnerTier.For(cache).Versioned.Should().BeNull();
     }
 
