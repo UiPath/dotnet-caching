@@ -268,9 +268,10 @@ internal sealed partial class MultilayerCache
         foreach (var (expiration, group) in groups)
         {
             var entries = group.ConvertAll(e => e.Entry);
+            var groupAnchor = expiration == freshExpiration ? anchor : default;
             var (written, kept) = !_sharedInner
                 ? (true, KeepBatch(entries, watched, innerCacheDisconnected, policy))
-                : await rehydrate.SetAsync(this, entries.ToArray(), expiration == freshExpiration ? anchor : default, innerCacheDisconnected, policy, token).ConfigureAwait(false);
+                : await rehydrate.SetAsync(this, entries.ToArray(), groupAnchor, innerCacheDisconnected, policy, token).ConfigureAwait(false);
 
             // Written before the events, so a node they wake reads the new value; announced even when the write reports
             // failure, since across Redis Cluster slots it can have written some keys.

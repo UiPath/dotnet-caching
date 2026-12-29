@@ -110,11 +110,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             SharedTier = _innerTier.IsShared,
         };
-        if (redisOptions?.RepeatInvalidationAfter is { } repeatAfter && repeatAfter > TimeSpan.Zero)
-        {
-            _repeats = new RepeatInvalidations(clock, repeatAfter, RemoveRepeated);
-        }
-
+        _repeats = RepeatsFor(redisOptions, clock);
         BatchChunkSize = Math.Max(1, redisOptions?.BatchChunkSize ?? InMemoryRedisCacheOptions.DefaultBatchChunkSize);
         BatchConcurrentChunks = Math.Max(1, redisOptions?.BatchConcurrentChunks ?? InMemoryRedisCacheOptions.DefaultBatchConcurrentChunks);
         BatchTopicInvalidationThreshold = redisOptions?.BatchTopicInvalidationThreshold;
@@ -850,6 +846,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
         created.Dispose();
         return won;
     }
+
+    private RepeatInvalidations? RepeatsFor(InMemoryRedisCacheOptions? options, TimeProvider clock) =>
+        options?.RepeatInvalidationAfter is { } after && after > TimeSpan.Zero ? new RepeatInvalidations(clock, after, RemoveRepeated) : null;
 
     private IConnectionState GetConnectionMonitor(params object?[] connectionStates)
     {

@@ -686,6 +686,7 @@ UiPath.Caching.MemoryCacheFactory+SystemClockAdapter	get_UtcNow
 redis	UiPath.Caching.InMemoryRedisCacheOptions	get_SizeProvider
 UiPath.Caching.MultilayerCacheBase	BoundedTimeout
 UiPath.Caching.InnerTier	get_Connection	get_IsShared
+UiPath.Caching.MultilayerCacheBase	RepeatsFor
 UiPath.Caching.MultilayerCacheBase	GetConnectionMonitor
 UiPath.Caching.BackgroundWrites	.ctor
 UiPath.Caching.FillWatches	.ctor	CreateShards

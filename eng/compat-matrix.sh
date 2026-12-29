@@ -96,7 +96,7 @@ for entry in "${servers[@]}"; do
 
   ready=0
   for _ in $(seq 1 60); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port" && printf 'PING\r\n' >&3 && timeout 1 head -c 5 <&3 | grep -q PONG) 2>/dev/null; then
+    if bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "PING\r\n" >&3 && timeout 1 head -c 5 <&3 | grep -q PONG' ping "$port" 2>/dev/null; then
       ready=1; break
     fi
     sleep 1
