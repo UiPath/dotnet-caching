@@ -46,6 +46,8 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public bool NoOrigin => _cache.NoOrigin;
 
+    public bool ReadsMany => InstanceAdmission.ReadState(_runtime.State(_group)) is { } state && InstanceWritePrograms.PlainSide(state) is not null;
+
     internal InstanceMoveCacheRequirements Requirements => _cache;
 
     // A read that finds the node behind the move, at a gate that lags its state or a witness under a newer identity, catches up once and reads again.
@@ -96,6 +98,36 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         {
             return PathRead<T>.Of(ReadOutcome.Unavailable);
         }
+    }
+
+    // Only where one server answers alone. A node behind the move answers null too: the single reads catch it up.
+    public async ValueTask<PathRead<T>[]?> TryReadManyAsync(string[] keys, CancellationToken cancellationToken)
+    {
+        var view = _runtime.State(_group);
+        if (_refused.Holds(view))
+        {
+            return null;
+        }
+
+        using var admission = _runtime.AdmitRead(_group);
+        if (admission is null || InstanceWritePrograms.PlainSide(_refused.ReadUnder(view, admission.State)) is not { } side)
+        {
+            return null;
+        }
+
+        var breaker = side == RecordSide.Src ? _runtime.Breaker : null;
+        if (breaker?.Admits() == false)
+        {
+            return null;
+        }
+
+        var reads = new PathRead<T>[keys.Length];
+        if (!await ReadPlainManyAsync(side, [.. keys.Select(_standardKey)], reads).ConfigureAwait(false))
+        {
+            breaker?.Failed();
+        }
+
+        return reads;
     }
 
     public bool TryEnterOrigin(out bool counted)
@@ -237,6 +269,48 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             breaker?.Failed();
             throw;
         }
+    }
+
+    // One command per slot of a cluster, one in all elsewhere. False when the side did not answer one of them.
+    private async Task<bool> ReadPlainManyAsync(RecordSide side, string[] logical, PathRead<T>[] reads)
+    {
+        var witness = _runtime.Witness;
+        var scripts = witness.ScriptsOf(side);
+        if (witness.SlotGroups(side, logical) is not { } groups)
+        {
+            return await ReadSlotAsync(scripts, logical, null, reads).ConfigureAwait(false);
+        }
+
+        var answered = await Task.WhenAll(groups.Select(group => ReadSlotAsync(scripts, logical, group, reads))).ConfigureAwait(false);
+        return !answered.Contains(false);
+    }
+
+    // The keys at the given positions, or all of them. A command that fails leaves its own keys with no answer; false when the side counts as down for it, as a single read counts it.
+    private async Task<bool> ReadSlotAsync(MoveScripts scripts, string[] logical, int[]? positions, PathRead<T>[] reads)
+    {
+        var data = new RedisKey[positions?.Length ?? logical.Length];
+        for (var i = 0; i < data.Length; i++)
+        {
+            data[i] = logical[positions?[i] ?? i];
+        }
+
+        RedisValue[]? values = null;
+        var answered = true;
+        try
+        {
+            values = await scripts.PlainGetManyAsync(data).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            answered = ex is not (RedisConnectionException or TimeoutException);
+        }
+
+        for (var i = 0; i < data.Length; i++)
+        {
+            reads[positions?[i] ?? i] = values is null ? PathRead<T>.Of(ReadOutcome.Unavailable) : Interpret(values[i]);
+        }
+
+        return answered;
     }
 
     // A source the breaker does not admit: a miss for a cache with an origin, whose loads are capped, and no answer for one without.

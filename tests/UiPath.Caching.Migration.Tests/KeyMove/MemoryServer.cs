@@ -1,0 +1,78 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using StackExchange.Redis;
+using UiPath.Caching.Tests.Redis;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+// One server held in memory, for a client that needs only the plain commands of a one-copy state. It records each command, and refuses one it does not know and a read that may go to a replica.
+internal sealed class MemoryServer
+{
+    private readonly ConcurrentDictionary<RedisKey, RedisValue> _data = [];
+    private readonly ConcurrentQueue<string> _commands = [];
+
+    // Each command as "MGET key key", in the order it was sent.
+    public IReadOnlyList<string> Commands => [.. _commands];
+
+    // The identity every control record of the server holds.
+    public RedisValue ControlId { get; set; }
+
+    // Runs after a read took its values and before it answers; a read it throws from fails with that error.
+    public Func<RedisKey[], Task> Answering { get; set; } = _ => Task.CompletedTask;
+
+    // What a write fails with; null while writes work.
+    public Exception? WriteFails { get; set; }
+
+    public RedisValue this[string key]
+    {
+        get => _data.GetValueOrDefault(key);
+        set => _data[key] = value;
+    }
+
+    // A database on a connection of its own.
+    public IDatabase Connect() => InterceptingProxy.Wrap(InstanceMoveRuntimeStub.Database<InstanceMoveRuntimeStub.Inert>(), Answer);
+
+    public int Count(string command) => _commands.Count(sent => sent.StartsWith(command + " ", StringComparison.Ordinal));
+
+    public void Forget() => _commands.Clear();
+
+    private object? Answer(MethodInfo method, object?[] args) => (method.Name, args.FirstOrDefault()) switch
+    {
+        (nameof(IDatabase.StringGetAsync), RedisKey key) => GetAsync(key, args),
+        (nameof(IDatabase.StringGetAsync), RedisKey[] keys) => GetManyAsync(keys, args),
+        (nameof(IDatabase.HashGetAsync), RedisKey) => Task.FromResult(ControlId),
+        (nameof(IDatabase.StringSetAsync), RedisKey key) => Changed("SET", key, (RedisValue)args[1]!),
+        (nameof(IDatabase.KeyDeleteAsync), RedisKey key) => Changed("DEL", key, RedisValue.Null),
+        ($"get_{nameof(IDatabase.Multiplexer)}", _) => InterceptingProxy.Proceed,
+        _ => throw new NotSupportedException($"The server in memory has no {method.Name}."),
+    };
+
+    private async Task<RedisValue> GetAsync(RedisKey key, object?[] args)
+    {
+        var values = await ReadAsync("GET", [key], args);
+        return values[0];
+    }
+
+    private Task<RedisValue[]> GetManyAsync(RedisKey[] keys, object?[] args) => ReadAsync("MGET", keys, args);
+
+    private async Task<RedisValue[]> ReadAsync(string command, RedisKey[] keys, object?[] args)
+    {
+        args.Should().Contain(CommandFlags.DemandMaster);
+        _commands.Enqueue($"{command} {string.Join(' ', keys)}");
+        RedisValue[] values = [.. keys.Select(key => _data.GetValueOrDefault(key))];
+        await Answering(keys);
+        return values;
+    }
+
+    private Task<bool> Changed(string command, RedisKey key, RedisValue value)
+    {
+        _commands.Enqueue($"{command} {key}");
+        if (WriteFails is { } failure)
+        {
+            return Task.FromException<bool>(failure);
+        }
+
+        _data[key] = value;
+        return Task.FromResult(true);
+    }
+}
