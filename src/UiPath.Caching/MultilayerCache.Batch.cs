@@ -44,33 +44,6 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>Waits for the runs this call joined; the indexes whose run was given up come back for another try.</summary>
-    private static async ValueTask<List<int>> AwaitJoinedAsync<T>(List<BatchJoin<T>> joined, CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] result)
-    {
-        var abandoned = new List<int>();
-        try
-        {
-            foreach (var (index, _, run) in joined)
-            {
-                try
-                {
-                    result[index] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[index].CacheKey, await run.ConfigureAwait(false));
-                }
-                catch (InFlightAbandonedException)
-                {
-                    abandoned.Add(index);
-                }
-            }
-        }
-        catch (Exception)
-        {
-            WithdrawAll(joined);
-            throw;
-        }
-
-        return abandoned;
-    }
-
     private static void EndOwned(List<BatchRun> owned, Exception failure)
     {
         foreach (var run in owned)
@@ -249,7 +222,7 @@ internal sealed partial class MultilayerCache
 
         var bound = BindBatch(argument, generator);
         var resolved = SharesRuns(policy.Lock)
-            ? await RunBatchSharedAsync(missOptions, missStates, missProbe, bound, policy, seen, store, token).ConfigureAwait(false)
+            ? await RunBatchSharedAsync(missOptions, missStates, missProbe, bound, policy, seen, store, default, token).ConfigureAwait(false)
             : await RunBatchGuardedAsync(missOptions, missStates, missProbe, bound, policy, store, token).ConfigureAwait(false);
 
         for (var i = 0; i < missIndices.Count; i++)
@@ -291,6 +264,7 @@ internal sealed partial class MultilayerCache
         CachePolicy policy,
         long seen,
         TInner store,
+        CancelledLoadRetry retry,
         CancellationToken token)
         where TState : notnull
         where TInner : struct, IInnerWriter
@@ -319,13 +293,47 @@ internal sealed partial class MultilayerCache
             throw;
         }
 
-        var abandoned = await AwaitJoinedAsync(joined, missOptions, result).ConfigureAwait(false);
-        if (abandoned.Count > 0)
+        var (again, cancelled) = await AwaitJoinedAsync(joined, missOptions, result, retry, token).ConfigureAwait(false);
+        if (again.Count > 0)
         {
-            await RetryAbandonedAsync(abandoned, missOptions, missStates, generator, policy, result, store, token).ConfigureAwait(false);
+            // One try for the call, however many of its keys were cancelled in this round.
+            await RetryJoinedAsync(again, missOptions, missStates, generator, policy, result, store, cancelled ? retry.Next() : retry, token).ConfigureAwait(false);
         }
 
         return result;
+    }
+
+    /// <summary>Waits for the runs this call joined; the indexes whose run was given up, or ended cancelled and <paramref name="retry"/> allows another, come back for another try, with whether a cancelled one is among them.</summary>
+    private async ValueTask<(List<int> Again, bool Cancelled)> AwaitJoinedAsync<T>(List<BatchJoin<T>> joined, CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] result, CancelledLoadRetry retry, CancellationToken token)
+    {
+        var again = new List<int>();
+        var cancelled = false;
+        try
+        {
+            foreach (var (index, _, run) in joined)
+            {
+                try
+                {
+                    result[index] = new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[index].CacheKey, await run.ConfigureAwait(false));
+                }
+                catch (InFlightAbandonedException)
+                {
+                    again.Add(index);
+                }
+                catch (Exception ex) when (!Disposed && retry.Allows(ex, token))
+                {
+                    again.Add(index);
+                    cancelled = true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            WithdrawAll(joined);
+            throw;
+        }
+
+        return (again, cancelled);
     }
 
     private void ReserveBatchKeys<T>(CacheEntryOptions[] missOptions, KeyValuePair<CacheKey, ICacheEntry<T?>>[] probe, List<BatchRun> owned, List<BatchJoin<T>> joined, CancellationToken token)
@@ -376,25 +384,26 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private async ValueTask RetryAbandonedAsync<T, TState, TInner>(
-        List<int> abandoned,
+    private async ValueTask RetryJoinedAsync<T, TState, TInner>(
+        List<int> again,
         CacheEntryOptions[] missOptions,
         TState[] missStates,
         Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator,
         CachePolicy policy,
         KeyValuePair<CacheKey, ICacheEntry<T?>>[] result,
         TInner store,
+        CancelledLoadRetry retry,
         CancellationToken token)
         where TState : notnull
         where TInner : struct, IInnerWriter
     {
-        var retryOptions = abandoned.Select(i => missOptions[i]).ToArray();
+        var retryOptions = again.Select(i => missOptions[i]).ToArray();
         var freshSeen = _localMemorySetter.Writes;
         var fresh = await GetCacheEntriesInnerAsync<T>(retryOptions, policy, token).ConfigureAwait(false);
-        var again = await RunBatchSharedAsync(retryOptions, [.. abandoned.Select(i => missStates[i])], fresh, generator, policy, freshSeen, store, token).ConfigureAwait(false);
-        for (var i = 0; i < abandoned.Count; i++)
+        var resolved = await RunBatchSharedAsync(retryOptions, [.. again.Select(i => missStates[i])], fresh, generator, policy, freshSeen, store, retry, token).ConfigureAwait(false);
+        for (var i = 0; i < again.Count; i++)
         {
-            result[abandoned[i]] = again[i];
+            result[again[i]] = resolved[i];
         }
     }
 

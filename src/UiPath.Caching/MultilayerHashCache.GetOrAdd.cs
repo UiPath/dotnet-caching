@@ -255,7 +255,7 @@ internal sealed partial class MultilayerHashCache
 
     /// <summary>Takes the key's run before anything else and runs the generator inline in the caller that took it: a caller that arrives meanwhile joins the run at once; only the caller that runs it takes the distributed lock, if one is enabled.</summary>
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> RunFirstAsync<T>(InternalHashCacheEntryOptions options, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, CachePolicy policy, long seen, CancellationToken token) =>
-        (ICacheEntry<IDictionary<string, T?>>)(await _generations.RunAsync(
+        (ICacheEntry<IDictionary<string, T?>>)(await _generations.RunOrRetryAsync(
             new InFlightKey(options.CacheKey.Name, typeof(T), null, null),
             (Cache: this, Options: options, Generator: generator, Policy: policy, Seen: seen),
             static (state, run) =>
