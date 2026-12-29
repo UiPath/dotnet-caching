@@ -53,8 +53,10 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
     [Theory]
     [InlineData(true, 288)]
     [InlineData(false, 950)]
-    public async Task BatchHit(bool library, int budget)
+    [InlineData(true, 288, false)]
+    public async Task BatchHit(bool library, int budget, bool topics = true)
     {
+        Bus.Off = !topics;
         var node = NewCache(library);
         node.LibraryBackend.UsesPlainBatch = node.LibraryBackend.StoresBatchLoads = true;
         ICache<Item> cache = node.Cache;

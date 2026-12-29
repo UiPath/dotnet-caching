@@ -191,14 +191,14 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         await HearAsync(node);
         await node.Core.DrainAsync().WaitAsync(Ct);
 
-        Stored("k").Should().BeNull();
+        Stored("k").Should().Be(heardWhileLoading ? New : null, "only a value that was stored over the write is taken back, and the write with it");
     }
 
     [Theory]
     [InlineData(64)]
     [InlineData(65)]
     [InlineData(200)]
-    public async Task A_change_heard_while_a_batch_loads_takes_back_its_key_alone(int count)
+    public async Task A_change_heard_while_a_batch_loads_leaves_out_its_key_alone(int count)
     {
         var (node, peer) = LatePair();
         node.LibraryBackend.UsesPlainBatch = node.LibraryBackend.StoresBatchLoads = true;
@@ -219,7 +219,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
             Ct);
         await node.Core.DrainAsync().WaitAsync(Ct);
 
-        node.LibraryBackend.Removes.Should().Be(2);
+        node.LibraryBackend.Removes.Should().Be(0);
         Stored("k0").Should().BeNull();
         Stored($"k{count - 2}").Should().BeNull();
         Stored("k1").Should().Be(Old);
@@ -286,7 +286,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         });
         await node.Core.DrainAsync().WaitAsync(Ct);
 
-        Stored("k").Should().BeNull();
+        Stored("k").Should().Be(New);
     }
 
     [Fact]

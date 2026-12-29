@@ -68,6 +68,12 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     /// <summary>When set, a batch get-or-add stores what its generator made, and one whose keys are all stored does not run it.</summary>
     public bool StoresBatchLoads { get; set; }
 
+    /// <summary>The Redis key a batch get-or-add stores each key under; null for the key itself.</summary>
+    public Func<string, string>? BatchRedisKey { get; set; }
+
+    /// <summary>The keys that batch get-or-adds stored, in order.</summary>
+    public List<string> BatchStores { get; } = [];
+
     /// <summary>When set, the library batch write throws after it was sent, as a timeout does.</summary>
     public Exception? BatchFails { get; set; }
 
@@ -447,6 +453,8 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
 internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> store) : ILibraryBatch<Item>
 {
+    public string RedisKeyOf(string key) => owner.BatchRedisKey?.Invoke(key) ?? key;
+
     public ValueTask<KeyValuePair<string, Item?>[]> GetAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         owner.BatchCalls.Add("get");
@@ -499,19 +507,27 @@ internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> stor
         owner.LastBatchExpiry = expiry;
         if (owner.StoresBatchLoads)
         {
-            return AllStored(entries) ?? await LoadAsync(entries, generator, cancellationToken);
+            if (owner.BatchFails is { } failure)
+            {
+                throw failure;
+            }
+
+            var keyed = owner.BatchRedisKey is null ? entries : Array.ConvertAll(entries, entry => new KeyValuePair<string, TState>(RedisKeyOf(entry.Key), entry.Value));
+            return AllStored(keyed) ?? await LoadAsync(keyed, generator, cancellationToken);
         }
 
         return await generator([.. entries.Select(e => e.Value)], cancellationToken);
     }
 
-    // As the library's batch does: one key for each state and one state for each key, both the first, and a plain set of what was made for the states it asked for, with no look at what is there by now.
+    // As the library's batch does: one key for each state and one state for each key, both the first, and a plain set of what was made for the states it asked for, with no look at what is there by now. A state that got no answer has no value.
     private async Task<KeyValuePair<TState, Item?>[]> LoadAsync<TState>(KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, Item?>[]>> generator, CancellationToken cancellationToken)
         where TState : notnull
     {
         Dictionary<TState, string> missing;
+        Dictionary<string, Item> found;
         lock (store)
         {
+            found = entries.Select(static entry => entry.Key).Distinct().Where(store.ContainsKey).ToDictionary(static key => key, key => store[key]);
             missing = entries.DistinctBy(static entry => entry.Value).DistinctBy(static entry => entry.Key).Where(entry => !store.ContainsKey(entry.Key)).ToDictionary(static entry => entry.Value, static entry => entry.Key);
         }
 
@@ -519,12 +535,14 @@ internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> stor
         await owner.BeforeSend(owner.InFlight, cancellationToken);
         lock (store)
         {
-            foreach (var (state, value) in made.Where(pair => missing.ContainsKey(pair.Key) && (pair.Value is not null || owner.StoresNull)))
+            var answers = made.Where(pair => missing.ContainsKey(pair.Key)).DistinctBy(static pair => pair.Key).ToDictionary(pair => missing[pair.Key], static pair => pair.Value);
+            foreach (var (key, value) in answers.Where(pair => pair.Value is not null || owner.StoresNull))
             {
-                store[missing[state]] = value!;
+                store[key] = value!;
+                owner.BatchStores.Add(key);
             }
 
-            return [.. entries.DistinctBy(static entry => entry.Value).Select(entry => new KeyValuePair<TState, Item?>(entry.Value, store.GetValueOrDefault(entry.Key)))];
+            return [.. entries.DistinctBy(static entry => entry.Value).Select(entry => new KeyValuePair<TState, Item?>(entry.Value, found.TryGetValue(entry.Key, out var hit) ? hit : answers.GetValueOrDefault(entry.Key)))];
         }
     }
 

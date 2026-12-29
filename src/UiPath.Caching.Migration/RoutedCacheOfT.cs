@@ -1153,7 +1153,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                         return WriteOutcome.NotSent;
                     }
 
-                    announcement.Mark = guard is null && _stored is { } stored ? stored.Mark(key) : 0;
+                    announcement.Mark = guard is null && _batchStored is { } stored ? stored.Mark(key) : 0;
                     return await SendAsync(key, route, arguments, command, state, announcement, fill, cancellationToken).ConfigureAwait(false);
                 }
                 finally
