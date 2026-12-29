@@ -2,8 +2,9 @@ using System.Net;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>The barrier on the master that holds one owner key: it sends the writes and proves on the server that its WAIT ran on the connection that carried them.</summary>
-internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, Func<Task<ReplicaRule>> rule)
+/// <summary>The barrier on the master that holds one owner key: it sends the writes and proves on the server that its WAIT ran on the connection that carried them.
+/// With a mark, its id stands for the replication id, and nothing is asked in a transaction.</summary>
+internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, Func<Task<ReplicaRule>> rule, RedisKey? mark = null)
 {
     private const string ClientCommand = "CLIENT";
     private const string InfoCommand = "INFO";
@@ -15,13 +16,14 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     private static readonly TimeSpan FallbackAsyncTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Lock _proofLock = new();
+    private readonly MarkProof? _marked = mark is { } key ? new MarkProof(database, key) : null;
     private long _failedAt = long.MinValue;
     private int _sawReplicas;
     private TimeSpan? _timeout;
     private Exception? _lastError;
 
-    public ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
-        : this(database, owner, clock, Fixed(replicaFree ? ReplicaRule.ListedOrNone : ReplicaRule.Listed))
+    public ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree, RedisKey? mark = null)
+        : this(database, owner, clock, Fixed(replicaFree ? ReplicaRule.ListedOrNone : ReplicaRule.Listed), mark)
     {
     }
 
@@ -66,7 +68,10 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
     /// <summary>Runs the writes in a transaction on the owner's master and returns once WAIT proves them on a replica, or the retries are spent.</summary>
     public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionNodeList? nodeList = null) =>
-        RunAsync([queueWrites], owner, wayBack, new Tally(), nodeList: nodeList);
+        WriteAndWaitAsync(new KeyedWrite(owner, queueWrites), wayBack, nodeList);
+
+    public Task<BarrierOutcome> WriteAndWaitAsync(KeyedWrite write, bool wayBack, PromotionNodeList? nodeList = null) =>
+        RunAsync([write], owner, wayBack, new Tally(), nodeList: nodeList);
 
     public async Task<DateTimeOffset?> ReadOwnerTimeAsync(CancellationToken cancellationToken)
     {
@@ -86,7 +91,10 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     public Task<bool> ClearWriteDeadlineAsync(RedisKey key) => database.KeyDeleteAsync(key, Pinned);
 
     public Task<BarrierOutcome> WriteFencedAsync(Action<ITransaction> queueWrites, Func<IServer, Task<bool>> verifyOwner) =>
-        RunAsync([queueWrites], owner, wayBack: false, new Tally(), verifyOwner);
+        WriteFencedAsync(new KeyedWrite(owner, queueWrites), verifyOwner);
+
+    public Task<BarrierOutcome> WriteFencedAsync(KeyedWrite write, Func<IServer, Task<bool>> verifyOwner) =>
+        RunAsync([write], owner, wayBack: false, new Tally(), verifyOwner);
 
     /// <summary>Runs several transactions on the owner's master, each carrying keys of one slot, and returns once one WAIT proves all of them on a replica, or the retries are spent.</summary>
     public Task<BarrierOutcome> WriteManyAndWaitAsync(IReadOnlyList<Action<ITransaction>> writes, bool wayBack)
@@ -97,7 +105,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             throw new ArgumentException("At least one transaction is needed.", nameof(writes));
         }
 
-        return RunAsync(writes, owner, wayBack, new Tally());
+        return RunAsync([.. writes.Select(queueWrites => new KeyedWrite(owner, queueWrites))], owner, wayBack, new Tally());
     }
 
     /// <summary>Runs several transactions, each carrying keys of one slot, and returns once every master that holds them proved its part on a replica, or the retries are spent.</summary>
@@ -119,13 +127,13 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         var outcomes = new List<BarrierOutcome>(parts.Count);
         var tallies = new List<Tally>(parts.Count);
         var waitFailed = false;
-        foreach (var (_, key, queues) in parts)
+        foreach (var (_, key, part) in parts)
         {
             var tally = new Tally();
             tallies.Add(tally);
             try
             {
-                outcomes.Add(await RunUnderAsync(read, queues, key, wayBack, tally).ConfigureAwait(false));
+                outcomes.Add(await RunUnderAsync(read, part, key, wayBack, tally).ConfigureAwait(false));
                 waitFailed |= LastWaitFailed;
             }
             catch (Exception ex) when (tallies.Exists(static t => t.Committed))
@@ -201,19 +209,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return (committed, failure, error);
     }
 
-    // INFO proves the master role when ROLE is denied.
-    private static async Task<bool> StillBoundAsync(Target target, Proven sent, Func<Role.Master, bool>? checkRole = null)
-    {
-        var server = target.Server;
-        if (await ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false) is not { } now || now.Proof != sent.Proof)
-        {
-            return false;
-        }
-
-        return target.MasterRole is null ? now.IsMaster : await server.RoleAsync().ConfigureAwait(false) is Role.Master master &&
-            (checkRole is null || checkRole(master));
-    }
-
     private static bool CoversTargets(Role.Master master, IReadOnlyList<System.Net.DnsEndPoint> targets, long offset = 0)
     {
         var acknowledged = master.Replicas.Where(replica => replica.ReplicationOffset >= offset)
@@ -247,7 +242,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         var master = true;
         foreach (var one in sent)
         {
-            if (await ProofOfAsync(one.ClientId, one.Info).ConfigureAwait(false) is not { } proven || (first is { } head && proven.Proof != head.Proof))
+            if (await one.ProofAsync().ConfigureAwait(false) is not { } proven || (first is { } head && proven.Proof != head.Proof))
             {
                 return null;
             }
@@ -269,6 +264,13 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return ConnectionProof.InfoField(text, "run_id:") is { } runId && ConnectionProof.InfoField(text, "master_replid:") is { } replicationId
             ? new Proven(new ConnectionProof((long)await clientId.ConfigureAwait(false), runId, replicationId), ConnectionProof.InfoField(text, "role:") == "master")
             : null;
+    }
+
+    private static Func<Task<Proven?>> QueueProof(ITransaction transaction)
+    {
+        var clientId = transaction.ExecuteAsync(ClientCommand, "ID");
+        var info = transaction.ExecuteAsync(InfoCommand);
+        return () => ProofOfAsync(clientId, info);
     }
 
     private static bool Transient(Exception ex) => ex is RedisException or RedisTimeoutException;
@@ -340,7 +342,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
     }
 
-    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
+    private async Task<BarrierOutcome> RunAsync(IReadOnlyList<KeyedWrite> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
         if (await BeginRunAsync().ConfigureAwait(false) is { } read)
         {
@@ -351,7 +353,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return BarrierOutcome.NotConfirmed;
     }
 
-    private async Task<BarrierOutcome> RunUnderAsync(ReplicaRule read, IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
+    private async Task<BarrierOutcome> RunUnderAsync(ReplicaRule read, IReadOnlyList<KeyedWrite> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
         SetProof(null);
         LastWaitFailed = false;
@@ -403,17 +405,17 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     /// <summary>The writes in their transactions with no proof and no WAIT, for a connection that cannot prove one or a master that failed within the episode.</summary>
-    private async Task WriteOnceAsync(IReadOnlyList<Action<ITransaction>> writes, Tally tally)
+    private async Task WriteOnceAsync(IReadOnlyList<KeyedWrite> writes, Tally tally)
     {
         var applied = 0;
         try
         {
-            foreach (var queueWrites in writes)
+            foreach (var write in writes)
             {
                 try
                 {
                     var real = database.CreateTransaction();
-                    queueWrites(TransactionRecorder.Wrap(real, out var recorder));
+                    write.Queue(TransactionRecorder.Wrap(real, out var recorder));
                     var committed = await real.ExecuteAsync(Master).ConfigureAwait(false);
                     tally.Committed |= committed;
                     applied += committed ? 1 : 0;
@@ -455,7 +457,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
     }
 
-    private async Task<BarrierOutcome?> AttemptAsync(ReplicaRule read, IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
+    private async Task<BarrierOutcome?> AttemptAsync(ReplicaRule read, IReadOnlyList<KeyedWrite> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
     {
         LastWaitFailed = false;
         FailedWaitProof = null;
@@ -476,7 +478,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 return BarrierOutcome.ReplicaNodeListMismatch;
             }
 
-            var (sent, error) = await WriteAsync(writes, tally).ConfigureAwait(false);
+            var (sent, error) = await WriteAsync(target, writes, tally).ConfigureAwait(false);
             if (error is not null)
             {
                 // A queued command failed after EXEC succeeded, or the reply of EXEC was lost: the writes may have applied, never replayed.
@@ -548,9 +550,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return outcomes.All(static o => o == BarrierOutcome.NoReplica) ? BarrierOutcome.NoReplica : BarrierOutcome.Confirmed;
     }
 
-    private async Task<List<(EndPoint? Endpoint, RedisKey Key, List<Action<ITransaction>> Queues)>> GroupWritesAsync(IReadOnlyList<KeyedWrite> writes)
+    private async Task<List<(EndPoint? Endpoint, RedisKey Key, List<KeyedWrite> Writes)>> GroupWritesAsync(IReadOnlyList<KeyedWrite> writes)
     {
-        var parts = new List<(EndPoint? Endpoint, RedisKey Key, List<Action<ITransaction>> Queues)>();
+        var parts = new List<(EndPoint? Endpoint, RedisKey Key, List<KeyedWrite> Writes)>();
         foreach (var write in writes)
         {
             EndPoint? endpoint = null;
@@ -566,11 +568,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             var index = parts.FindIndex(p => Equals(p.Endpoint, endpoint));
             if (index < 0)
             {
-                parts.Add((endpoint, write.Key, [write.Queue]));
+                parts.Add((endpoint, write.Key, [write]));
             }
             else
             {
-                parts[index].Queues.Add(write.Queue);
+                parts[index].Writes.Add(write);
             }
         }
 
@@ -578,9 +580,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     /// <summary>The proof of the connection the writes ran on, null when a transaction did not commit or ran elsewhere; or the first error of a queued write that ran, of an EXEC that may have applied, or of a partly applied set.</summary>
-    private async Task<(Proven? Proof, Exception? Error)> WriteAsync(IReadOnlyList<Action<ITransaction>> writes, Tally tally)
+    private async Task<(Proven? Proof, Exception? Error)> WriteAsync(Target target, IReadOnlyList<KeyedWrite> writes, Tally tally)
     {
-        var (sent, failure) = DispatchWrites(writes);
+        var (sent, failure) = DispatchWrites(writes, _marked?.Open(target.Server, target.MasterRole is null));
         var (committed, finalFailure, error) = await ObserveWritesAsync(sent, tally, failure).ConfigureAwait(false);
 
         if (error is not null)
@@ -609,19 +611,18 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return (await ReadWriteProofAsync(sent).ConfigureAwait(false), null);
     }
 
-    private (List<Sent> Sent, Exception? Failure) DispatchWrites(IReadOnlyList<Action<ITransaction>> writes)
+    private (List<Sent> Sent, Exception? Failure) DispatchWrites(IReadOnlyList<KeyedWrite> writes, MarkProof.Opened? opened)
     {
         var sent = new List<Sent>(writes.Count);
         Exception? failure = null;
-        foreach (var queueWrites in writes)
+        foreach (var write in writes)
         {
             try
             {
                 var real = database.CreateTransaction();
-                var clientId = real.ExecuteAsync(ClientCommand, "ID");
-                var info = real.ExecuteAsync(InfoCommand);
-                queueWrites(TransactionRecorder.Wrap(real, out var recorder));
-                sent.Add(new Sent(clientId, info, recorder, real.ExecuteAsync(Pinned)));
+                var proof = opened is null ? QueueProof(real) : opened.Queue(real, write.Key);
+                write.Queue(TransactionRecorder.Wrap(real, out var recorder));
+                sent.Add(new Sent(proof, recorder, real.ExecuteAsync(Pinned)));
             }
             catch (Exception ex)
             {
@@ -633,6 +634,22 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
 
         return (sent, failure);
+    }
+
+    // INFO proves the master role when ROLE is denied.
+    private async Task<bool> StillBoundAsync(Target target, Proven sent, Func<Role.Master, bool>? checkRole = null)
+    {
+        var server = target.Server;
+        var now = _marked is null
+            ? await ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false)
+            : await _marked.CloseAsync(server, sent.Proof.RunId, target.MasterRole is null).ConfigureAwait(false);
+        if (now is not { } bound || bound.Proof != sent.Proof)
+        {
+            return false;
+        }
+
+        return target.MasterRole is null ? bound.IsMaster : await server.RoleAsync().ConfigureAwait(false) is Role.Master master &&
+            (checkRole is null || checkRole(master));
     }
 
     private async Task<BarrierOutcome?> ConfirmAsync(ReplicaRule read, Target target, Proven sent, PromotionNodeList? nodeList)
@@ -727,11 +744,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             ? BarrierOutcome.Confirmed : null;
     }
 
-    private readonly record struct Proven(ConnectionProof Proof, bool IsMaster);
-
     private readonly record struct Target(IServer Server, Role.Master? MasterRole);
 
-    private sealed record Sent(Task<RedisResult> ClientId, Task<RedisResult> Info, TransactionRecorder Recorder, Task<bool> Exec);
+    private sealed record Sent(Func<Task<Proven?>> ProofAsync, TransactionRecorder Recorder, Task<bool> Exec);
 
     /// <summary>Whether any transaction of one run certainly committed, in any attempt.</summary>
     private sealed class Tally
