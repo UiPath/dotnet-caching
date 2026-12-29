@@ -7,8 +7,15 @@ internal static class HashSnapshots
     public static ValueTask<SnapshotRead<IDictionary<string, T?>>> Cancelled<T>(CancellationToken token) =>
         ValueTask.FromCanceled<SnapshotRead<IDictionary<string, T?>>>(token);
 
-    public static ValueTask<SnapshotRead<IDictionary<string, T?>>> OfAsync<T>(ValueTask<ICacheEntry<IDictionary<string, T?>>> read) =>
-        read.IsCompletedSuccessfully ? new(Of(read.Result)) : AwaitedAsync(read);
+    public static ValueTask<SnapshotRead<IDictionary<string, T?>>> OfAsync<T>(ValueTask<ICacheEntry<IDictionary<string, T?>>> read)
+    {
+        if (read.IsCompletedSuccessfully)
+        {
+            return new(Of(read.Result));
+        }
+
+        return AwaitedAsync(read);
+    }
 
     private static async ValueTask<SnapshotRead<IDictionary<string, T?>>> AwaitedAsync<T>(ValueTask<ICacheEntry<IDictionary<string, T?>>> read) =>
         Of(await read.ConfigureAwait(false));

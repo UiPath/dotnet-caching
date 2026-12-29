@@ -119,6 +119,11 @@ internal sealed partial class MultilayerHashCache
             return failed;
         }
 
+        if (entries[0].Options.Lapsed)
+        {
+            unannounced?.Value = true;
+        }
+
         if (GetInnerCacheDisconnected())
         {
             KeepDisconnected(keys, entries, entryCount, policy, ref failed);

@@ -99,6 +99,22 @@ public class PeerRefreshHashTests
         a.Published[^1].Type.Should().Be(KnownEventTypes.CacheSet);
     }
 
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    public async Task A_batch_told_as_one_change_of_its_topic_is_a_removal_when_its_deadline_has_passed(int minutes, bool removal)
+    {
+        using var c = new PeerCluster(Clock);
+        var a = c.Add("a", options: new InMemoryRedisCacheOptions { BatchTopicInvalidationThreshold = 1 });
+        var options = new HashCacheEntryOptions(ExpireTime: Clock.GetUtcNow().AddMinutes(minutes));
+
+        (await a.Cache.SetManyAsync<string>([new("x", Fields(("a", "1"))), new("y", Fields(("a", "1")))], options, Awaited, Ct)).Should().BeEmpty();
+
+        var sent = a.Published.Should().ContainSingle().Which;
+        sent.Type.Should().Be(KnownEventTypes.TopicInvalidated);
+        PeerChanges.Of(sent).Should().Be(removal ? PeerChangeKinds.Removal : PeerChangeKinds.Write);
+    }
+
     [Fact]
     public async Task A_peer_update_applied_in_place_keeps_the_read_time()
     {
