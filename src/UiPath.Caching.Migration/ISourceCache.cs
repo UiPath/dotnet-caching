@@ -6,6 +6,10 @@ public interface ISourceCache<T>
 {
     ValueTask<SourceRead<T>> GetAsync(string key, CancellationToken cancellationToken);
 
+    /// <summary>Reads many keys in one call: one result per key, in input order, repeated keys included.</summary>
+    /// <remarks>Optional: the default answers null, and the router then reads each key by itself and does not ask this source for a batch again. Return <see cref="SourceRead{T}.Unreadable"/> for one bad value and <see cref="SourceRead{T}.Unavailable"/> for a key without an answer. An exception or a reply of another length also falls back to single reads. The router does not call it on an <see cref="IInPlaceSourceCache{T}"/>.</remarks>
+    ValueTask<SourceRead<T>[]?> ReadManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken) => new((SourceRead<T>[]?)null);
+
     /// <param name="expiry">A deadline, or <see cref="CacheExpiry.Default"/> for no expiry.</param>
     ValueTask<WriteResult> SetAsync(string key, T value, CacheExpiry expiry, CancellationToken cancellationToken);
 
