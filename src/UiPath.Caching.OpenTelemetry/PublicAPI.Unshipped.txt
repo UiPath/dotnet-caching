@@ -1,8 +1,1 @@
 #nullable enable
-UiPath.Caching.OpenTelemetry.CachingTelemetryProvider.IsListening.get -> bool
-UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
-UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry() -> UiPath.Caching.Config.ICachingBuilder!
-UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry(bool enabled) -> UiPath.Caching.Config.ICachingBuilder!
-UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry(string! fieldName) -> UiPath.Caching.Config.ICachingBuilder!
-UiPath.Caching.OpenTelemetry.CachingTelemetryProvider.RegisterObservableCounter(string! name, System.Func<long?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
-UiPath.Caching.OpenTelemetry.CachingTelemetryProvider.RegisterObservableGauge(string! name, System.Func<double?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
