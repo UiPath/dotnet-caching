@@ -2,8 +2,8 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching;
 
-/// <summary>Moves the stripe of every key a peer changes, so a fill from an inner read begun before the change is refused, held key or not.</summary>
-internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopicProvider topics, Uri? source, TimeProvider clock, ILogger logger) : IDisposable, ITopicWatcherOwner
+/// <summary>Moves the stripe of every key a peer changes, so a fill from an inner read begun before the change is refused, held key or not. With <paramref name="fillsOnly"/>, for a cache without a shared tier, only the generators in progress hear of a change.</summary>
+internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopicProvider topics, Uri? source, TimeProvider clock, ILogger logger, bool fillsOnly = false) : IDisposable, ITopicWatcherOwner
 {
     /// <summary>How long a topic that could not be watched waits before a read or a write tries again.</summary>
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
@@ -15,28 +15,38 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
     private readonly Lock _gate = new();
     private bool _disposed;
 
-    /// <summary>Hears the topic from now on, before a read's mark: a peer's write the read may miss is heard after it. Only the caller that attaches the topic waits for that; until it is done, nothing is kept for any topic.</summary>
-    public void Watch(TopicKey topic)
+    /// <summary>Hears the topic from now on, before a read's mark: a peer's write the read may miss is heard after it. Only the caller that attaches the topic waits for that; until it is done, nothing is kept for any topic. False while another caller still attaches it.</summary>
+    public bool Watch(TopicKey topic)
     {
         if (_watched.TryGetValue(topic, out var watcher) && watcher.Covers(clock, RetryDelay))
         {
-            return;
+            return watcher.Settled;
         }
 
         TopicWatcher next;
         bool failedBefore;
         lock (_gate)
         {
-            if (_disposed || (_watched.TryGetValue(topic, out watcher) && watcher.Covers(clock, RetryDelay)))
+            if (_disposed)
             {
-                return;
+                return true;
             }
 
-            background.Track();
+            if (_watched.TryGetValue(topic, out watcher) && watcher.Covers(clock, RetryDelay))
+            {
+                return watcher.Settled;
+            }
+
             failedBefore = watcher?.Failed == true;
             next = new TopicWatcher(this, topic);
-            // Told before the watcher is seen, so an operation that finds it here knows it may not hear yet.
-            background.Attaching();
+            // Not without a shared tier: a write made meanwhile is the only copy, and is kept.
+            if (!fillsOnly)
+            {
+                background.Track();
+                // Told before the watcher is seen, so an operation that finds it here knows it may not hear yet.
+                background.Attaching();
+            }
+
             // Before the subscription: a topic that completes while it subscribes removes this one.
             _watched[topic] = next;
         }
@@ -60,8 +70,13 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
         }
         finally
         {
-            background.Attached();
+            if (!fillsOnly)
+            {
+                background.Attached();
+            }
         }
+
+        return true;
     }
 
     public void Dispose()
@@ -89,10 +104,16 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
         var type = value.Type;
         if (Is(type, KnownEventTypes.TopicInvalidated))
         {
-            background.HeardAll();
+            HeardAll();
         }
-        else if (value.Key is { } key && (Is(type, KnownEventTypes.CacheSet) || Is(type, KnownEventTypes.CacheRemoved) || ChangesMetadata(value)))
+        else if (value.Key is { } key && (Is(type, KnownEventTypes.CacheSet) || Is(type, KnownEventTypes.CacheRemoved) || ChangesMetadata(value) || (fillsOnly && EndsKey(value))))
         {
+            if (fillsOnly)
+            {
+                background.NoteChangeInTurn(key);
+                return;
+            }
+
             background.Heard(key);
             background.HeardChange(key, PeerChanges.Of(value));
         }
@@ -106,14 +127,14 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
         }
     }
 
-    void ITopicWatcherOwner.Lost() => background.HeardAll();
+    void ITopicWatcherOwner.Lost() => HeardAll();
 
     /// <summary>The topic ended: events published on it again are heard only once a read watches it again.</summary>
     void ITopicWatcherOwner.Ended(TopicWatcher watcher)
     {
         _watched.TryRemove(new KeyValuePair<TopicKey, TopicWatcher>(watcher.Topic, watcher));
         watcher.End();
-        background.HeardAll();
+        HeardAll();
     }
 
     private static string? Text(Uri? uri) => uri switch
@@ -128,6 +149,26 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
     // A refresh that only renews the expiry leaves what a read found as it was; one that carries metadata changes it.
     private static bool ChangesMetadata(ICacheEvent value) =>
         Is(value.Type, KnownEventTypes.CacheRefreshed) && value.Data?.Properties?.ContainsKey(KnownFieldNames.MetadataKey) == true;
+
+    // As the refresh ends an entry that holds the key.
+    private bool EndsKey(ICacheEvent value) =>
+        Is(value.Type, KnownEventTypes.CacheRefreshed)
+        && value.Data?.Properties is { } properties
+        && properties.TryGetValue(KnownFieldNames.ExpirationKey, out var deadline)
+        && deadline is DateTimeOffset at
+        && at <= clock.GetUtcNow();
+
+    private void HeardAll()
+    {
+        if (fillsOnly)
+        {
+            background.FillsHeardAll();
+        }
+        else
+        {
+            background.HeardAll();
+        }
+    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not watch topic {Topic} for peers' writes; a read racing one may keep the older value until it expires locally. Tried again on a read or a write after the retry delay.")]
     private partial void LogWatchFailed(Exception ex, TopicKey topic);

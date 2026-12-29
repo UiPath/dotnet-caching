@@ -40,6 +40,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private long _lastNumber;
     // Topics being attached. Not counted per topic: while there is one, no key of any topic is kept, since a peer's change can pass unheard.
     private int _attaching;
+    // Allocated with the counts or, without a shared tier, at the first fill.
     private Lock[] _stripes = [];
     private volatile bool _counting;
     // The write order, from the first background write on.
@@ -87,6 +88,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     internal int InFlight => Volatile.Read(ref _inFlight);
 
+    // Without a shared tier a fill needs the turns only while it runs, so a cache with none in progress takes no lock.
+    private bool TakesTurns => _counting || (_awaited is null && _fills.Any);
 
     /// <summary>The keys that have a write queued or running in their turn now.</summary>
     public string[] PendingKeys()
@@ -178,8 +181,15 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         RunCore(key, state, local, work, new Issue(false, appended != Appended.Fill, appended == Appended.Part), dropped, overtaken, placed) ?? false;
 
     /// <summary>Starts watching the key for changes by anything but a fill; the token it returns is what <see cref="FillIntact"/> takes.</summary>
-    public long BeginFill(string key, bool timed = false, bool independentTiming = false, TopicKey topic = default) =>
-        _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0, timed && independentTiming, topic);
+    public long BeginFill(string key, bool timed = false, bool independentTiming = false, TopicKey topic = default)
+    {
+        if (_awaited is null && _stripes.Length == 0)
+        {
+            OpenTurns();
+        }
+
+        return _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0, timed && independentTiming, topic);
+    }
 
     /// <summary>How long the watch of the key has run, for a watch begun timed and a token that was taken; null otherwise.</summary>
     public TimeSpan? FillElapsed(string key, long token) =>
@@ -198,6 +208,34 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>Changes that were not heard, or an invalidation of every key: every fill in progress is superseded.</summary>
     public void NoteChangeAll() => _fills.ChangedAll();
+
+    /// <summary>As <see cref="NoteChange"/>, in the key's turn, for a change that is no write of this node to a cache without a shared tier: a fill that passed its check is stored first, so the change finds its entry.</summary>
+    public void NoteChangeInTurn(string key) =>
+        Exclusive(key, (Writes: this, Key: key), static s =>
+        {
+            s.Writes.NoteChange(s.Key);
+            return true;
+        });
+
+    /// <summary>As <see cref="NoteChangeInTurn"/>, for a peer's changes of any key.</summary>
+    public void FillsHeardAll()
+    {
+        NoteChangeAll();
+        if (!TakesTurns)
+        {
+            return;
+        }
+
+        foreach (var turn in _stripes)
+        {
+            // A fill that checked its watch before the note ends here, and what it kept hears the event by its own token.
+            turn.Enter();
+            turn.Exit();
+        }
+    }
+
+    /// <summary>The keys with a fill in progress.</summary>
+    public string[] FillingKeys() => _fills.Keys();
 
     /// <summary>A write of the key that takes no turn has landed, or may have: an awaited one in flight is then not kept.</summary>
     public void Overlap(string key) => _awaited?.Overlap(key);
@@ -282,7 +320,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         var noting = !fill && _fills.Any;
         if (_awaited is null && !_counting && !noting)
         {
-            return default;
+            return Uncounted();
         }
 
         var all = keys as string[] ?? [.. keys];
@@ -405,6 +443,27 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>As <c>Fill</c>, and the kept value counts as a change of the key.</summary>
     public bool? FillAdvancing<TState>(string key, long mark, TState state, Func<TState, bool> set) => FillCore(key, mark, state, set, advance: true);
 
+    /// <summary>Keeps a generated value unless the key changed since <paramref name="token"/> was taken, the check and the keep in the key's turn: null, and nothing kept, when it did. For a cache without a shared tier.</summary>
+    public bool? KeepFill<TState>(string key, long token, TState state, Func<TState, bool> set)
+    {
+        if (!TakesTurns)
+        {
+            return set(state);
+        }
+
+        lock (StripeLock(Stripe(key)))
+        {
+            if (FillIntact(key, token))
+            {
+                CountChange(key);
+                return set(state);
+            }
+        }
+
+        FillSuperseded();
+        return null;
+    }
+
     /// <summary>Whether a write of <paramref name="key"/>, or of a key sharing its stripe, is in flight: a fill declined for it is declined again until the write ends.</summary>
     public bool WriteInFlight(string key)
     {
@@ -441,36 +500,34 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>A local change of the key that a fill from an earlier read must not undo.</summary>
     public bool Apply<TState>(string key, TState state, Func<TState, bool> change)
     {
-        if (!_counting)
+        if (!TakesTurns)
         {
-            return change(state);
+            return ChangeAndNote(key, state, change);
         }
 
-        var stripe = Stripe(key);
-        lock (StripeLock(stripe))
+        lock (StripeLock(Stripe(key)))
         {
-            Interlocked.Increment(ref _changes[stripe]);
-            return change(state);
+            CountChange(key);
+            return ChangeAndNote(key, state, change);
         }
     }
 
     /// <summary>As <see cref="Apply"/>, for a change that may be refused in the key's local turn: a refused change runs nothing and counts no change, so fills of other keys in the stripe are still kept.</summary>
     public bool ApplyUnless<TState>(string key, TState state, Func<TState, bool> refused, Func<TState, bool> change)
     {
-        if (!_counting)
+        if (!TakesTurns)
         {
             return !refused(state) && change(state);
         }
 
-        var stripe = Stripe(key);
-        lock (StripeLock(stripe))
+        lock (StripeLock(Stripe(key)))
         {
             if (refused(state))
             {
                 return false;
             }
 
-            Interlocked.Increment(ref _changes[stripe]);
+            CountChange(key);
             return change(state);
         }
     }
@@ -478,7 +535,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>Runs <paramref name="step"/> in the key's local turn, as <see cref="Apply"/> runs a change, without counting one: a fill from an earlier read is still kept.</summary>
     public bool Exclusive<TState>(string key, TState state, Func<TState, bool> step)
     {
-        if (!_counting)
+        if (!TakesTurns)
         {
             return step(state);
         }
@@ -492,7 +549,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>As <see cref="Exclusive"/>, for a token's callback, which must not wait for the turn: null, and nothing run, when the turn is taken.</summary>
     public bool? TryExclusive<TState>(string key, TState state, Func<TState, bool> step)
     {
-        if (!_counting)
+        if (!TakesTurns)
         {
             return step(state);
         }
@@ -822,7 +879,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     {
         if (!_counting)
         {
-            return default;
+            return Uncounted();
         }
 
         var began = Began();
@@ -841,6 +898,9 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         return new Turn(this, (object?)key ?? keys, null, Task.CompletedTask, began);
     }
 
+    // Begun after every number, so it hears no peer's change; without a shared tier its keep still takes the key's turn.
+    private Turn Uncounted() => _awaited is null ? new Turn(this, null, null, Task.CompletedTask, long.MaxValue) : default;
+
     private void LeaveUnordered(string? key, string[]? keys)
     {
         if (key is not null)
@@ -849,7 +909,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return;
         }
 
-        foreach (var each in keys!)
+        foreach (var each in keys ?? [])
         {
             Ended(each);
         }
@@ -881,6 +941,29 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     // The write's own number, taken under _gate with its place if it has one. Negative, so below that of every change, while a topic is not attached yet, so nothing the write brings is kept.
     private long Began() => Volatile.Read(ref _attaching) == 0 ? NextOrder() : -NextOrder();
+
+    // Noted after the change, for a fill that began while it ran; with a shared tier the write that brings the change tells of it.
+    private bool ChangeAndNote<TState>(string key, TState state, Func<TState, bool> change)
+    {
+        var changed = change(state);
+        if (_awaited is null)
+        {
+            // One of the two sees the other: a fill that begins, and this change.
+            Interlocked.MemoryBarrier();
+            NoteChange(key);
+        }
+
+        return changed;
+    }
+
+    // In the key's turn.
+    private void CountChange(string key)
+    {
+        if (_counting)
+        {
+            Interlocked.Increment(ref _changes[Stripe(key)]);
+        }
+    }
 
     private Lock StripeLock(int stripe) => _stripes[stripe % StripeLocks];
 
@@ -988,8 +1071,25 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             _changes = new long[Stripes];
             _writing = new int[Stripes];
             _heard = new long[Stripes];
-            _stripes = [.. Enumerable.Range(0, StripeLocks).Select(static _ => new Lock())];
+            OpenTurnsLocked();
             _counting = true;
+        }
+    }
+
+    private void OpenTurns()
+    {
+        lock (_gate)
+        {
+            OpenTurnsLocked();
+        }
+    }
+
+    private void OpenTurnsLocked()
+    {
+        // Never replaced: a fill may hold one.
+        if (_stripes.Length == 0)
+        {
+            _stripes = [.. Enumerable.Range(0, StripeLocks).Select(static _ => new Lock())];
         }
     }
 

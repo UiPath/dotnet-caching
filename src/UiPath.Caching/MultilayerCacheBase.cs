@@ -45,6 +45,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private const string FailSafeTagSource = "source";
 
     private readonly PeerWriteGuard? _peerWrites;
+    // Without a shared tier: heard only for the generators in progress.
+    private readonly PeerWriteGuard? _peerFills;
     private readonly IDistributedLock _distributedLock;
     private readonly IDistributedLockKeyStrategy _lockKeyStrategy;
     private readonly TimeSpan _distributedLockExpiry;
@@ -131,6 +133,11 @@ public abstract partial class MultilayerCacheBase : IDisposable
             {
                 RecordFills();
             }
+        }
+
+        if (!_innerTier.IsShared && _topicProvider is not NullTopicProvider)
+        {
+            _peerFills = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger, fillsOnly: true);
         }
 
         // From the start, so no write is out of turn when a peer's event removes an entry by its key: nothing would bring that write back.
@@ -251,6 +258,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
             {
                 _repeats?.Dispose();
                 _peerWrites?.Dispose();
+                _peerFills?.Dispose();
                 _undoing?.Cancel();
                 _background.Drain();
                 _monitor.Dispose();
@@ -379,6 +387,21 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>Called before a write goes to the inner tier: a peer's change heard while it is in flight refuses its local keep.</summary>
     private protected void WatchPeerWrites(TopicKey topic) => _peerWrites?.Watch(topic);
 
+    /// <summary>Watches the key for changes while its generator runs, in a cache without a shared tier, whose fill has only its local keep to guard.</summary>
+    private protected long BeginOnlyTierFill(string name, TopicKey topic)
+    {
+        // Before the watch: the caller that attaches the topic waits for it.
+        var hears = _peerFills?.Watch(topic) ?? true;
+        var fill = _background.BeginFill(name, topic: topic);
+        if (!hears)
+        {
+            // Another caller still attaches the topic, so a peer's change can pass unheard: the value is not kept.
+            _background.NoteChange(name);
+        }
+
+        return fill;
+    }
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Fail-safe returned the last value of {CacheKey} after a generator {Reason}.")]
     private protected partial void LogFailSafeServed(Exception? ex, LoggedKey cacheKey, string reason);
 
@@ -431,12 +454,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _background.Apply(key, (Cache: this, Key: key), static s =>
         {
             s.Cache.RemovingLocal(s.Key);
-            if (!s.Cache._innerTier.IsShared)
-            {
-                // A peer's refresh that is rebuilding the entry must not put it back.
-                s.Cache._background.NoteChange(s.Key);
-            }
-
             s.Cache.RemoveEntry(s.Key);
             return true;
         });
@@ -569,6 +586,16 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
     private protected TimeSpan? ConnectedLifetime(CachePolicy policy) =>
         WithLocalJitter(policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration, policy);
+
+    /// <summary>A refresh to a deadline that has passed ends the key, a value being generated for it included; one that extends the key leaves that value as it is.</summary>
+    private protected void NoteElapsedRefresh(string name, DateTimeOffset expiration, CachePolicy policy)
+    {
+        var cap = GetInnerCacheDisconnected() ? DisconnectedLifetime(policy) : policy.LocalExpiration ?? _multiLayerCacheOptions.LocalMaxExpiration;
+        if (expiration <= _clock.GetUtcNow() || cap <= TimeSpan.Zero)
+        {
+            _background.NoteChangeInTurn(name);
+        }
+    }
 
     /// <summary>Whether a newer write, a removal or an invalidation has not replaced the entry since.</summary>
     private protected bool IsLocalEntry(string name, object entry) =>

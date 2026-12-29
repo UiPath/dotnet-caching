@@ -461,7 +461,11 @@ internal sealed partial class MultilayerCache
             if (toStore.Count > 0)
             {
                 var innerCacheDisconnected = GetInnerCacheDisconnected();
-                if (innerCacheDisconnected)
+                if (!_sharedInner)
+                {
+                    KeepBatch(toStore, watched, innerCacheDisconnected, policy);
+                }
+                else if (innerCacheDisconnected)
                 {
                     await InternalSetAsync<T>([.. toStore], innerCacheDisconnected, policy, keepRefused: true, token).ConfigureAwait(false);
                 }
@@ -537,6 +541,19 @@ internal sealed partial class MultilayerCache
         }
 
         return intact.Count == keep.Length ? keep : [.. intact];
+    }
+
+    /// <summary>Keeps the generated entries in a cache without a shared tier and takes out of <paramref name="entries"/> those whose key changed while the generator ran; false when one that should be kept was not.</summary>
+    private bool KeepBatch<T>(List<CacheEntryValue<T>> entries, Dictionary<string, long> watched, bool disconnected, CachePolicy policy)
+    {
+        var all = true;
+        entries.RemoveAll(entry =>
+        {
+            var kept = Layered<T>().KeepGenerated(entry.CacheEntry, entry.Value, disconnected, policy, BatchToken(watched, entry.CacheEntry.CacheKey.Name));
+            all &= kept != false;
+            return kept is null;
+        });
+        return all;
     }
 
     /// <summary>The write set: the answered still-missing slots, minus the nulls this cache does not store.</summary>

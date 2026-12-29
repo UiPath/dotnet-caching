@@ -267,11 +267,11 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
     }
 
     [Fact]
-    public async Task A_background_Modified_after_a_removal_stores_as_it_does_today()
+    public async Task A_background_Modified_after_a_removal_stores_nothing()
     {
         await WhileGeneratingAsync(confirm: false, async () => await _cache.RemoveAsync<string>(Key, Ct));
 
-        (await ReadAsync()).Value.Should().Be("new");
+        (await ReadAsync()).Found.Should().BeFalse();
     }
 
     public void Dispose() => _services.Dispose();

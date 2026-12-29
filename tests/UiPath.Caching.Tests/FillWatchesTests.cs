@@ -192,7 +192,7 @@ public class FillWatchWritesTests
     [Fact]
     public async Task A_background_write_supersedes_the_fill_and_a_background_fill_does_not()
     {
-        var writes = Writes();
+        var writes = Writes(sharedTier: true);
         writes.Activate();
         var token = writes.BeginFill("k");
 
@@ -206,7 +206,7 @@ public class FillWatchWritesTests
         await writes.DrainAsync();
     }
 
-    private static BackgroundWrites Writes() => new(8, TimeSpan.FromSeconds(5), "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), new ManualTimeProvider());
+    private static BackgroundWrites Writes(bool sharedTier = false) => new(8, TimeSpan.FromSeconds(5), "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), new ManualTimeProvider()) { SharedTier = sharedTier };
 }
 /// <summary>A write or event that nobody fills for allocates nothing, with a fill of another key in progress.</summary>
 [Collection(AllocationCollection.Name)]

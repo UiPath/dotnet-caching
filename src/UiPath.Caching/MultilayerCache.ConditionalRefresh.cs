@@ -277,9 +277,9 @@ internal sealed partial class MultilayerCache
     private async ValueTask<(ICacheEntry<T?> Entry, bool Accepted, bool Written, bool Removed)> WriteConfirmedAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? anchor)
     {
         var entry = EntryValidators.CreateEntry<T?>(_cacheEntryFactory, value, options.Expiration, options.Metadata as EntryValidators);
-        if (localOnly && (value is not null || _multiLayerCacheOptions.CacheNullValues) && !scope.IsAbandoned && !GetInnerCacheDisconnected())
+        if ((localOnly || !_sharedInner) && (value is not null || _multiLayerCacheOptions.CacheNullValues) && !scope.IsAbandoned)
         {
-            var written = KeepGeneratedLocally(options, value, policy, entry);
+            var written = Layered<T>().KeepGenerated(options, value, GetInnerCacheDisconnected(), policy, scope.Fill, entry) == true;
             return (entry, written, written, false);
         }
 

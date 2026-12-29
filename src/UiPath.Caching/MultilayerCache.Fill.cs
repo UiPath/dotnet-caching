@@ -371,6 +371,7 @@ internal sealed partial class MultilayerCache
 
         change.Overwrote = current is not null;
         change.State = MemorySet(options, value, cap, null, policy) ? LocalChangeState.Stored : LocalChangeState.Refused;
+        _background.NoteChange(options.CacheKey.Name);
         return change.State == LocalChangeState.Stored;
     }
 

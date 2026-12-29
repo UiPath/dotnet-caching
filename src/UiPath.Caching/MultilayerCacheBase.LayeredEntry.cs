@@ -58,10 +58,17 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>Runs rehydration using the write anchor when the inner tier takes one.</summary>
-        public ValueTask RunRehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct) =>
-            shape.RehydrateAnchored(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct) is { } anchored
+        public ValueTask RunRehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct)
+        {
+            if (shape.InnerIsNull)
+            {
+                return RehydrateOnlyTierAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct);
+            }
+
+            return shape.RehydrateAnchored(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct) is { } anchored
                 ? anchored
                 : RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct);
+        }
 
         /// <summary>Reads the inner tier and keeps a hit locally; concurrent reads of one key share one inner read. The null inner tier has nothing to share or keep.</summary>
         public ValueTask<ICacheEntry<TValue>> FetchInnerAsync(TOptions options, CachePolicy policy)
@@ -125,6 +132,30 @@ public abstract partial class MultilayerCacheBase
             return fetched is ObservedEntry
                 ? FillObserved(options, mark, fetched, policy, advance)
                 : FillFromInnerRead(options, mark, shape.Present(fetched.Value), policy, advance);
+        }
+
+        /// <summary>Keeps a generated value in a cache without a shared tier, for the connected or the disconnected lifetime: null, and nothing kept, when the key changed since <paramref name="fill"/> was taken. A failure is logged, and the caller still gets the value.</summary>
+        public bool? KeepGenerated(TOptions options, TValue value, bool disconnected, CachePolicy policy, long fill, ICacheEntry<TValue>? entry = null)
+        {
+            try
+            {
+                if (disconnected)
+                {
+                    cache.LogSettingLocalOnly(Logged(options));
+                }
+
+                // Without a shared tier the shape's two keeps are the same; this one takes the entry the caller gets.
+                return cache._background.KeepFill(
+                    options.CacheKey.Name,
+                    fill,
+                    (Shape: shape, Options: options, Value: value, Max: disconnected ? cache.DisconnectedLifetime(policy) : cache.ConnectedLifetime(policy), Entry: entry, Policy: policy),
+                    static s => s.Shape.KeepWhileDisconnected(s.Options, s.Value, s.Max, s.Entry, s.Policy));
+            }
+            catch (Exception ex)
+            {
+                cache.LogInnerCacheSetError(ex, Logged(options));
+                return false;
+            }
         }
 
         /// <summary>Stores and announces a generated value, or only keeps it locally while the inner tier is disconnected.</summary>
@@ -341,6 +372,21 @@ public abstract partial class MultilayerCacheBase
             return KeepFetched(options, mark, fetched, policy);
         }
 
+        // Watched while the generator runs, as a miss is.
+        private async ValueTask RehydrateOnlyTierAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct)
+        {
+            var options = shape.BuildOptions(originalCacheKey, entryExpiration, ct);
+            run.Fill = cache.BeginOnlyTierFill(options.CacheKey.Name, options.TopicKey);
+            try
+            {
+                await RehydrateAsync(originalCacheKey, entryExpiration, generator, policy, duration, rehydrateJitter, run, shaped, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                cache._background.EndFill(options.CacheKey.Name, run.Fill);
+            }
+        }
+
         private async ValueTask RehydrateAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, Func<CancellationToken, Task<TValue>> generator, CachePolicy policy, TimeSpan duration, TimeSpan? rehydrateJitter, RehydrateRun run, RehydrateOverride? shaped, CancellationToken ct)
         {
             // What the adoption read saw, so the store below can refuse to overwrite a write that landed while the generator ran.
@@ -404,8 +450,13 @@ public abstract partial class MultilayerCacheBase
         private ValueTask<bool> StoreRehydratedAsync(CacheKey originalCacheKey, DateTimeOffset entryExpiration, TOptions options, TValue value, CachePolicy policy, TimeSpan duration, RehydrateRun run, StampBox stamp, CancellationToken ct)
         {
             var disconnected = cache.GetInnerCacheDisconnected();
+            if (shape.InnerIsNull)
+            {
+                return KeepRehydratedAsync(options, value, disconnected, policy, run.Fill);
+            }
+
             // An adoption read that failed or timed out saw nothing to compare against: the value then fills only an absent key.
-            if (!disconnected && shape.CanStamp && shape.CanAdopt && !shape.InnerIsNull && !stamp.TryGet(out _))
+            if (!disconnected && shape.CanStamp && shape.CanAdopt && !stamp.TryGet(out _))
             {
                 stamp.Record(null);
             }
@@ -413,6 +464,17 @@ public abstract partial class MultilayerCacheBase
             return !disconnected && shape.CanStamp && stamp.TryGet(out _)
                 ? StoreIfUnchangedAsync(originalCacheKey, entryExpiration, options, value, policy, duration, run, stamp, ct)
                 : StoreAsync(options, value, disconnected, policy);
+        }
+
+        private async ValueTask<bool> KeepRehydratedAsync(TOptions options, TValue value, bool disconnected, CachePolicy policy, long fill)
+        {
+            if (KeepGenerated(options, value, disconnected, policy, fill) is not { } kept)
+            {
+                // Changed while the generator ran: what the change left stands, there is nothing to announce, and nothing failed.
+                return true;
+            }
+
+            return (disconnected || await PublishFillAsync(options).ConfigureAwait(false)) && kept;
         }
 
         private bool SetRehydrateSource(RehydrateOverride shaped, (bool Local, ICacheEntry<TValue>? Entry) adoption, StampBox stamp, CachePolicy policy)

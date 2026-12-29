@@ -767,8 +767,8 @@ redis	UiPath.Caching.CacheEntryOptions	get_TopicKey
 redis	UiPath.Caching.MultilayerCacheBase	MarkInnerRead	WatchPeerWrites
 redis	UiPath.Caching.PeerWriteGuard	Watch
 redis	UiPath.Caching.Broadcast.TopicKey	GetHashCode	get_IsNull
-redis	UiPath.Caching.BackgroundWrites	Track	CountLocked
-redis	UiPath.Caching.BackgroundWrites+<>c	.cctor	.ctor	<CountLocked>b__
+redis	UiPath.Caching.BackgroundWrites	Track	CountLocked	OpenTurnsLocked
+redis	UiPath.Caching.BackgroundWrites+<>c	.cctor	.ctor	<OpenTurnsLocked>b__
 redis	UiPath.Caching.BackgroundWrites	Attaching	Attached
 UiPath.Caching.Broadcast.NullTopicFactory	Get
 redis	UiPath.Caching.TopicWatcher	.ctor

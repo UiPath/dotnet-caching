@@ -5,12 +5,12 @@ internal sealed partial class MultilayerCache
     private static long BatchToken(Dictionary<string, long> watched, string name) =>
         watched.TryGetValue(name, out var token) ? token : BackgroundWrites.Untracked;
 
-    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill(string, in GenerationScope)"/>; none with no inner tier to fill.</summary>
+    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill(string, in GenerationScope)"/>.</summary>
     private GenerationScope BeginFill(CacheEntryOptions options, GenerationScope scope, bool localOnly, bool independentTiming = false)
     {
         if (localOnly || !_sharedInner)
         {
-            return scope;
+            return scope with { Fill = BeginOnlyTierFill(options.CacheKey.Name, options.TopicKey) };
         }
 
         // After a read the inner tier could not confirm, nothing is written to it, but the value kept locally must still yield to a write or removal made meanwhile.
@@ -206,20 +206,38 @@ internal sealed partial class MultilayerCache
                 return x.Cache.MemorySet(x.Options, x.Value, x.Max, x.Entry, x.Policy, read: true);
             });
 
-    /// <summary>The watch tokens of the keys a batch generates, by key; empty with no inner tier to fill.</summary>
+    /// <summary>The watch tokens of the keys a batch generates, by key.</summary>
     private Dictionary<string, long> BeginBatchFill(CacheEntryOptions[] missOptions, List<int> stillMissing)
     {
         var watched = new Dictionary<string, long>(stillMissing.Count, StringComparer.Ordinal);
-        if (!_sharedInner)
+        if (_sharedInner)
+        {
+            MarkInnerRead(missOptions[stillMissing[0]].CacheKey.Name, missOptions[stillMissing[0]].TopicKey);
+        }
+
+        foreach (var index in stillMissing)
+        {
+            var (name, topic) = (missOptions[index].CacheKey.Name, missOptions[index].TopicKey);
+            watched[name] = _sharedInner ? _background.BeginFill(name, _fencedInner, topic: topic) : BeginOnlyTierFill(name, topic);
+        }
+
+        return watched;
+    }
+
+    /// <summary>As <see cref="BeginBatchFill"/>, for the keys a batch refreshes in the background; empty with a shared tier, whose refresh compares with what it read.</summary>
+    private Dictionary<string, long> BeginRehydrateFill<TState>(TState[] states, Dictionary<TState, RehydrateTarget> byState)
+        where TState : notnull
+    {
+        var watched = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (_sharedInner)
         {
             return watched;
         }
 
-        MarkInnerRead(missOptions[stillMissing[0]].CacheKey.Name, missOptions[stillMissing[0]].TopicKey);
-        foreach (var index in stillMissing)
+        foreach (var state in states)
         {
-            var name = missOptions[index].CacheKey.Name;
-            watched[name] = _background.BeginFill(name, _fencedInner, topic: missOptions[index].TopicKey);
+            var options = byState[state].Options;
+            watched[options.CacheKey.Name] = BeginOnlyTierFill(options.CacheKey.Name, options.TopicKey);
         }
 
         return watched;

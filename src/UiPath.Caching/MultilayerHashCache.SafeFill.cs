@@ -10,12 +10,12 @@ internal sealed partial class MultilayerHashCache
         Superseded,
     }
 
-    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill"/>; untracked with no inner tier to fill.</summary>
+    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill"/>.</summary>
     private long BeginFill(InternalHashCacheEntryOptions options)
     {
         if (!_sharedInner)
         {
-            return BackgroundWrites.Untracked;
+            return BeginOnlyTierFill(options.CacheKey.Name, options.TopicKey);
         }
 
         MarkInnerRead(options.CacheKey.Name, options.TopicKey);

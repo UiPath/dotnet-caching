@@ -205,6 +205,26 @@ internal sealed class FillWatches
         }
     }
 
+    /// <summary>The keys watched now.</summary>
+    public string[] Keys()
+    {
+        if (!Any)
+        {
+            return [];
+        }
+
+        var keys = new List<string>();
+        foreach (var shard in _shards)
+        {
+            lock (shard.Gate)
+            {
+                keys.AddRange(shard.Watches.Keys);
+            }
+        }
+
+        return [.. keys];
+    }
+
     /// <summary>Every watch of every key, running or later, is past the tokens taken so far.</summary>
     public void ChangedAll()
     {
