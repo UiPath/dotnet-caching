@@ -475,6 +475,56 @@ public sealed class ModeBoundsTests : RouterTestBase
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    public async Task A_start_that_has_not_returned_in_its_bound_says_why_the_router_begins_in_bypass(int settingsSeconds)
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var logger = new RecordingLogger();
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => new TaskCompletionSource<LibraryParts>().Task);
+
+        // Settings that took the whole bound leave the start no time, so its attempt may not have run yet.
+        var starting = Task.Run(() => core.Start(TimeSpan.FromSeconds(settingsSeconds)), Ct);
+
+        try
+        {
+            await clock.AdvanceUntilAsync(starting, TimeSpan.FromSeconds(1), Ct);
+
+            PendingLines(logger).Should().ContainSingle().Which.Should().Contain("start attempt has not returned");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_start_that_returns_or_fails_in_its_bound_says_nothing_of_a_pending_one(bool fails)
+    {
+        var clock = new SignalingTimeProvider(Clock);
+        var logger = new RecordingLogger();
+        var core = new RouterCore(clock, TestSettings.Of(_ => true), logger);
+        var router = new Router(core, [("first", typeof(Item), new RoutedCache<Item>(core, new RouterCacheRegistration<Item> { Name = "first", Group = "g", Source = new FakeBackend(Store, Clock), RedisKey = key => key }))]);
+        core.UseLibrary(_ => fails ? throw new InvalidOperationException("no library") : Task.FromResult(Parts(new FakeMigrationCache(), [])));
+
+        try
+        {
+            router.Start();
+
+            core.LibraryStarted.Should().Be(!fails);
+            PendingLines(logger).Should().BeEmpty();
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task A_pending_start_names_the_attempt_while_the_parts_of_a_failed_attach_are_given_back()
     {

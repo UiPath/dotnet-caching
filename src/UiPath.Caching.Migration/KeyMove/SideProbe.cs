@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
@@ -50,6 +51,7 @@ internal static partial class SideProbe
     private const int FirstProbeSlot = 0;
     private const int SecondProbeSlot = 8000;
     private const int SecondProbeTries = 16;
+    private const int CandidateRanges = 3;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
     private enum ReplicaAnswer
@@ -120,7 +122,7 @@ internal static partial class SideProbe
         var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbeKeys(connectorPrefix, probePrefix, nonce), denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
-        var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
+        var units = proxy ? [first] : ClusterServers.Nodes(database.Multiplexer.GetServers()).Where(static s => !s.IsReplica && s.IsConnected).ToList();
         var index = database.Database;
         var scan = await ScanAsync(units, index, scanPattern, proxy, denied, scanCount, scanBudget, clock, cancellationToken).ConfigureAwait(false);
         var typedScan = scan != ScanMode.None && await TypedScanAsync(units, index, scanPattern, scanCount, denied, cancellationToken).ConfigureAwait(false);
@@ -158,30 +160,83 @@ internal static partial class SideProbe
     }
 
     /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
-    private static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
+    internal static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
     {
-        var primaries = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToList();
+        var primaries = ClusterServers.Nodes(database.Multiplexer.GetServers()).Where(static s => !s.IsReplica).ToList();
         var unreachable = primaries.Where(static s => !s.IsConnected).Select(static s => s.EndPoint).ToList();
         var connected = primaries.Where(static s => s.IsConnected).Select(static s => s.EndPoint).ToList();
+        var found = await SlotOwnersAsync(database, primaries, connected, probePrefix, nonce, cancellationToken).ConfigureAwait(false)
+            ?? await SlotWalkAsync(database, connected, probePrefix, nonce, cancellationToken).ConfigureAwait(false);
+
+        return found.Count > 0 ? (found, unreachable) : throw new RedisException($"The probe keys have no reachable master (unreachable: {string.Join(", ", unreachable)}).");
+    }
+
+    // A walk is a round trip per slot, so only a few slots that the cluster's own map gives each primary are asked. Null when they do not settle it: no map gives every slot to a primary, or it is stale.
+    private static async Task<List<(EndPoint EndPoint, string Key)>?> SlotOwnersAsync(IDatabase database, List<IServer> primaries, List<EndPoint> connected, string probePrefix, string nonce, CancellationToken cancellationToken)
+    {
+        if (ClusterServers.SlotMaps(primaries) is not { } maps || !maps.Exists(map => ClusterServers.HoldEverySlot(primaries, [map])))
+        {
+            return null;
+        }
+
+        var owners = maps.SelectMany(static map => map).OrderBy(static range => range.From).GroupBy(static range => range.Owner).ToList();
+        var asked = owners.Where(owner => connected.Contains(owner.Key)).ToList();
+        var found = new List<(EndPoint EndPoint, string Key)>();
+        foreach (var owner in asked)
+        {
+            foreach (var slot in owner.Select(static range => range.From).Distinct().Take(CandidateRanges))
+            {
+                if (IsFound(found, owner.Key))
+                {
+                    break;
+                }
+
+                await AskSlotAsync(database, connected, found, probePrefix, slot, nonce, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (found.Count == 0)
+        {
+            return null;
+        }
+
+        return asked.TrueForAll(owner => IsFound(found, owner.Key)) || await PinsSlotAsync(database, probePrefix).ConfigureAwait(false) ? found : null;
+    }
+
+    // Whether the prefix, with the connection's own, holds a whole hash tag, which puts every probe key in one slot. False when the connection's prefix cannot be read.
+    private static async Task<bool> PinsSlotAsync(IDatabase database, string probePrefix)
+    {
+        var prefix = ConnectorKeyPrefix.TryRead(database, out var read) ? read : await ConnectorKeyPrefix.EchoAsync(database).ConfigureAwait(false);
+        return prefix is not null && RedisHashTag.HasValidTag(Encoding.UTF8.GetString(prefix) + probePrefix);
+    }
+
+    private static async Task<List<(EndPoint EndPoint, string Key)>> SlotWalkAsync(IDatabase database, List<EndPoint> connected, string probePrefix, string nonce, CancellationToken cancellationToken)
+    {
         var found = new List<(EndPoint EndPoint, string Key)>();
         for (var slot = 0; slot < HashSlot.Count; slot++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var key = $"{probePrefix}probe:{{{SlotTags.For(slot)}}}:{nonce}";
-            var endpoint = await database.IdentifyEndpointAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false);
-            if (endpoint is not null && connected.Contains(endpoint) && !found.Exists(f => Equals(f.EndPoint, endpoint)))
-            {
-                found.Add((endpoint, key));
-            }
-
-            if (found.Count > 0 && (database.Multiplexer.GetServer(found[0].EndPoint).ServerType != ServerType.Cluster || connected.TrueForAll(c => found.Exists(f => Equals(f.EndPoint, c)))))
+            await AskSlotAsync(database, connected, found, probePrefix, slot, nonce, cancellationToken).ConfigureAwait(false);
+            if (found.Count > 0 && (database.Multiplexer.GetServer(found[0].EndPoint).ServerType != ServerType.Cluster || connected.TrueForAll(c => IsFound(found, c))))
             {
                 break;
             }
         }
 
-        return found.Count > 0 ? (found, unreachable) : throw new RedisException($"The probe keys have no reachable master (unreachable: {string.Join(", ", unreachable)}).");
+        return found;
     }
+
+    private static async Task AskSlotAsync(IDatabase database, List<EndPoint> connected, List<(EndPoint EndPoint, string Key)> found, string probePrefix, int slot, string nonce, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = SlotProbeKey(probePrefix, slot, nonce);
+        var endpoint = await database.IdentifyEndpointAsync(key, CommandFlags.DemandMaster).ConfigureAwait(false);
+        if (endpoint is not null && connected.Contains(endpoint) && !IsFound(found, endpoint))
+        {
+            found.Add((endpoint, key));
+        }
+    }
+
+    private static bool IsFound(List<(EndPoint EndPoint, string Key)> found, EndPoint endpoint) => found.Exists(f => Equals(f.EndPoint, endpoint));
 
     private static async Task<MasterCapabilities> MasterAsync(IDatabase database, IDatabase? peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, TimeProvider clock, IDatabase? unlistedWaitOn, CancellationToken cancellationToken)
     {

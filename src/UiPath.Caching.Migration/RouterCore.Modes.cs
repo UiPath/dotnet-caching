@@ -268,10 +268,10 @@ internal sealed partial class RouterCore
         await settled.ConfigureAwait(false);
     }
 
-    /// <summary>Says that a host has waited the start wait bound for a library whose starts have not failed, so a start that hangs, or one the bypass flag keeps off, is not silent.</summary>
-    internal void NoteStartPending()
+    /// <summary>Says that a start or a host has waited its bound for a library whose starts have not failed, so a start that hangs, or one the bypass flag keeps off, is not silent.</summary>
+    internal void NoteStartPending(string? reason = null)
     {
-        var reason = PendingReason();
+        reason ??= PendingReason();
 
         // One line per reason, however many hosts wait and however many bounds pass.
         if (!ReferenceEquals(Interlocked.Exchange(ref _pendingReason, reason), reason))
@@ -336,6 +336,12 @@ internal sealed partial class RouterCore
         {
             BeginBypass();
             Run(ReconcileInBackground);
+
+            // A failed attempt was reported as it failed. Without one the attempt has not returned, even when its task has not run yet.
+            if (LastStartFailure is null)
+            {
+                NoteStartPending(PendingAttemptReason);
+            }
         }
     }
 

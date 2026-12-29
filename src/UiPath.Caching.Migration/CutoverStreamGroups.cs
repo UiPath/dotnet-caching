@@ -18,7 +18,7 @@ internal sealed class CutoverStreamGroups(Func<CancellationToken, ValueTask<IDat
     public static bool PrimariesCountAttempts(IDatabase db)
     {
         var primaries = 0;
-        foreach (var server in db.Multiplexer.GetServers())
+        foreach (var server in ClusterServers.Nodes(db.Multiplexer.GetServers()))
         {
             if (server.IsReplica)
             {

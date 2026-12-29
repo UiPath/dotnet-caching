@@ -174,6 +174,7 @@ internal sealed class FakeSide
         "get_IsReplica" => primary.Replica,
         "get_IsConnected" => primary.Connected,
         "get_ServerType" => ServerType.Cluster,
+        "get_ClusterConfiguration" => null,
         "get_Version" => new Version(7, 4),
         nameof(IServer.RoleAsync) => primary.Role is null ? Task.FromResult(FakeRoles.Master(primary.Replicas)) : Task.FromException<Role>(primary.Role),
         nameof(IServer.ExecuteAsync) when args[0] is int database => Execute(primary, (string)args[1]!, (object[])args[2]!, database),

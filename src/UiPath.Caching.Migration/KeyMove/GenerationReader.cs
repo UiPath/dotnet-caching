@@ -8,7 +8,7 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
         try
         {
             var connection = multiplexer(side);
-            var servers = connection.GetEndPoints().Select(e => connection.GetServer(e)).Where(static s => !s.IsReplica).ToArray();
+            var servers = Primaries(connection);
             if (servers.Length == 0)
             {
                 return null;
@@ -44,5 +44,18 @@ internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> 
         {
             return null;
         }
+    }
+
+    // A cluster lists an entry address beside its primaries, and its connection can reach any of them. So the generation is unknown until a node list gives every slot to one of the primaries read here.
+    private static IServer[] Primaries(IConnectionMultiplexer connection)
+    {
+        IServer[] servers = [.. ClusterServers.Nodes(connection.GetEndPoints().Select(e => connection.GetServer(e))).Where(static s => !s.IsReplica)];
+        if (!Array.Exists(servers, static s => s.ServerType == ServerType.Cluster))
+        {
+            return servers;
+        }
+
+        // One such list is enough: each server keeps its own, and an old one still names a primary that failed over.
+        return ClusterServers.SlotMaps(servers) is { } maps && maps.Exists(map => ClusterServers.HoldEverySlot(servers, [map])) ? servers : [];
     }
 }

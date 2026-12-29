@@ -326,7 +326,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         time: time,
         configurationFactory: cancellationToken => new ValueTask<ConfigurationOptions>(SideConnections.ConfigurationOfAsync(connector, cancellationToken)));
 
-    private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. view.Multiplexer.GetServers().Where(server => !server.IsReplica)];
+    private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. ClusterServers.Nodes(view.Multiplexer.GetServers()).Where(server => !server.IsReplica)];
 
     private StateRecord? ReadState(string group) => InstanceAdmission.ReadState(State(group));
 

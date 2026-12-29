@@ -50,7 +50,7 @@ internal sealed partial class InstanceTransitionSequence
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstStateMissing, "the Dst state hash is absent"));
             }
 
-            var masters = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToArray();
+            var masters = ClusterServers.Nodes(database.Multiplexer.GetServers()).Where(static s => !s.IsReplica).ToArray();
             var destination = options.For(RecordSide.Dst);
             await CheckMastersAsync(masters, failures, destination.ExpectedReplicasPerMaster, destination.ExpectedReplicasFromSettings, ConfirmsAsync, bound.Token).ConfigureAwait(false);
         }
