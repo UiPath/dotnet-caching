@@ -153,7 +153,8 @@ public class HashTryGetTests
     [Fact]
     public async Task A_local_copy_answers_with_no_read_of_Redis()
     {
-        using var host = Host();
+        // With broadcast, a copy kept while the topic still subscribes is dropped.
+        using var host = Host(broadcast: false);
         var hashes = Hashes(host, Layered);
         await hashes.TryGetAsync<string>(Key, Ct);
         _reply = Fails;
@@ -198,7 +199,7 @@ public class HashTryGetTests
 
     private static IHashCache Hashes(IServiceProvider host, string provider) => host.GetRequiredService<ICacheFactory>().CreateHashCache(provider);
 
-    private ServiceProvider Host(bool jsonOnly = false)
+    private ServiceProvider Host(bool jsonOnly = false, bool broadcast = true)
     {
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((TimeSpan?)null);
         _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ =>
@@ -210,7 +211,11 @@ public class HashTryGetTests
         _redis.Version.Returns(new Version(7, 0));
         _redis.Database.Returns(_database);
 
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Caching:KeyNamespace"] = "app",
+            ["Caching:BroadcastEnabled"] = broadcast ? "true" : "false",
+        }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(_redis);
