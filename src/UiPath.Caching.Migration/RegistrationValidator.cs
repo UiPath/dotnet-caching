@@ -12,6 +12,7 @@ internal static class RegistrationValidator
     internal const string ExpectedReplicasPerMasterSetting = "ExpectedReplicasPerMaster";
     internal const string EvictionPolicySetting = "EvictionPolicy";
     internal const string ClockSkewBoundSetting = "ClockSkewBound";
+    internal const string FailoverEvidenceSetting = "FailoverEvidence";
     private const string NoEvictionPolicy = "noeviction";
     private const string AllKeysPolicyPrefix = "allkeys-";
     private const string VolatilePolicyPrefix = "volatile-";
@@ -108,6 +109,11 @@ internal static class RegistrationValidator
             violations.Add($"{keyMove.Path}:{ClockSkewBoundSetting} must be a positive duration, or -00:00:00.001 to turn the server clock check off.");
         }
 
+        if (!TryReadFailoverEvidence(keyMove, out _))
+        {
+            violations.Add($"{keyMove.Path}:{FailoverEvidenceSetting} must be {nameof(FailoverEvidence.Strong)} or {nameof(FailoverEvidence.Simple)}: how a move notices that a Redis server failed over.");
+        }
+
         return violations;
     }
 
@@ -166,6 +172,19 @@ internal static class RegistrationValidator
 
         replicas = count;
         return true;
+    }
+
+    /// <summary>The configured failover evidence, null when it is unset; false for an empty value, for child settings and for any other name.</summary>
+    internal static bool TryReadFailoverEvidence(IConfigurationSection keyMove, out FailoverEvidence? evidence)
+    {
+        var setting = keyMove.GetSection(FailoverEvidenceSetting);
+        evidence = setting.Value?.Trim().ToUpperInvariant() switch
+        {
+            "STRONG" => FailoverEvidence.Strong,
+            "SIMPLE" => FailoverEvidence.Simple,
+            _ => null,
+        };
+        return (evidence is not null || setting.Value is null) && !setting.GetChildren().Any();
     }
 
     /// <summary>The replica count of one side of an instance move, null when unset; unlike the shared setting, an empty value is refused.</summary>

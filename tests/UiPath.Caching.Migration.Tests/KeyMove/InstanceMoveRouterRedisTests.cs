@@ -2549,7 +2549,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             await mux.GetDatabase().KeyDeleteAsync(key);
         }
 
-        await mux.GetDatabase().KeyDeleteAsync(NodeList);
+        // The mark of the simple failover evidence and the lease have the same name in every row, and the gates of the next test count them as keys.
+        await mux.GetDatabase().KeyDeleteAsync([NodeList, MoveKeyNames.MarkOf("lib:"), $"lib:mg:{{{Group}}}:lead"]);
         await mux.DisposeAsync();
     }
 
@@ -2596,6 +2597,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        EvidenceRun.AddTo(settings, Section + ":KeyMove");
         configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound, Destination = destination, DestinationIsolated = isolated };

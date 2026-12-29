@@ -8,6 +8,9 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
 
     private const long Never = -1;
 
+    // One field for each node, so its checks run one after the other.
+    private readonly SemaphoreSlim _checking = new(1, 1);
+
     private long _readAt = Never;
 
     public async Task<ServerGeneration?> ReadAsync(RecordSide side, CancellationToken cancellationToken) =>
@@ -42,6 +45,28 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
         catch (Exception ex) when (Unreadable(ex))
         {
             return false;
+        }
+    }
+
+    /// <summary>Whether the server behind a connection of a caller is the process with <paramref name="runId"/>, which a connection of the move read. The move raises the mark now with a new token, and the caller's server has that token. It was a primary before and after, so it did not get the token by replication.</summary>
+    public async Task<bool> IsProcessAsync(RecordSide side, IServer server, string runId, CancellationToken cancellationToken)
+    {
+        await _checking.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var receipt = new MarkReceipt(string.Empty, $"s:{node}", MoveScripts.NewNonce());
+            return await IsMasterAsync(server, cancellationToken).ConfigureAwait(false) &&
+                (await RaiseAsync(side, receipt, cancellationToken).ConfigureAwait(false))?.RunId == runId &&
+                await marks(side).HasOnAsync(server, receipt, cancellationToken).ConfigureAwait(false) &&
+                await IsMasterAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Unreadable(ex))
+        {
+            return false;
+        }
+        finally
+        {
+            _checking.Release();
         }
     }
 
@@ -142,14 +167,19 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
 
     private async Task<ServerGeneration?> ReadMarkedAsync(RecordSide side, MarkReceipt? receipt, CancellationToken cancellationToken)
     {
-        var mark = marks(side);
-        if (await BracketAsync(mark, (owner, runId) => mark.RaiseAsync(owner, runId, receipt, cancellationToken), cancellationToken).ConfigureAwait(false) is not { } read)
+        if (await RaiseAsync(side, receipt, cancellationToken).ConfigureAwait(false) is not { } read)
         {
             return null;
         }
 
         Interlocked.Exchange(ref _readAt, time.GetTimestamp());
         return new ServerGeneration(read.RunId, read.Raised.Id);
+    }
+
+    private Task<(string RunId, MarkRaise Raised)?> RaiseAsync(RecordSide side, MarkReceipt? receipt, CancellationToken cancellationToken)
+    {
+        var mark = marks(side);
+        return BracketAsync(mark, (owner, runId) => mark.RaiseAsync(owner, runId, receipt, cancellationToken), cancellationToken);
     }
 
     private readonly record struct Connection(long ClientId, string RunId);

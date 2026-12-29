@@ -28,6 +28,7 @@
     <Compile Include="..\UiPath.Caching.Tests\ManualTimeProvider.cs" Link="Support\Shared\ManualTimeProvider.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Fakes\TestSignal.cs" Link="Support\Shared\TestSignal.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Fakes\AsyncTestSignal.cs" Link="Support\Shared\AsyncTestSignal.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\RedisMonitor.cs" Link="Support\Shared\RedisMonitor.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\InterceptingProxy.cs" Link="Support\Shared\InterceptingProxy.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisContainerFixture.cs" Link="Support\Shared\RedisContainerFixture.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisAllocationCollection.cs" Link="Support\Shared\RedisAllocationCollection.cs" />

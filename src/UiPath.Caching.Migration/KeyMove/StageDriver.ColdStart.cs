@@ -42,6 +42,12 @@ internal sealed partial class StageDriver
 
         var ep = state.Ep + 1;
         var target = new StateTarget(KeyMoveStates.Off, "none", 0, ep, MoveScripts.NewNonce(), StateRecord.FormatPrev(state.State, state.Direction, state.NPop, state.Ep, state.Id), time.GetUtcNow().ToUnixTimeMilliseconds(), Clear: [StateFields.Fg, StateFields.Rg]);
+        if (services.Evidence is { } evidence)
+        {
+            // The field left with the move, and the purge that follows proves its deletes again.
+            target = WiredEvidence.Bind(target, evidence.Simple, state);
+        }
+
         var sequence = new SequenceOptions(
             Ledger: services.Ledger,
             HoldsLease: () => services.HoldsLease(group),

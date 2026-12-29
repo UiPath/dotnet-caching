@@ -26,16 +26,7 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     [InlineData(false, false)]
     [InlineData(true, false)]
     public async Task A_live_cache_reaches_done_when_the_mark_proves_its_writes(bool nodeClaim, bool applicationAdmin) =>
-        await MoveToDoneAsync(cluster: false, applicationAdmin, nodeClaim, marked: true);
-
-    [Fact]
-    public async Task A_router_that_proves_by_the_mark_does_not_start_on_a_cluster_whose_prefix_has_no_hash_tag()
-    {
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") is { Length: > 0 }, "Set REDIS_CLUSTER_CONNECTION_STRING to run.");
-
-        await FluentActions.Awaiting(() => MovingCacheHost.CreateAsync(fixture, cluster: true, marked: true))
-            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*no hash tag*");
-    }
+        await MoveToDoneAsync(cluster: false, applicationAdmin, nodeClaim, FailoverEvidence.Simple);
 
     [Fact]
     public async Task A_start_is_refused_when_the_one_application_connection_can_read_neither_info_nor_a_script_for_it()
@@ -263,9 +254,9 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     private static async Task<long> ProgressAsync(MovingCacheHost host, string field) =>
         (long?)(await host.Db.HashGetAsync(host.Names.Progress(MovingCacheHost.Group), field, CommandFlags.DemandMaster).WaitAsync(Ct)) ?? 0;
 
-    private async Task MoveToDoneAsync(bool cluster, bool applicationAdmin = true, bool nodeClaim = false, bool marked = false)
+    private async Task MoveToDoneAsync(bool cluster, bool applicationAdmin = true, bool nodeClaim = false, FailoverEvidence? evidence = null)
     {
-        await using var host = await MovingCacheHost.CreateAsync(fixture, cluster, applicationAdmin: applicationAdmin, nodeClaim: nodeClaim, marked: marked);
+        await using var host = await MovingCacheHost.CreateAsync(fixture, cluster, applicationAdmin: applicationAdmin, nodeClaim: nodeClaim, evidence: evidence);
         const int writerCount = 4;
         var writers = Enumerable.Range(0, 16).Select(i => $"write-{i}").ToArray();
         string[] deletes = ["delete-0", "delete-1", "delete-2", "delete-3"];
@@ -373,7 +364,7 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
         }
 
         (await host.InPlaceKeysAsync()).Should().BeEmpty();
-        (await host.Db.KeyExistsAsync(host.Names.Mark).WaitAsync(Ct)).Should().Be(marked);
+        (await host.Db.KeyExistsAsync(host.Names.Mark).WaitAsync(Ct)).Should().Be((evidence ?? EvidenceRun.Mode) == FailoverEvidence.Simple);
 
         async Task WriteSeededKeys(string[] keys, CancellationToken token)
         {

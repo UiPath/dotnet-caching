@@ -28,6 +28,8 @@ internal sealed class FleetNode(string name)
 
     public bool InstanceClaim { get; set; } = true;
 
+    public bool SimpleEvidence { get; set; } = true;
+
     public bool Recycles { get; set; }
 
     public TimeSpan Age { get; set; }

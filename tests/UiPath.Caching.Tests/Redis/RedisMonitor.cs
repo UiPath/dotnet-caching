@@ -41,15 +41,22 @@ internal sealed class RedisMonitor : IAsyncDisposable
     }
 
     /// <summary>Sends a command of <paramref name="db"/> that names nothing of the key and waits until the server shows it, then answers what it showed for <paramref name="key"/>.</summary>
-    public async Task<List<(string Source, string Command)>> SettleAsync(IDatabase db, string key, CancellationToken token)
+    public async Task<List<(string Source, string Command)>> SettleAsync(IDatabase db, string key, CancellationToken token) =>
+        [.. (await SettleLinesAsync(db, token)).Where(line => line.Contains(key, StringComparison.Ordinal)).Select(Parse)];
+
+    /// <summary>The same wait, and every line the server showed so far as it wrote it.</summary>
+    public async Task<List<string>> SettleLinesAsync(IDatabase db, CancellationToken token)
     {
         var marker = "settled-" + Guid.NewGuid().ToString("N");
         _marker = marker;
         await db.StringSetAsync(marker, "1", TimeSpan.FromSeconds(30), flags: CommandFlags.DemandMaster);
         await _seen.Task.WaitAsync(TimeSpan.FromSeconds(30), token);
+
+        // The next test may need a server with no key on it.
+        await db.KeyDeleteAsync(marker, CommandFlags.DemandMaster);
         lock (_lines)
         {
-            return [.. _lines.Where(line => line.Contains(key, StringComparison.Ordinal) && !line.Contains(marker, StringComparison.Ordinal)).Select(Parse)];
+            return [.. _lines.Where(line => !line.Contains(marker, StringComparison.Ordinal))];
         }
     }
 

@@ -46,6 +46,7 @@ internal sealed partial class KeyMoveNode
             PollScheduled = setup.SnapshotPollScheduled,
             DetailedAlert = (group, code, detail) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail)),
         };
+        Evidence = new EvidenceMode(setup.State.FailoverEvidence, [.. setup.Groups.Select(g => g.Name)], Monitor.CurrentState, setup.Alert, time);
         Stages = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
         Versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
         (setup.KeySpace as RegisteredKeySpace)?.UseVersions(Versions.Of, Versions.LiveMemberOf, Versions.HasAnchor, ReadVersionEvidenceAsync);
@@ -61,7 +62,8 @@ internal sealed partial class KeyMoveNode
             setup.Facts.SourcelessCaches,
             NewSideSets(setup.Caches, setup.Groups),
             NodeAdvert.FactoryCachePrefixId(setup.FactoryCachePrefixes),
-            setup.LeftoverCaps);
+            setup.LeftoverCaps,
+            simpleEvidence: true);
     }
 
     public KeyMoveAdvertTokens Tokens { get; }
@@ -242,6 +244,7 @@ internal sealed partial class KeyMoveNode
                     _loops = [];
                     Runtime = null;
                     StopInstanceRun();
+                    await ReplaceTickerAsync(null).ConfigureAwait(false);
                     var wiring = _wiring;
                     _wiring = null;
                     await CloseClaimConnectionAsync(wiring?.ClaimConnection).ConfigureAwait(false);
@@ -363,7 +366,7 @@ internal sealed partial class KeyMoveNode
         };
         var tokens = new StateAcquisitionTokens(scripts, database, names.State);
         var topology = BindRouterTopology(connection, SideConnections.Prefixed(connection.GetDatabase(database.Database), prefix), store, key, marks);
-        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology, names.State);
+        return new RouterMoveClaim(store, database, tokens, state, _time, _ambiguity.Raise, topology, names.State) { Marks = marks is null ? [] : [marks.Records[0]] };
     }
 
     // Over two instances a set cache keys the same on both sides by design, so only a group on one server advertises it.
@@ -411,6 +414,7 @@ internal sealed partial class KeyMoveNode
             _wiring = wiring;
             _reader.Attach(wiring.Monitored);
             await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
+            await ReplaceTickerAsync(wiring).ConfigureAwait(false);
             return wiring;
         }
         catch
@@ -425,9 +429,18 @@ internal sealed partial class KeyMoveNode
     {
         var connector = _connector!;
         var database = connector.Database;
-        var connection = (Setup.RouterClaimKey is null && MarkNode is null) || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, Setup.State, cancellationToken).ConfigureAwait(false);
+        var connection = (Setup.RouterClaimKey is null && !Evidence.Simple) || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, Setup.State, cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_wiring is null)
+            {
+                await AskEvidenceAsync(InstanceParts?.Connections, LocalEvidence(connection), cancellationToken).ConfigureAwait(false);
+                if (!KeepsItsEvidence)
+                {
+                    Evidence.Use(Evidence.WantsSimple());
+                }
+            }
+
             return Wire(database, connector.Version, connection);
         }
         catch
@@ -510,20 +523,20 @@ internal sealed partial class KeyMoveNode
             mode.Gates,
             mode.Replicas,
             mode.MirrorClaim,
-            marks);
+            marks,
+            EvidenceOf(marks, names));
     }
 
     // The marks of a key move, on its own connection: both forms of a key are on one server.
     private MoveMarks? MarksOf(IConnectionMultiplexer? connection, int database, MoveKeyNames names, string prefix)
     {
-        if (MarkNode is not { } node || connection is null)
+        if (!Evidence.Simple || connection is null)
         {
             return null;
         }
 
-        MoveMarks.RequireOneSlot(names);
         var local = SideConnections.Prefixed(connection.GetDatabase(database), prefix);
-        return new MoveMarks(_ => local, names.Mark, node, _time);
+        return new MoveMarks(_ => local, names.Mark, _receiptName, _time);
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, IDatabase database, ClaimStore store, string key, MoveMarks? marks)
@@ -552,7 +565,7 @@ internal sealed partial class KeyMoveNode
         var peer = new ClaimStore(other, key, useScripts: true, serverVersion: null, marks?.Key);
         IGenerationSource generations = marks is null
             ? new GenerationReader(requested => requested == side ? local : other.Multiplexer)
-            : new MoveMarks(requested => requested == side ? database : other, marks.Key, MarkNode!, _time).Generations;
+            : new MoveMarks(requested => requested == side ? database : other, marks.Key, _receiptName, _time).Generations;
         var evidence = side == RecordSide.Src
             ? new InstanceClaimEvidence(store, peer, generations)
             : new InstanceClaimEvidence(peer, store, generations);
@@ -591,7 +604,8 @@ internal sealed partial class KeyMoveNode
                 _instanceRun?.Streams,
                 wiring.Gates,
                 Groups,
-                wiring.Replicas),
+                wiring.Replicas,
+                wiring.Evidence),
             Setup.Driver,
             Setup.State,
             new FlagViews(Setup.Driver, _time),
@@ -626,6 +640,8 @@ internal sealed partial class KeyMoveNode
                     {
                         await RewireAsync(names, cancellationToken).ConfigureAwait(false);
                     }
+
+                    await FollowEvidenceAsync(names, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -644,6 +660,9 @@ internal sealed partial class KeyMoveNode
     {
         var wiring = await WireAsync(cancellationToken).ConfigureAwait(false);
         var previous = _wiring;
+
+        // The leader keeps what its pause saw and its open probes; the new connection changes neither. A new mode does: what the pause saw is no generation of that mode.
+        var kept = previous?.Evidence.Simple == wiring.Evidence.Simple ? previous.Pause : null;
         try
         {
             if (_driver is not null)
@@ -651,10 +670,9 @@ internal sealed partial class KeyMoveNode
                 await _driver.StopAsync().ConfigureAwait(false);
             }
 
-            // The leader keeps what its pause saw and its open probes; the new connection changes neither.
-            if (wiring.Pause is { } next && previous?.Pause is { } current)
+            if (kept is not null)
             {
-                next.TakeOver(current);
+                wiring.Pause?.TakeOver(kept);
             }
 
             _reader.Attach(wiring.Monitored);
@@ -673,13 +691,19 @@ internal sealed partial class KeyMoveNode
         }
         catch
         {
-            if (wiring.Pause is { } next && previous?.Pause is { } current)
+            if (wiring.Pause is { } next)
             {
-                current.TakeOver(next);
+                kept?.TakeOver(next);
             }
 
             await CloseClaimConnectionAsync(wiring.ClaimConnection).ConfigureAwait(false);
             throw;
+        }
+
+        await ReplaceTickerAsync(wiring).ConfigureAwait(false);
+        if (kept is null && previous?.Pause is { } left)
+        {
+            await left.DisposeAsync().ConfigureAwait(false);
         }
 
         await CloseClaimConnectionAsync(previous?.ClaimConnection).ConfigureAwait(false);
@@ -879,6 +903,12 @@ internal sealed partial class KeyMoveNode
 
     private async Task CheckUpkeepAsync(string group, CancellationToken cancellationToken)
     {
+        // The state as stored, since the snapshot of the monitor can be older than the one the upkeep repairs.
+        if (await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { } stored && !AllowsEvidence(stored))
+        {
+            return;
+        }
+
         var wiring = _wiring!;
         await wiring.Upkeep.CheckOnceAsync(group, cancellationToken, _leases[group]).ConfigureAwait(false);
 
@@ -937,7 +967,8 @@ internal sealed partial class KeyMoveNode
         InstanceGateInputs? Gates,
         ReplicaRules? Replicas,
         Func<string, CancellationToken, Task<ClaimValue?>>? MirrorClaim,
-        MoveMarks? Marks)
+        MoveMarks? Marks,
+        WiredEvidence Evidence)
     {
         /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
         public bool Instance => Sequence is InstanceTransitionSequence;

@@ -36,6 +36,10 @@ internal static class KeyMoveGateIds
     public const string SetsNewSideBeforeDone = "sets.new_side_before_done";
     public const string StartClaimAvailable = "start.claim_available";
     public const string StartHashTooLarge = "start.hash_too_large";
+    public const string StartEvidenceUnknown = "start.evidence_unknown";
+    public const string StartSimpleUnknownNodes = "start.simple_unknown_nodes";
+    public const string StartSimpleNeedsOrigin = "start.simple_needs_origin";
+    public const string StartSimpleNeedsOneSlot = "start.simple_needs_one_slot";
     public const string StartAllowedKey = "start.allowed_key";
     public const string InstanceFleet = "instance.fleet";
     public const string GuardedActivationUnavailable = "guarded_activation_unavailable";

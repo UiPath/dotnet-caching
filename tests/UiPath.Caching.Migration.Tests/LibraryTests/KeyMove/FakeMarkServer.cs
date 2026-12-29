@@ -31,7 +31,7 @@ internal sealed class FakeMarkServer
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["server"]]) => Answer("INFO server", () => RedisResult.Create((RedisValue)$"# Server\r\nredis_version:7.4.3\r\nrun_id:{RunId}\r\n")),
             (nameof(IServer.ExecuteAsync), ["INFO", object[] and ["replication"]]) => Answer("INFO replication", () => RedisResult.Create((RedisValue)$"# Replication\r\nrole:{InfoRole}\r\n")),
             (nameof(IServer.ExecuteAsync), [int database, "EVAL", ICollection<object> call, CommandFlags flags]) => Answer("RAISE", () => Raise(database, [.. call], flags)),
-            (nameof(IServer.ExecuteAsync), [int database, "HGET", ICollection<object> call, CommandFlags flags]) => Answer("ID", () => Look(database, [.. call], flags)),
+            (nameof(IServer.ExecuteAsync), [int database, "HGET", ICollection<object> call, CommandFlags flags]) => Answer(call.Last() is MarkScripts.IdField ? "ID" : "TOKEN", () => Look(database, [.. call], flags)),
             (nameof(IServer.RoleAsync), _) => Answer("ROLE", () => Role),
             _ => InterceptingProxy.Proceed,
         });
@@ -86,6 +86,16 @@ internal sealed class FakeMarkServer
 
     public void Delete() => _mark.Clear();
 
+    /// <summary>Takes the mark of another server as replication brings it.</summary>
+    public void Replicate(FakeMarkServer from)
+    {
+        _mark.Clear();
+        foreach (var (field, value) in from._mark)
+        {
+            _mark[field] = value;
+        }
+    }
+
     private static IServer Elsewhere(EndPoint endpoint)
     {
         var server = Substitute.For<IServer>();
@@ -105,8 +115,8 @@ internal sealed class FakeMarkServer
     {
         flags.Should().Be(CommandFlags.DemandMaster | CommandFlags.NoRedirect);
         database.Should().Be(Database);
-        call.Should().Equal((RedisKey)(Prefix + "lib:mg:mark"), "g");
-        return RedisResult.Create((RedisValue)Id);
+        call[0].Should().Be((RedisKey)(Prefix + "lib:mg:mark"));
+        return RedisResult.Create((RedisValue)_mark.GetValueOrDefault((string)call[1..].Should().ContainSingle().Subject));
     }
 
     private RedisResult Raise(int database, object[] call, CommandFlags flags)

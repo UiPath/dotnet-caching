@@ -16,6 +16,9 @@ internal interface IGroupFacts
     /// <summary>Every cache of the group registered <c>AcceptRefill</c>, which the abandon from done to off needs; in an instance move an <c>AtMostOnce</c> cache never counts.</summary>
     bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds);
 
+    /// <summary>The caches whose lost data nothing brings back: the <c>AtMostOnce</c> ones, and those without an origin that do not accept a refill.</summary>
+    IReadOnlyList<string> CachesWithoutRefill(string group, IReadOnlyList<string> cacheIds) => HasNoOrigin(group, cacheIds) && !AllAcceptRefill(group, cacheIds) ? cacheIds : [];
+
     /// <summary>Whether a move claim is wired for the group; Start is refused while a group that takes one has none.</summary>
     bool ClaimWired(string group);
 

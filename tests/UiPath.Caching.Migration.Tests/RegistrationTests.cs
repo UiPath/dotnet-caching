@@ -12,6 +12,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     private const string ReplicasSetting = "Router:KeyMove:ExpectedReplicasPerMaster";
     private const string PolicySetting = "Router:KeyMove:EvictionPolicy";
     private const string SkewSetting = "Router:KeyMove:ClockSkewBound";
+    private const string EvidenceSetting = "Router:KeyMove:FailoverEvidence";
 
     /// <summary>Every option and default of the library that the router's stack inherits; a new option or a changed default fails here, so decide whether <see cref="RegistrationValidator"/> needs a rule for it, then update this list.</summary>
     private static readonly string[] Defaults =
@@ -406,6 +407,36 @@ public sealed class RegistrationTests(RedisFixture fixture)
         var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
 
         read.Should().Throw<InvalidOperationException>().WithMessage("Router:KeyMove:ClockSkewBound must*");
+    }
+
+    [Theory]
+    [InlineData(null, "Strong")]
+    [InlineData("Strong", "Strong")]
+    [InlineData(" simple ", "Simple")]
+    public void The_failover_evidence_is_read_from_the_router_section(string? value, string expected)
+    {
+        var config = Settings((EvidenceSetting, value));
+
+        var state = RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
+
+        state.FailoverEvidence.ToString().Should().Be(expected);
+        RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions { FailoverEvidence = FailoverEvidence.Simple }, Settings().GetSection("Router"))
+            .FailoverEvidence.Should().Be(FailoverEvidence.Simple, "an unset setting keeps the value of the setup");
+    }
+
+    [Theory]
+    [InlineData(EvidenceSetting, "")]
+    [InlineData(EvidenceSetting, " ")]
+    [InlineData(EvidenceSetting, "Weak")]
+    [InlineData(EvidenceSetting, "1")]
+    [InlineData(EvidenceSetting + ":Mode", "Simple")]
+    public void An_invalid_failover_evidence_fails_startup_and_names_the_setting(string key, string value)
+    {
+        var config = Settings((key, value));
+
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage("Router:KeyMove:FailoverEvidence must be Strong or Simple*");
     }
 
     [Fact]

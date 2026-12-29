@@ -73,7 +73,8 @@ internal static partial class StepPlanner
             return $"op:{state.HoldOp}";
         }
 
-        if (state.HoldAuto.Length > 0 && !clear)
+        // The pause of an instance move could not set its hold over that of the lost evidence, so the step that lifts this one goes no further.
+        if (state.HoldAuto.Length > 0 && (!clear || state.HoldAuto == EvidenceMode.LostHold))
         {
             return $"auto:{state.HoldAuto}";
         }

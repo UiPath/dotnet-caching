@@ -76,6 +76,18 @@ public class ClusterServersTests
     }
 
     [Fact]
+    public void Only_a_connected_server_lists_the_nodes()
+    {
+        var entry = Server(Entry);
+        var a = Server(ShardA, connected: false);
+
+        ClusterServers.Lists([entry, a], ShardA, new Reader(new() { [entry] = [ShardA] })).Should().BeTrue();
+        ClusterServers.Lists([entry, a], Entry, new Reader(new() { [entry] = [ShardA] })).Should().BeFalse();
+        ClusterServers.Lists([entry, a], ShardA, new Reader(new() { [entry] = [ShardB], [a] = [ShardA] })).Should().BeFalse("the configuration of a lost connection is old");
+        ClusterServers.Lists([entry, a], ShardA, new Reader(new() { [entry] = null })).Should().BeFalse();
+    }
+
+    [Fact]
     public void A_non_cluster_server_beside_a_cluster_is_kept()
     {
         var entry = Server(Entry);

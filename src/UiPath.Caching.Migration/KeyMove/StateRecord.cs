@@ -65,9 +65,11 @@ internal sealed record StateRecord(
             ? (from, to)
             : null;
 
-    public IReadOnlyList<string> CacheIds => Caches.Length == 0 ? [] : Caches.Split(CacheSeparator);
+    public IReadOnlyList<string> CacheIds => DecodeCaches(Caches);
 
     /// <summary>The managed cache ids as the hash stores them: sorted, joined with a character no cache name may hold.</summary>
+    public static IReadOnlyList<string> DecodeCaches(string caches) => caches.Length == 0 ? [] : caches.Split(CacheSeparator);
+
     public static string EncodeCaches(IEnumerable<string> cacheIds)
     {
         var sorted = cacheIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

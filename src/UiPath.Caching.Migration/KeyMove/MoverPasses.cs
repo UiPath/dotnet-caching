@@ -32,7 +32,7 @@ internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyN
     {
         try
         {
-            return await ServerInfo.RunIdAsync(server, cancellationToken).ConfigureAwait(false);
+            return await ServerInfo.BoundRunIdAsync(server, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
         {

@@ -589,6 +589,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
                         State = new KeyMoveStateOptions
                         {
                             ExpectedReplicasPerMaster = 0,
+                            FailoverEvidence = EvidenceRun.Mode,
                             // The fake clocks of these tests start at the epoch, nowhere near the server's.
                             ClockSkewBound = Timeout.InfiniteTimeSpan,
                             LeaseRenewInterval = clock is null ? LeaseInterval : DriverTestClock.StartupInterval,

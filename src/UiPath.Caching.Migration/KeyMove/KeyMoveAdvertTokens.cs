@@ -14,7 +14,8 @@ internal sealed class KeyMoveAdvertTokens(
     Func<string, IReadOnlyList<string>>? sourceless = null,
     Func<string, IReadOnlyList<string>>? newSideSets = null,
     string? factoryCachePrefixId = null,
-    string? leftoverCaps = null)
+    string? leftoverCaps = null,
+    bool simpleEvidence = false)
 {
     private readonly ConcurrentDictionary<string, bool> _retired = new(StringComparer.Ordinal);
 
@@ -26,6 +27,11 @@ internal sealed class KeyMoveAdvertTokens(
         tokens.Add(NodeAdvert.InstanceClaim);
         tokens.Add(NodeAdvert.InstanceListensBoth);
         tokens.Add(NodeAdvert.SendsRefillAndKeptHashWrites);
+        if (simpleEvidence)
+        {
+            tokens.Add(NodeAdvert.SimpleEvidence);
+        }
+
         if (leftoverCaps is not null)
         {
             tokens.Add(NodeAdvert.LeftoverCapsPrefix + leftoverCaps);

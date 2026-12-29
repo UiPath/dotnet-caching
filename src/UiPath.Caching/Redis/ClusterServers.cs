@@ -11,17 +11,8 @@ internal static class ClusterServers
     public static IReadOnlyList<IServer> Nodes(IEnumerable<IServer> servers, IClusterTopologyReader? reader = null)
     {
         var all = servers as IReadOnlyList<IServer> ?? [.. servers];
-        reader ??= ClusterConfigurationReader.Instance;
-        HashSet<EndPoint>? members = null;
-        foreach (var server in all)
-        {
-            if (server.ServerType == ServerType.Cluster && server.IsConnected && reader.GetConfiguration(server) is { } configuration)
-            {
-                (members ??= []).UnionWith(reader.GetMembers(configuration));
-            }
-        }
-
-        if (members is null || members.Count == 0)
+        var members = Members(all, reader);
+        if (members.Count == 0)
         {
             return all;
         }
@@ -30,6 +21,9 @@ internal static class ClusterServers
         var nodes = all.Where(server => server.ServerType != ServerType.Cluster || members.Contains(server.EndPoint)).ToList();
         return nodes.Count == 0 ? all : nodes;
     }
+
+    /// <summary>Whether a connected server lists <paramref name="endpoint"/> as a node of its cluster; false while none carries a cluster configuration.</summary>
+    public static bool Lists(IEnumerable<IServer> servers, EndPoint endpoint, IClusterTopologyReader? reader = null) => Members(servers, reader).Contains(endpoint);
 
     /// <summary>The connected primaries the connector lists; a connector that lists none, as one written outside this library does by default, is answered from its multiplexer.</summary>
     public static List<IServer> Primaries(IRedisConnector redis, IConnectionMultiplexer multiplexer)
@@ -97,6 +91,21 @@ internal static class ClusterServers
     public static bool SameLayout(IReadOnlyList<IServer> before, IReadOnlyList<IReadOnlyList<SlotRangeOwner>> mapsBefore, IReadOnlyList<IServer> after, IReadOnlyList<IReadOnlyList<SlotRangeOwner>> mapsAfter) =>
         Endpoints(before).SetEquals(Endpoints(after))
         && mapsBefore.SelectMany(static map => map).ToHashSet().SetEquals(mapsAfter.SelectMany(static map => map));
+
+    private static HashSet<EndPoint> Members(IEnumerable<IServer> servers, IClusterTopologyReader? reader)
+    {
+        reader ??= ClusterConfigurationReader.Instance;
+        HashSet<EndPoint> members = [];
+        foreach (var server in servers)
+        {
+            if (server.ServerType == ServerType.Cluster && server.IsConnected && reader.GetConfiguration(server) is { } configuration)
+            {
+                members.UnionWith(reader.GetMembers(configuration));
+            }
+        }
+
+        return members;
+    }
 
     private static HashSet<EndPoint> Endpoints(IReadOnlyList<IServer> servers) => [.. servers.Select(static server => server.EndPoint)];
 

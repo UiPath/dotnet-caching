@@ -21,6 +21,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     /// <summary>The node sends, while an instance move runs, the writes of a no-origin cache that accepts a refill and of a hash that must keep its data.</summary>
     public const string SendsRefillAndKeptHashWrites = "im_rfl";
 
+    /// <summary>The node takes the failover evidence of a move from its state, the simple one included.</summary>
+    public const string SimpleEvidence = "fe_s";
+
     /// <summary>The prefix of the token that carries the node's leftover caps, written as <see cref="InstanceMoveGateSettings.AdvertisedLeftoverCaps"/>; a node whose caps tolerate nothing advertises none.</summary>
     public const string LeftoverCapsPrefix = "lc=";
     /// <summary>How a report writes the leftover caps of a node that advertises none.</summary>
@@ -43,6 +46,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public bool MeetsReleaseFloor => Has(ReleaseFloor);
 
     public bool HasInstanceClaim => Has(InstanceClaim);
+
+    public bool KnowsSimpleEvidence => Has(SimpleEvidence);
 
     public bool ListensOnBoth => Has(InstanceListensBoth);
 

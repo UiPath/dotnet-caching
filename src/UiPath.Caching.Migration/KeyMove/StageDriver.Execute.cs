@@ -604,7 +604,7 @@ internal sealed partial class StageDriver
             }
         }
 
-        return new(
+        var target = new StateTarget(
             spec.State,
             spec.Direction,
             spec.NPop,
@@ -617,6 +617,7 @@ internal sealed partial class StageDriver
             Move: spec.TakeClaim ? services.Facts.ClaimDescriptor(group) : null,
             Clear: clear,
             Set: fields);
+        return spec.Code == "X1" && services.Evidence is { } evidence ? WiredEvidence.Bind(target, evidence.Simple, state) : target;
     }
 
     private SequenceOptions SequenceFor(string group, TransitionSpec spec, string token, long ep, StateRecord state)

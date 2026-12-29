@@ -7,8 +7,15 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
 
     public string App { get; } = app;
 
+    /// <summary>Follows the mode of the node, which can change while it runs.</summary>
+    public EvidenceGenerations? Evidence { private get; init; }
+
     /// <summary>The marks that stand for the replication ids of both sides; null asks the servers for them.</summary>
-    public MoveMarks? Marks { get; init; }
+    public MoveMarks? Marks
+    {
+        get => Evidence is { } evidence ? evidence.Marks : field;
+        init;
+    }
 
     public MoveKeyNames Names(RecordSide side) => side == RecordSide.Src ? _src : _dst;
 

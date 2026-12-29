@@ -146,6 +146,7 @@ jobs:
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.GroupRollbackTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.HashMoverReverseTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveEvidenceTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveLifecycleTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveRestoreTests \
@@ -247,6 +248,47 @@ jobs:
         run: |
           eng/keymove-kit.sh down --base 7010
           eng/keymove-kit.sh down --base 7020
+          eng/keymove-kit.sh down --base 7030
+
+  # The whole key moves and instance moves again, with the simple failover evidence. A job of its own, so it runs beside the others.
+  test-simple-evidence:
+    name: test-simple-evidence (.NET 10)
+    if: github.event_name != 'schedule'
+    runs-on: uipath-ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # The key moves run on the first kit, the instance moves between the two primaries of the second.
+      - name: Start a primary with a replica and two primaries with a replica each
+        run: |
+          set -o pipefail
+          eng/keymove-kit.sh up replica --base 7010 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
+          eng/keymove-kit.sh up replicated-pair --base 7030 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+
+      - name: Moves with the simple failover evidence
+        timeout-minutes: 20
+        env:
+          RUN_REDIS_INTEGRATION_TESTS: '1'
+        run: eng/simple-evidence-tests.sh net10.0
+
+      - name: Stop the servers
+        if: always()
+        run: |
+          eng/keymove-kit.sh down --base 7010
           eng/keymove-kit.sh down --base 7030
 
   test-chaos:

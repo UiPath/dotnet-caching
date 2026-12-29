@@ -92,6 +92,9 @@ internal sealed record KeyMoveStateOptions
     /// <summary>The <c>maxmemory-policy</c> the operator states in configuration (<c>KeyMove:EvictionPolicy</c>); it counts only when the server tells neither by <c>CONFIG GET</c> nor by <c>INFO memory</c>, and a policy the server reports that differs from it blocks a start.</summary>
     public string? EvictionPolicy { get; init; }
 
+    /// <summary>How a move notices a failover (<c>KeyMove:FailoverEvidence</c>): <see cref="FailoverEvidence.Strong"/> only where both servers give it.</summary>
+    public FailoverEvidence FailoverEvidence { get; init; }
+
     public bool ClockSkewChecked => ClockSkewBound != Timeout.InfiniteTimeSpan;
 
     public TimeSpan ClockSkewInterval => ClockSkewCheckInterval ?? DefaultClockSkewCheckInterval;

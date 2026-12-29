@@ -12,7 +12,7 @@ for c in AdmissionRecordingClaimTests FormatMoveEnableTests GenerationReaderTest
          InstanceMoveClaimTests InstanceMoveGateTests InstanceMovePassTests InstanceMoverTests InstanceNodeMoverTests \
          InstanceNodeTests InstancePromotionTests InstanceRecoveryTests InstanceRepairSweepTests \
          InstanceTransitionGenerationTests InstanceTransitionSequenceReviewTests InstanceTransitionSequenceTests \
-         InstanceWitnessTests MoveScriptsExitFenceTests MoveSidesTests RouterClaimTopologyTests ServerRecordWriterTests \
+         InstanceWitnessTests MarkExpiryTests MoveScriptsExitFenceTests MoveSidesTests RouterClaimTopologyTests ServerRecordWriterTests \
          MoveViewsTwoServerTests StageDriverInstanceExitTests StageDriverReviewTests StreamDrainGateTests TwoServerLeaseTests TwoServerStateReaderTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c")
 done
@@ -21,7 +21,7 @@ for c in InstanceMoveBatchReadRedisTests InstanceMoveClearRedisTests InstanceMov
          InstanceMoveEvidenceRedisTests InstanceMoveFillCompactionTests InstanceMoveFillCopiesTests InstanceMoveFillLoadTests InstanceMoveFillTests \
          InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
          InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
-         InstanceSetStateTests InstanceStateRebuildTests InstanceWholeMoveTests KeyMoveOtherServerSideTests; do
+         InstanceSetStateTests InstanceStateRebuildTests InstanceWholeMoveTests KeyMoveOtherServerSideTests SimpleInstanceMoveTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")
 done
 

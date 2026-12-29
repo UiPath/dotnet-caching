@@ -102,8 +102,36 @@ internal sealed class AdmissionRecordingClaim(
         return released;
     }
 
+    public async Task<bool> ExpireMarksAsync(string group, CancellationToken cancellationToken)
+    {
+        if (Marks.Count == 0)
+        {
+            return true;
+        }
+
+        ClaimRecord claims;
+        try
+        {
+            claims = await readSrcClaim(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
+        {
+            alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"the claims could not be read for the expiry of the marks: {ex.GetType().Name}");
+            return false;
+        }
+
+        if (!OtherMoves(claims))
+        {
+            await ExpireAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+
+        return !claims.Live.Any(move => move.Key == "im:" + group);
+    }
+
     // The source claim is read here; the removal itself checks the destination's claim in the same step as it deletes.
     public Task RemoveReplicaModesAsync(string group, CancellationToken cancellationToken) => ClearModesAsync(group, cancellationToken);
+
+    private static bool OtherMoves(ClaimRecord claims) => claims.Live.Any(move => move.Key.StartsWith("im", StringComparison.Ordinal));
 
     // The move has ended: nothing is left for a gate to wait for. A baseline that cannot be removed is removed by the claim recovery of a settled field.
     private async Task<ClaimOutcome> EndedAsync(string group, string token, Task<ClaimOutcome> step, CancellationToken cancellationToken)
@@ -126,14 +154,17 @@ internal sealed class AdmissionRecordingClaim(
         return outcome;
     }
 
-    // The marks are not deleted: the next move can pend after this check, and a mark that it already read must stay.
     private async Task ClearModesAndExpireMarksAsync(string group, CancellationToken cancellationToken)
     {
-        if (!await ClearModesAsync(group, cancellationToken).ConfigureAwait(false))
+        if (await ClearModesAsync(group, cancellationToken).ConfigureAwait(false))
         {
-            return;
+            await ExpireAsync(group, cancellationToken).ConfigureAwait(false);
         }
+    }
 
+    // The marks are not deleted: the next move can pend after the check of the claims, and a mark that it already read must stay.
+    private async Task ExpireAsync(string group, CancellationToken cancellationToken)
+    {
         foreach (var mark in Marks)
         {
             try
@@ -158,7 +189,7 @@ internal sealed class AdmissionRecordingClaim(
         try
         {
             var source = await readSrcClaim(cancellationToken).ConfigureAwait(false);
-            return !source.Live.Any(move => move.Key.StartsWith("im", StringComparison.Ordinal)) &&
+            return !OtherMoves(source) &&
                 await modes.ClearAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)

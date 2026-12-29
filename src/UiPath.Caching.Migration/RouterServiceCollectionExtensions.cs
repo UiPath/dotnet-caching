@@ -460,9 +460,11 @@ public static partial class RouterServiceCollectionExtensions
         RegistrationValidator.ThrowIfInvalidKeyMove(section);
         RegistrationValidator.TryReadReplicas(section, out var replicas);
         RegistrationValidator.TryReadClockSkewBound(section, out var skew);
+        RegistrationValidator.TryReadFailoverEvidence(section, out var evidence);
         return state with
         {
             ClockSkewBound = skew ?? state.ClockSkewBound,
+            FailoverEvidence = evidence ?? state.FailoverEvidence,
             ExpectedReplicasPerMaster = replicas ?? state.ExpectedReplicasPerMaster,
             ExpectedReplicasFromSettings = replicas is not null || state.ExpectedReplicasFromSettings,
             EvictionPolicy = RegistrationValidator.ReadEvictionPolicy(section) ?? state.EvictionPolicy,
@@ -1275,7 +1277,7 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { MarkNode = builder.MarkNode, CountMoved = RouterTelemetry.CountMoverMoved, Routes = MoveRoutesOf(root, builder, setup) };
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved, Routes = MoveRoutesOf(root, builder, setup) };
     }
 
     // The state is read where the node keeps it, on the router's own connection, which a source connection of the cutover state is not. The node itself starts with the library, so it could not answer before the first call.

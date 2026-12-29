@@ -21,15 +21,6 @@ internal sealed class MoveMarks
 
     public MarkedGenerationSource Generations { get; }
 
-    /// <summary>A script checks the mark together with the record it writes, so on a cluster every record of the move must be in the slot of the mark.</summary>
-    public static void RequireOneSlot(MoveKeyNames names)
-    {
-        if (names.NeedsContractSlotIndex)
-        {
-            throw new InvalidOperationException($"A move that proves its writes by a mark keeps every record in the slot of the mark, and the key prefix '{names.ConnectorPrefix}' has no hash tag on a server with hash slots. Set a prefix with a hash tag, such as '{{app}}:'.");
-        }
-    }
-
     /// <summary>The guard of a script that runs only in the expected generation; one without an expected generation gives no receipt.</summary>
     public MarkGuard Guard(RecordSide side, string group, ServerGeneration? expected) => new(Generations, Key, side, group, expected);
 

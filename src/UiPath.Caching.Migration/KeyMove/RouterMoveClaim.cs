@@ -15,10 +15,14 @@ internal sealed class RouterMoveClaim(
 {
     public const string ConflictReason = "claim_conflict";
     public const string ReopenLeftOpenReason = "claim_reopen_left_open";
+    public const string MarkExpiryAlert = "mark_expiry_failed";
 
     private const string Descriptor = "rt";
     private readonly ConcurrentDictionary<string, (string Token, long Since)> _pending = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (string Token, GenerationPair Generations)> _opened = new(StringComparer.Ordinal);
+
+    /// <summary>The marks that expire after the end of the last move of this claim; none where no mark is used.</summary>
+    public IReadOnlyList<MarkRecord> Marks { get; init; } = [];
 
     public bool BindsPublication => instance is not null;
 
@@ -224,6 +228,31 @@ internal sealed class RouterMoveClaim(
 
     public Task<ClaimOutcome> ReleaseIdleAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         WriteAsync(fence, () => store.IdleAsync(Field(group), token), cancellationToken);
+
+    // The marks are not deleted: the next move can pend after this read, and a mark that it already read must stay.
+    public async Task<bool> ExpireMarksAsync(string group, CancellationToken cancellationToken)
+    {
+        if (Marks.Count == 0)
+        {
+            return true;
+        }
+
+        try
+        {
+            var live = (await store.ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false)).Live.Select(static move => move.Key).ToArray();
+            foreach (var mark in live.Length == 0 ? Marks : [])
+            {
+                await mark.ExpireAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return !live.Contains(Field(group), StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            alert?.Invoke(new KeyMoveAlert(group, MarkExpiryAlert, $"the mark could not get its expiry: {ex.GetType().Name}"));
+            return false;
+        }
+    }
 
     /// <summary>The group's claim whatever token it holds; null when there is none.</summary>
     public async Task<ClaimValue?> ReadAsync(string group, CancellationToken cancellationToken) =>
