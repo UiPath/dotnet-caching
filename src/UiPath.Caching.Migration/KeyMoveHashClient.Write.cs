@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveHashClient<T>
 {
-    // A merge repeats the promotion this often while L still holds the hash, then fails closed as changing.
+    // A merge repeats the promotion this often while L still holds the hash. Its last try deletes an L that is beside its whole copy, or fails closed as changing.
     private const int MaxEnsureAttempts = 3;
 
     private enum TurnKind
@@ -182,6 +182,14 @@ internal sealed partial class KeyMoveHashClient<T>
     // A write of the standard copy with an earlier step: it is fenced, and so are its retries.
     private static bool IsFencedStandard(Form form) =>
         !form.Reverse && form.Steps.Length > 1 && form.Steps.Any(static s => s is HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel);
+
+    // On the way back every try copies N over L again and deletes N, so none has a move of another to finish.
+    private static HashPromotionFlavour FlavourOf(HashWriteKind kind, bool reverse, int attempt) => (reverse, kind) switch
+    {
+        (true, HashWriteKind.Replace) => HashPromotionFlavour.Replace,
+        (false, _) when attempt + 1 == MaxEnsureAttempts => HashPromotionFlavour.Finish,
+        _ => HashPromotionFlavour.Ensure,
+    };
 
     private static Turn EmptyWrite(WriteRun run)
     {
@@ -604,7 +612,6 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         var promotion = reverse ? _reversePromotion : _promotion;
-        var flavour = reverse && kind == HashWriteKind.Replace ? HashPromotionFlavour.Replace : HashPromotionFlavour.Ensure;
 
         if (plan.Mode == KeyMoveMode.Copied)
         {
@@ -614,7 +621,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         for (var attempt = 0; attempt < MaxEnsureAttempts; attempt++)
         {
-            var promoted = await promotion.PromoteAsync(key, flavour, cancellationToken).ConfigureAwait(false);
+            var promoted = await promotion.PromoteAsync(key, FlavourOf(kind, reverse, attempt), cancellationToken).ConfigureAwait(false);
             run.Applied |= promoted.Cleared;
             switch (promoted.Status)
             {

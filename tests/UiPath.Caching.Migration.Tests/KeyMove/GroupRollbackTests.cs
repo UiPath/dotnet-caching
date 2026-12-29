@@ -13,6 +13,7 @@ public sealed class GroupRollbackTests(RedisFixture fixture)
     private const int LargeHash = 700;
     private const int DriverSteps = 50;
     private static readonly TimeSpan TenDays = TimeSpan.FromDays(10);
+    private static readonly TimeSpan SourceDeletePoll = new KeyMoveOptions().SourceDeletePoll;
     private static readonly string[] Still = ["still-0", "still-1", "still-2"];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -60,6 +61,40 @@ public sealed class GroupRollbackTests(RedisFixture fixture)
             content.Should().Equal(before[key].Content, $"{key} was not written, so the move and the move back leave it as it was");
             life.Should().BeLessThanOrEqualTo(before[key].Life).And.BeGreaterThan(before[key].Life - Hour);
         }
+    }
+
+    // The in-place hash is back as if whoever moved it had ended between its publish and its delete.
+    [Theory]
+    [InlineData(MovingCacheHost.RowsId)]
+    [InlineData(MovingCacheHost.KeptRowsId)]
+    public async Task A_write_of_some_fields_beside_a_move_that_ended_before_its_delete_is_stored(string cache)
+    {
+        await using var host = await MovingCacheHost.CreateAsync(fixture, mixed: true);
+        (await SetValueAsync(host, cache, "k", 1)).Should().BeTrue();
+        var inPlace = host.KeyOf(cache, MoveSide.InPlace, "k");
+        var stored = await host.Db.KeyDumpAsync(inPlace);
+        await EnterCopyingAsync(host);
+        (await ReadValueAsync(host, cache, "k")).Should().Be(1);
+        await host.Db.KeyRestoreAsync(inPlace, stored!, Hour);
+        var options = new HashCacheEntryOptions(TimeToLive: Hour, SetOption: HashCacheSetOption.HashReplace);
+        await host.FollowServerTimeAsync();
+
+        // Only the waits of the write move the clock: other loops of the host wait as long, and would end the lease of the stage while the write is under way.
+        var timers = host.Clock.FollowTimers();
+        var writing = host.Rows(cache).SetAsync(CacheKey.Verbatim("k"), new Dictionary<string, List<long>?> { ["b"] = [2] }, options, Ct).AsTask();
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        while (await Task.WhenAny(writing, timers.ReadAsync(waiting.Token).AsTask()) is Task<TimeSpan> timer)
+        {
+            if (await timer == SourceDeletePoll)
+            {
+                host.Clock.Advance(SourceDeletePoll);
+            }
+        }
+
+        await waiting.CancelAsync();
+        (await writing).Should().BeTrue();
+        (await host.KeysOfAsync(cache, MoveSide.InPlace)).Should().BeEmpty();
+        (await host.Rows(cache).GetAsync(CacheKey.Verbatim("k"), Ct)).Should().BeEquivalentTo(new Dictionary<string, List<long>?> { ["a"] = [1], ["b"] = [2] });
     }
 
     // The mover leaves such a key on its standard side, so a read serves it there and a write does not move it: it would land on a key of another cache, or on one nobody reads.

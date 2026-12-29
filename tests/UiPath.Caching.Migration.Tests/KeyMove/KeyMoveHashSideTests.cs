@@ -80,6 +80,26 @@ public sealed class KeyMoveHashSideTests(RedisFixture fixture)
         (await sender.KeyExistsAsync(fence)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_merge_finishes_a_move_that_ended_before_its_delete_on_the_server_of_L(bool scripts)
+    {
+        await using var move = await SplitHash.CreateAsync(fixture, "k", scripts: scripts, noOrigin: true);
+        await move.SetStateAsync("S3");
+        await move.Source.HashSetAsync(move.Kit.L("k"), "from", "L");
+        move.Kit.Schedule.Hook = (step, _) => step == SchedulePointStep.CompareDelete ? throw new OperationCanceledException() : Task.CompletedTask;
+        var reading = async () => await move.Client.ReadAsync("k", null, Ct);
+        await reading.Should().ThrowAsync<OperationCanceledException>();
+        move.Kit.Schedule.Hook = null;
+        (await move.Source.KeyExistsAsync(move.Kit.L("k"))).Should().BeTrue();
+
+        (await move.Client.SetAsync("k", KeyMoveHashKit.Items(("more", "1")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await move.Source.KeyExistsAsync(move.Kit.L("k"))).Should().BeFalse();
+        (await move.Client.ReadAsync("k", null, Ct)).Fields.Should().BeEquivalentTo(KeyMoveHashKit.Items(("from", "L"), ("more", "1")));
+    }
+
     [Fact]
     public async Task A_source_connection_event_between_capture_and_snapshot_abandons_forward_promotion()
     {

@@ -5,6 +5,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 internal sealed class ObservedClock(ManualTimeProvider manual) : TimeProvider
 {
     private readonly Channel<(TimeSpan Delay, long Due)> _timers = Channel.CreateUnbounded<(TimeSpan, long)>();
+    private readonly AsyncLocal<ChannelWriter<TimeSpan>?> _flow = new();
 
     public ObservedClock(DateTimeOffset start)
         : this(new ManualTimeProvider(start))
@@ -27,7 +28,16 @@ internal sealed class ObservedClock(ManualTimeProvider manual) : TimeProvider
 
         // Read after: an advance between the two would leave the timer due later than what is told.
         _timers.Writer.TryWrite((dueTime, GetTimestamp() + dueTime.Ticks));
+        _flow.Value?.TryWrite(dueTime);
         return timer;
+    }
+
+    // The timers of the caller and of what it starts from here on, without those of the loops that run beside it.
+    public ChannelReader<TimeSpan> FollowTimers()
+    {
+        var timers = Channel.CreateUnbounded<TimeSpan>();
+        _flow.Value = timers.Writer;
+        return timers.Reader;
     }
 
     public ValueTask<(TimeSpan Delay, long Due)> NextAlarmAsync(CancellationToken cancellationToken) => _timers.Reader.ReadAsync(cancellationToken);

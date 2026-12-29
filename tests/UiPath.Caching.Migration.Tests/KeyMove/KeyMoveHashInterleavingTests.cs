@@ -23,6 +23,13 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
         new("a merge over a field against a field delete of it", k => [Merge(k, "a"), DeleteField(k, "a")]),
         new("a merge against a replace", k => [Merge(k, "d"), Replace(k, "x")]),
         new("two promotions against a merge", k => [Read(k), Read(k), Merge(k, "d")], 120),
+        new("a merge against a mover, where a move ended before its delete", k => [Merge(k, "d"), Move(k)], 100, EndedMove: true),
+        new("two merges, where a move ended before its delete", k => [Merge(k, "d"), Merge(k, "a")], 100, EndedMove: true),
+        new("a merge against a field delete, where a move ended before its delete", k => [Merge(k, "d"), DeleteField(k, "a")], 100, EndedMove: true),
+        new("a merge against a delete, where a move ended before its delete", k => [Merge(k, "d"), Delete(k)], 100, EndedMove: true),
+        new("a merge against a replace, where a move ended before its delete", k => [Merge(k, "d"), Replace(k, "x")], 100, EndedMove: true),
+        new("a merge, a field delete and a mover with no origin, where a move ended before its delete", k => [Merge(k, "d"), DeleteField(k, "a"), Move(k)], 100, EndedMove: true, NoOrigin: true),
+        new("a merge against a replace with no origin, where a move ended before its delete", k => [Merge(k, "d"), Replace(k, "x")], 100, EndedMove: true, NoOrigin: true),
     ];
 
     public static TheoryData<int, bool> Cases()
@@ -33,7 +40,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
             data.Add(i, true);
         }
 
-        foreach (var i in new[] { 0, 1, 2, 5 })
+        foreach (var i in new[] { 0, 1, 2, 5, 11, 14 })
         {
             data.Add(i, false);
         }
@@ -46,7 +53,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
     public async Task No_schedule_shows_a_hash_no_sequence_of_the_operations_makes_and_every_acknowledged_effect_is_in_the_end(int scenarioIndex, bool scripts)
     {
         var scenario = Scenarios[scenarioIndex];
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, scenario.NoOrigin);
         var scheduler = new StepScheduler();
         var seen = new List<Dictionary<string, string>>();
         kit.Kit.Schedule.Hook = async (_, _) =>
@@ -67,7 +74,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
         var (runs, violations) = await Interleaver.ExploreAsync(
             async choose =>
             {
-                await ResetAsync(kit);
+                await ResetAsync(kit, scenario.EndedMove);
                 lock (seen)
                 {
                     seen.Clear();
@@ -98,7 +105,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
                 return new InterleavingRun(trace, found);
             },
             scenario.MaxRuns,
-            scenario.Operations.Length > 2);
+            scenario.EndedMove || scenario.Operations.Length > 2);
 
         runs.Should().BeGreaterThan(1, scenario.Name);
         violations.Should().BeEmpty(scenario.Name);
@@ -154,6 +161,17 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
             return left.Count == 0 ? null : left;
         },
         true);
+
+    private static Operation Move(string key) => new(
+        "move",
+        async kit =>
+        {
+            var mover = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
+            _ = await mover.MoveAsync(key, TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+            return WriteOutcome.Committed;
+        },
+        state => state,
+        false);
 
     private static Operation Delete(string key) => new(
         "delete",
@@ -222,7 +240,8 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
     private static string Describe(Dictionary<string, string>? state) =>
         state is null ? "no hash" : string.Join(',', state.OrderBy(e => e.Key).Select(e => $"{e.Key}={e.Value}"));
 
-    private static async Task ResetAsync(KeyMoveHashKit kit)
+    // A move that ended before its delete left the whole hash in both keys.
+    private static async Task ResetAsync(KeyMoveHashKit kit, bool endedMove)
     {
         foreach (var key in new[] { kit.L("k"), kit.N("k"), kit.Kit.Names.ForwardFence(kit.N("k")).ToString() })
         {
@@ -230,13 +249,18 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
         }
 
         await kit.SetAsync(kit.L("k"), Original);
+        if (endedMove)
+        {
+            await kit.SetAsync(kit.N("k"), Original);
+        }
+
         await kit.Kit.SetStateAsync("S3");
         kit.Client.Gap();
     }
 
     private sealed record Operation(string Name, Func<KeyMoveHashKit, Task<WriteOutcome>> Run, Func<Dictionary<string, string>?, Dictionary<string, string>?> Transform, bool Changes);
 
-    private sealed record Scenario(string Name, Func<string, Operation[]> Make, int MaxRuns = 200)
+    private sealed record Scenario(string Name, Func<string, Operation[]> Make, int MaxRuns = 200, bool EndedMove = false, bool NoOrigin = false)
     {
         public Operation[] Operations { get; } = Make("k");
     }
