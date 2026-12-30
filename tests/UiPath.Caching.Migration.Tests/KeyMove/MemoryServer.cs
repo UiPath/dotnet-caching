@@ -21,6 +21,12 @@ internal sealed class MemoryServer
     // Runs after a read took its values and before it answers; a read it throws from fails with that error.
     public Func<RedisKey[], Task> Answering { get; set; } = _ => Task.CompletedTask;
 
+    // What a check of a control record fails with; null while it answers.
+    public Exception? CheckFails { get; set; }
+
+    // Whether the exit fence stands on the control records: the read before a write of two copies answers it.
+    public bool Fenced { get; set; }
+
     // What a write fails with; null while writes work.
     public Exception? WriteFails { get; set; }
 
@@ -44,7 +50,9 @@ internal sealed class MemoryServer
     {
         (nameof(IDatabase.StringGetAsync), RedisKey key) => GetAsync(key, args),
         (nameof(IDatabase.StringGetAsync), RedisKey[] keys) => GetManyAsync(keys, args),
-        (nameof(IDatabase.HashGetAsync), RedisKey) => Task.FromResult(ControlId),
+        (nameof(IDatabase.HashGetAsync), RedisKey) => CheckFails is { } failure ? Task.FromException<RedisValue>(failure) : Task.FromResult(ControlId),
+        (nameof(IDatabase.KeyExistsAsync), RedisKey key) => Task.FromResult(!_data.GetValueOrDefault(key).IsNull),
+        (nameof(IDatabase.ScriptEvaluateAsync), string) when args[2] is RedisValue[] { Length: 3 } => RoomAsync(),
         (nameof(IDatabase.StringSetAsync), RedisKey key) => Changed("SET", key, (RedisValue)args[1]!),
         (nameof(IDatabase.KeyDeleteAsync), RedisKey key) => Changed("DEL", key, RedisValue.Null),
         (nameof(IDatabase.ScriptEvaluateAsync), string) => SourceWriteAsync((RedisKey[])args[1]!, (RedisValue[])args[2]!),
@@ -67,6 +75,13 @@ internal sealed class MemoryServer
         RedisValue[] values = [.. keys.Select(key => _data.GetValueOrDefault(key))];
         await Answering(keys);
         return values;
+    }
+
+    // The room of a key's token sets.
+    private Task<RedisResult> RoomAsync()
+    {
+        _commands.Enqueue("ROOM");
+        return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)(Fenced ? MoveScripts.ExitFenced : MoveScripts.Written)), RedisResult.Create(Array.Empty<RedisValue>())]));
     }
 
     // SDEL, SSET or SHSET: a write of the data key under the identity its first argument names. A hash is stored as its arguments.

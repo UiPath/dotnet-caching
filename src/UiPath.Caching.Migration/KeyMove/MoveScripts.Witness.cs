@@ -47,7 +47,7 @@ internal sealed partial class MoveScripts
     private const string WitnessScript = ControlLiveLua + WitnessDigestLua + """
         local control = live(KEYS[1], ARGV[1])
         if control == 'fenced' then return exit_fenced end
-        if control == 'changed' then return 0 end
+        if control == 'changed' then return -1 end
         local limit = tonumber(ARGV[3])
         local size = redis.call('SCARD', KEYS[2])
         if size + #ARGV - 3 > limit then
@@ -195,12 +195,12 @@ internal sealed partial class MoveScripts
             return (ExitFenced, false);
         }
 
-        if (identity && held && room != false)
+        if (!identity)
         {
-            return (WatchAborted, false);
+            return (IdentityMismatch, false);
         }
 
-        return (ExpectationFailed, identity && room == false);
+        return held && room != false ? (WatchAborted, false) : (ExpectationFailed, room == false);
     }
 
     /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns. The checkpoint sets are always read in full.</summary>

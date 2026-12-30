@@ -79,6 +79,9 @@ internal sealed partial class MoveScripts
         };
     }
 
+    internal async Task<long> ControlStandingAsync(RedisKey control, string id) =>
+        WatchedExitGuard(await _db.HashGetAsync(control, ExitGuardFields, Master).ConfigureAwait(false), id);
+
     private static ConditionResult RequireUnfenced(ITransaction transaction, RedisKey control) =>
         transaction.AddCondition(Condition.HashNotExists(control, ExitFenceEpochField));
 

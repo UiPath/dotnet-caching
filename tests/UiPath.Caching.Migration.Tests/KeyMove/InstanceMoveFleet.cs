@@ -23,6 +23,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
+
+    /// <summary>For a connection that only reads the time, so that a busy machine does not end the test.</summary>
+    internal const string PatientClock = ",asyncTimeout=60000";
+
     private const string Section = "RouterCaching";
     private const string UserPassword = "pw";
     private const string Acl = "ACL";
@@ -324,26 +328,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>The state <paramref name="node"/> acts under.</summary>
     public StateRecord? Followed(int node) => _nodes[node].KeyMove!.Monitor.FollowedState(Group);
 
-    /// <summary>Whether a control record left <paramref name="state"/> or has the exit fence that comes before.</summary>
-    public async Task<bool> LeftAsync(StateRecord state)
-    {
-        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
-        {
-            var (db, key) = ControlRecord(side);
-            var fields = await db.HashGetAsync(key, [StateFields.Id, MoveScripts.ExitFenceEpochField]);
-            if (fields[0] != state.Id || !fields[1].IsNull)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    /// <summary>What <paramref name="node"/> writes the caches of the move with.</summary>
+    public InstanceWriter WriterOf(int node) => _nodes[node].Library!.InstanceMoves!(Group)!.Writer;
 
     /// <summary>Moves the clock at the pace of a server's until <paramref name="work"/> ends, for writes that wait on the clock for a state.</summary>
     public async Task WithRunningClockAsync(Task work)
     {
-        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + PatientClock);
         var last = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
         while (!work.IsCompleted)
         {
@@ -453,6 +444,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     /// <summary>How long ago the node last read the state.</summary>
     public TimeSpan? SinceStateRead(int node) => _nodes[node].KeyMove!.Monitor.SnapshotAge();
+
+    /// <summary>Sets the commit marker of the state record alone. Without it the record is as a node reads it halfway through a commit, when the control records have theirs.</summary>
+    public async Task StoreDurableAsync(bool durable)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await dst.GetDatabase().HashSetAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group), StateFields.Durable, durable ? "1" : "0");
+    }
 
     /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced. <paramref name="previousId"/> defaults to the stored identity.</summary>
     public async Task<HashEntry[]> StorePendingAsync(string next, string direction, string? previousId = null)

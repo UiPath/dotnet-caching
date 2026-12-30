@@ -35,6 +35,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         Witness = parts.Reads;
         Breaker = parts.Breaker;
         Writer = new InstanceWriter(parts.Effects, parts.Breaker, InstanceWriter.FenceLife, parts.Wait);
+        Fences = new InstanceFenceClock(time, node.Setup.State.TransitionWait);
         Promotion = new InstancePromotionOptions(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax, changes);
         NodeParts = parts.Node;
     }
@@ -44,6 +45,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     public InstanceWriter Writer { get; }
 
     public InstanceSourceBreaker Breaker { get; }
+
+    public InstanceFenceClock Fences { get; }
 
     public InstancePromotionOptions Promotion { get; }
 
@@ -167,10 +170,11 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         SwitchGate(group);
     }
 
+    // From the age of a pending state alone: the rules close at once when the node reads the records of a commit halfway, and that ends with the commit.
     public TimeSpan WriteWait(string group)
     {
-        var rules = _node.Monitor.RulesFor(group);
-        return rules.Writes == WriteRule.FailClosed ? TimeSpan.Zero : rules.WriteWait ?? _node.Setup.State.TransitionWait;
+        var left = _node.Setup.State.TransitionWait - (_node.Monitor.PendingFor(group) ?? TimeSpan.Zero);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
     }
 
     // The control records are sampled by the driver of the move, which this node does not run yet.

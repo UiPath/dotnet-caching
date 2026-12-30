@@ -2,58 +2,107 @@ using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>The waits of one write an instance move refused before any of it landed. Made at the first refusal, so a write that is accepted at once allocates none.</summary>
+/// <summary>The waits of one write a stage change of an instance move stopped. Made when that first happens, which starts its time, so a write that is accepted at once allocates none.</summary>
 internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string group, InstanceMoveCacheRequirements cache, TimeProvider clock)
 {
     // How often the write runs again under one durable state. A stage change needs one or two; more means records that no state of the node explains.
     private const int MaxReruns = 3;
 
-    private long? _until;
+    private long _until = After(clock, runtime.Fences.Limit);
+    private bool _waited;
     private string? _state;
     private int _reruns;
 
-    /// <summary>Whether the result proves that nothing landed and that only the state was in the way.</summary>
-    public static bool Refused(InstanceWriteResult result) =>
-        result is { Outcome: InstanceWriteOutcome.NotSent, Reason: InstanceWriteResult.IdentityChanged or InstanceWriteResult.StatePending };
+    /// <summary>Whether a step of an earlier run may have landed, so the write can no longer end as not sent.</summary>
+    public bool Landed { get; private set; }
 
-    /// <summary>Waits until the node acts under a durable state; false when the write is refused for good. The caller gives its unit back first, else it holds back the node's ack of that state.</summary>
-    /// <param name="refused">Null when the write was not admitted.</param>
-    public async Task<bool> RunsAgainAsync(InstanceWriteResult? refused, CancellationToken cancellationToken)
+    /// <summary>What stopped the last run; null when it was not admitted.</summary>
+    public string? Reason { get; private set; }
+
+    private bool Over => clock.GetTimestamp() >= _until;
+
+    /// <summary>Whether only the state was in the way. The server answered each command of the run, so none is on its way, whether the run ends not sent or unknown.</summary>
+    public static bool Stopped(InstanceWriteResult result) =>
+        result is { Outcome: InstanceWriteOutcome.NotSent or InstanceWriteOutcome.Unknown, Reason: InstanceWriteResult.IdentityChanged or InstanceWriteResult.StatePending or InstanceWriteResult.ExitFenced };
+
+    /// <summary>The result of the last run in view of the runs before it.</summary>
+    public static InstanceWriteResult Ended(InstanceWriteWait? wait, InstanceWriteResult result) =>
+        wait is { Landed: true } && result.Outcome != InstanceWriteOutcome.Applied ? result with { Outcome = InstanceWriteOutcome.Unknown } : result;
+
+    /// <summary>Waits until the node acts under a state the write can run in; false when its time is over or the state closes it. The caller gives its unit back first, else it holds back the node's ack of that state.</summary>
+    /// <param name="stopped">Null when the write was not admitted.</param>
+    /// <param name="under">The state the write ran under, if any.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    public async Task<bool> RunsAgainAsync(InstanceWriteResult? stopped, StateRecord? under, CancellationToken cancellationToken)
     {
-        if (refused is { Reason: InstanceWriteResult.IdentityChanged })
+        Reason = stopped?.Reason;
+        Landed |= stopped is { Outcome: InstanceWriteOutcome.Unknown };
+        if (stopped is { Reason: InstanceWriteResult.IdentityChanged })
         {
             RouterTelemetry.CountMove(RouterTelemetry.KeyMoveIdentityRerun, cache.Cache, group);
         }
 
+        var fenced = stopped is { Reason: InstanceWriteResult.ExitFenced } ? under?.Id : null;
+        if (fenced is not null)
+        {
+            // Starts the group's time, also when the state read then takes long.
+            _ = runtime.Fences.Waits(group, fenced);
+        }
+
         // The first catch-up may have reused a state read from before the refusal.
-        if (_until is not null)
+        var paused = _waited;
+        if (paused && Over)
+        {
+            return false;
+        }
+
+        if (paused)
         {
             await PauseAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await runtime.CatchUpAsync(group, cancellationToken).ConfigureAwait(false);
-        _until ??= clock.GetTimestamp() + (long)(runtime.WriteWait(group).TotalSeconds * clock.TimestampFrequency);
+        await CatchUpAsync(cancellationToken).ConfigureAwait(false);
+        if (!_waited)
+        {
+            _waited = true;
+            _until = Math.Min(_until, After(clock, runtime.WriteWait(group)));
+        }
+
         while (runtime.State(group) is { } state && InstanceWritePrograms.Of(state, cache.NoOrigin, delete: false) != InstanceWriteProgram.Closed)
         {
-            if (state.Durable || state.State == KeyMoveStates.Off)
+            if ((state.Id == fenced ? Fenced(state.Id, paused) : Durable(state)) is { } runs)
             {
-                return Counts(state);
-            }
-
-            if (clock.GetTimestamp() >= _until)
-            {
-                return false;
+                return runs;
             }
 
             await PauseAsync(cancellationToken).ConfigureAwait(false);
-            await runtime.CatchUpAsync(group, cancellationToken).ConfigureAwait(false);
+            await CatchUpAsync(cancellationToken).ConfigureAwait(false);
+            paused = true;
         }
 
         return false;
     }
 
-    private bool Counts(StateRecord state)
+    private static long After(TimeProvider clock, TimeSpan time) => clock.GetTimestamp() + (long)(time.TotalSeconds * clock.TimestampFrequency);
+
+    // The state keeps its id while the fence is up, and only a run shows that the fence is gone, so there is one a poll.
+    private bool? Fenced(string id, bool paused)
     {
+        if (Over || !runtime.Fences.Waits(group, id))
+        {
+            return false;
+        }
+
+        return paused ? true : null;
+    }
+
+    private bool? Durable(StateRecord state)
+    {
+        if (!state.Durable && state.State != KeyMoveStates.Off)
+        {
+            return Over ? false : null;
+        }
+
         if (_state != state.Id)
         {
             _state = state.Id;
@@ -61,6 +110,20 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
         }
 
         return _reruns++ < MaxReruns;
+    }
+
+    // Only this write stops waiting for a read that does not answer: the read goes on for the others that share it.
+    private async Task CatchUpAsync(CancellationToken cancellationToken)
+    {
+        var left = clock.GetElapsedTime(clock.GetTimestamp(), _until);
+        try
+        {
+            await runtime.CatchUpAsync(group, cancellationToken).WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, clock, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException) when (Over)
+        {
+            // The state the node holds decides.
+        }
     }
 
     private Task PauseAsync(CancellationToken cancellationToken) => Task.Delay(InstanceMoveHost.ReadCatchUpReuse, clock, cancellationToken);

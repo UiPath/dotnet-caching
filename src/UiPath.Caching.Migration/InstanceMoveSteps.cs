@@ -10,6 +10,11 @@ internal readonly struct InstanceMoveSteps(
 
     public WriteResult Typed(string key, InstanceWriteResult result, InstanceAdmission admission)
     {
+        if (result.Outcome != InstanceWriteOutcome.Applied)
+        {
+            runtime.Writer.Unwritten?.Invoke(result);
+        }
+
         switch (result.Outcome)
         {
             case InstanceWriteOutcome.Applied:
@@ -20,6 +25,14 @@ internal readonly struct InstanceMoveSteps(
             default:
                 return WriteOutcome.NotSent;
         }
+    }
+
+    // A write no run of which was left to try. Its runs were answered, so there is no unit to keep, only the key's local copy to hold back when one may have landed.
+    public WriteResult Unfinished(InstanceWriteWait? wait)
+    {
+        var landed = wait is { Landed: true };
+        runtime.Writer.Unwritten?.Invoke(new InstanceWriteResult(landed ? InstanceWriteOutcome.Unknown : InstanceWriteOutcome.NotSent, wait?.Reason));
+        return landed ? WriteResult.UnknownWithin(settleWithin()) : WriteOutcome.NotSent;
     }
 
     // A command with no identity may land after the node acknowledges the next one, so its unit stays counted for as long as the command can stay in flight.

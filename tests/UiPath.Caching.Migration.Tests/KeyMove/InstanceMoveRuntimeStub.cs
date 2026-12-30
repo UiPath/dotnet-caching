@@ -25,6 +25,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public InstanceSourceBreaker Breaker { get; init; } = null!;
 
+    public InstanceFenceClock Fences => field ??= new InstanceFenceClock(Time, TimeSpan.FromSeconds(10));
+
     public InstancePromotionOptions Promotion { get; init; } = new(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax);
 
     public bool Agrees { get; set; }

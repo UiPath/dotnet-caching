@@ -12,6 +12,9 @@ internal interface IInstanceMoveRuntime
 
     InstanceSourceBreaker Breaker { get; }
 
+    /// <summary>The time the writes of a group have left behind an exit fence.</summary>
+    InstanceFenceClock Fences { get; }
+
     /// <summary>The timings and hooks of a promotion a client runs before a field write, as the mover's own.</summary>
     InstancePromotionOptions Promotion { get; }
 
@@ -33,7 +36,7 @@ internal interface IInstanceMoveRuntime
     /// <summary>Moves the gate to the identity the node acts under and, when it already showed it, reads the group's state first; for a call that found the node behind the move.</summary>
     Task CatchUpAsync(string group, CancellationToken cancellationToken);
 
-    /// <summary>How long a refused write may wait for the group's state to be durable; less the longer the state has been pending, and zero where the rules close the writes.</summary>
+    /// <summary>How long a refused write may wait for the group's state to be durable; less the longer the state has been pending.</summary>
     TimeSpan WriteWait(string group);
 
     /// <summary>Whether the latest sample of the group's control records on both instances shows the move with this id in one state; false until a sample says so, and again once it is too old.</summary>

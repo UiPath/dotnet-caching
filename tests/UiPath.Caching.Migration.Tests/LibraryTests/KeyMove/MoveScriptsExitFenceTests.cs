@@ -233,6 +233,24 @@ public sealed class MoveScriptsExitFenceTests(TwoServerFixture fixture)
         (await witness.ScriptsOf(RecordSide.Dst).CheckWitnessTokenResultAsync(local.Control, local.Tokens, state.Id, "present")).Should().Be(MoveScripts.ExitFenced);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_witness_write_tells_another_identity_from_a_full_set(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var initial = await kit.SeedAsync();
+        (await kit.RunAsync(initial, TwoServerKit.Target(initial, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        var local = witness.Keys(kit.Group, kit.LibraryPrefix + "witness-codes", RecordSide.Dst).Key;
+        var commands = witness.ScriptsOf(RecordSide.Dst);
+        await kit.RawDst.SetAddAsync(local.PeerWitnesses, [.. Enumerable.Range(0, MoveScripts.WitnessTokenLimit).Select(i => (RedisValue)$"held-{i}")]);
+
+        (await commands.WriteWitnessResultAsync(local.Effect.Control, local.PeerWitnesses, "older", ["new"])).Should().Be(MoveScripts.IdentityMismatch);
+        (await commands.WriteWitnessResultAsync(local.Effect.Control, local.PeerWitnesses, state.Id, ["new"])).Should().Be(MoveScripts.ExpectationFailed);
+    }
+
     internal static RedisValue[] ProvenTokens() => [.. Enumerable.Range(0, MoveScripts.CompactAt).Select(i => (RedisValue)$"proven-{i}")];
 
     private static async Task AssertMutationsRefusedAsync(MoveScripts commands, InstanceKeyRecords local, StateRecord state, TimeProvider time)

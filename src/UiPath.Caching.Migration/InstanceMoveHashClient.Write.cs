@@ -23,6 +23,7 @@ internal sealed partial class InstanceMoveHashClient<T>
         Delete,
         Refused,
         IdentityChanged,
+        ExitFenced,
     }
 
     public ValueTask<WriteResult> SetAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
@@ -186,44 +187,42 @@ internal sealed partial class InstanceMoveHashClient<T>
         };
     }
 
-    // The effect, or a key delete when it is null, under the adopted state. A write that a stage change refused waits for the new state and runs again as a new one, from the effect it was given.
+    // The effect, or a key delete when it is null, under the adopted state. A write that a stage change stopped waits for the new state and runs again as a new one, from the effect it was given.
     private async ValueTask<WriteResult> WriteAsync(string key, InstanceHashEffect? effect, long life, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         InstanceWriteWait? wait = null;
+        var deleted = false;
         while (true)
         {
             using var admission = _runtime.Admit(_group);
-            InstanceWriteResult? refused = null;
+            InstanceWriteResult? stopped = null;
             if (admission is not null)
             {
                 var logical = _standardKey(key);
                 var ready = await ReadyAsync(logical, effect, admission.State, cancellationToken).ConfigureAwait(false);
-                if (ready == FieldReady.Refused)
-                {
-                    return WriteOutcome.NotSent;
-                }
-
                 var result = await SendAsync(logical, ready, effect, life, admission.State, cancellationToken).ConfigureAwait(false);
-                if (!InstanceWriteWait.Refused(result))
+                if (!InstanceWriteWait.Stopped(result))
                 {
-                    return _steps.Typed(key, result, admission);
+                    return _steps.Typed(key, InstanceWriteWait.Ended(wait, result), admission);
                 }
 
-                refused = result;
+                stopped = result;
+                deleted |= ready == FieldReady.Delete && result.Outcome == InstanceWriteOutcome.Unknown;
                 admission.Dispose();
             }
             else if (!MayCatchUp())
             {
-                return WriteOutcome.NotSent;
+                return _steps.Unfinished(wait);
             }
 
             wait ??= new InstanceWriteWait(_runtime, _group, _cache, _clock);
-            if (!await wait.RunsAgainAsync(refused, cancellationToken).ConfigureAwait(false))
+            if (!await wait.RunsAgainAsync(stopped, admission?.State, cancellationToken).ConfigureAwait(false))
             {
-                return WriteOutcome.NotSent;
+                return _steps.Unfinished(wait);
             }
 
-            (effect, life) = _steps.LifetimeOf(deadline) is { } left ? (effect, left) : (null, MoveScripts.NoExpiry);
+            // After a run that may have deleted the key, the fields alone would be a hash with the others missing.
+            (effect, life) = _steps.LifetimeOf(deadline) is { } left && !deleted ? (effect, left) : (null, MoveScripts.NoExpiry);
         }
     }
 
@@ -233,7 +232,9 @@ internal sealed partial class InstanceMoveHashClient<T>
     // A field write that deletes runs the same program and checks as a key delete, so both copies go and a read loads the hash again from the origin.
     private Task<InstanceWriteResult> SendAsync(string logical, FieldReady ready, InstanceHashEffect? effect, long life, StateRecord state, CancellationToken cancellationToken) => ready switch
     {
+        FieldReady.Refused => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent)),
         FieldReady.IdentityChanged => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged)),
+        FieldReady.ExitFenced => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ExitFenced)),
         FieldReady.Delete => _runtime.Writer.WriteHashAsync(_group, logical, _cache, state, null, MoveScripts.NoExpiry, cancellationToken),
         _ => _runtime.Writer.WriteHashAsync(_group, logical, _cache, state, effect, life, cancellationToken),
     };
@@ -301,12 +302,19 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
     }
 
-    // A source copy that is left refuses the write only while its state stands. The destination control takes a newer identity first.
+    // A source copy that is left refuses the write only while its state stands. The source control takes the exit fence first and a newer identity last, so it is asked first.
     private async ValueTask<FieldReady> RefusedUnderAsync(string logical, StateRecord state)
     {
         try
         {
-            return await _runtime.Witness.ControlHoldsAsync(RecordSide.Dst, _group, logical, state.Id).ConfigureAwait(false) ? FieldReady.Refused : FieldReady.IdentityChanged;
+            var source = await _runtime.Witness.ControlStandingAsync(RecordSide.Src, _group, logical, state.Id).ConfigureAwait(false);
+            var standing = source == MoveScripts.Written ? await _runtime.Witness.ControlStandingAsync(RecordSide.Dst, _group, logical, state.Id).ConfigureAwait(false) : source;
+            return standing switch
+            {
+                MoveScripts.ExitFenced => FieldReady.ExitFenced,
+                MoveScripts.IdentityMismatch => FieldReady.IdentityChanged,
+                _ => FieldReady.Refused,
+            };
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

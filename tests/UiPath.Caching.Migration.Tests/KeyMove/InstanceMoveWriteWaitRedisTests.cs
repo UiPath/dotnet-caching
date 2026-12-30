@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
-using System.Diagnostics.Metrics;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -12,13 +12,110 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, ITestOutputHelper output)
 {
     private const string Key = "k";
-    private const string Refused = "refused";
+    private const string HashKey = "h";
+    private const string Miss = "";
     private const int Done = 5;
+
+    // The steps of a pending state move the clock too, in all by less than the time a write may wait.
+    private const int PendingSteps = 180;
+    private static readonly TimeSpan PendingPause = TimeSpan.FromMilliseconds(50);
 
     private static readonly HashWriteOptions Replace = new(HashCacheSetOption.KeyReplace, null);
     private static readonly HashWriteOptions Merge = new(HashCacheSetOption.HashReplace, null);
 
+    // Each with what a read may find after it over the string v1, or the hash of a and b. A field write may delete the key instead, which a read then loads again; the field alone would be wrong.
+    private static readonly Dictionary<string, (Func<InstanceMoveRig, ValueTask<WriteResult>> Send, string[] Reads)> Operations = new()
+    {
+        ["set"] = (rig => rig.Client.SetAsync(Key, new Item("v2"), null, Ct), ["v2"]),
+        ["remove"] = (rig => rig.Client.RemoveAsync(Key, Ct), [Miss]),
+        ["hash set"] = (rig => rig.HashClient.SetAsync(HashKey, Fields("c"), Replace, Ct), ["c"]),
+        ["hash merge"] = (rig => rig.HashClient.SetAsync(HashKey, Fields("c"), Merge, Ct), ["a b c", Miss]),
+        ["hash field removal"] = (rig => rig.HashClient.RemoveFieldsAsync(HashKey, ["b"], Ct), ["a", Miss]),
+        ["hash remove"] = (rig => rig.HashClient.RemoveAsync(HashKey, Ct), [Miss]),
+    };
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    // The stage changes, or the exit fence rises, before the n-th command the write sends to a side.
+    public static TheoryData<string, bool, bool, bool, int> Places()
+    {
+        var data = new TheoryData<string, bool, bool, bool, int>();
+        foreach (var name in Operations.Keys)
+        {
+            foreach (var place in Enumerable.Range(0, 32))
+            {
+                data.Add(name, (place & 1) == 0, (place & 2) == 0, (place & 4) == 0, (place >> 3) + 1);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_write_lands_whichever_of_its_commands_a_stage_change_comes_before(string name, bool noOrigin, bool fence, bool source, int command)
+    {
+        InstanceMoveRig? opened = null;
+        var sent = -1;
+        IDatabase Cut(IDatabase database) => BeforeEach(database, async () =>
+        {
+            if (sent >= 0 && ++sent == command)
+            {
+                await (fence ? FenceAsync(opened!) : MovedOnAsync(opened!, KeyMoveStates.Copied));
+            }
+        });
+        await using var rig = opened = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions
+        {
+            NoOrigin = noOrigin,
+            Durable = noOrigin,
+            EffectsOnSrc = database => source ? Cut(database) : database,
+            EffectsOnDst = database => source ? database : Cut(database),
+        });
+        if (fence)
+        {
+            await MovedOnAsync(rig, KeyMoveStates.Copied);
+        }
+
+        await rig.UseAsync(fence ? KeyMoveStates.Copied : KeyMoveStates.Copying);
+        (await SetAsync(rig, hash: false, "v1")).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.HashClient.SetAsync(HashKey, Fields("a", "b"), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        using var broken = new KeyMoveMeterRecorder(KeyMoveTelemetry.ContractBrokenInstrument, rig.Kit.Group);
+        sent = 0;
+
+        var result = await rig.EndsAsync(Operations[name].Send(rig));
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        output.WriteLine($"commands: {sent}");
+        broken.Measured.Should().BeEmpty();
+        Operations[name].Reads.Should().Contain(await FoundAsync(rig, name));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_write_after_one_that_lost_its_token_is_refused_at_once(bool hash)
+    {
+        InstanceMoveRig? opened = null;
+        var sent = -1;
+        await using var rig = opened = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions
+        {
+            EffectsOnSrc = database => BeforeEach(database, async () =>
+            {
+                // The room, the effect, then the check of its token.
+                if (sent >= 0 && ++sent == 3)
+                {
+                    await opened!.Kit.RawSrc.KeyDeleteAsync(opened.Records(RecordSide.Src, Key).Effect.Tokens);
+                }
+            }),
+        });
+        await rig.UseAsync(KeyMoveStates.Copying);
+        sent = 0;
+
+        (await RemoveAsync(rig, hash)).Outcome.Should().Be(WriteOutcome.Unknown);
+        (await RemoveAsync(rig, hash)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        rig.Runtime.CatchUps.Should().Be(0);
+    }
 
     [Theory]
     [InlineData(false, false, false)]
@@ -77,24 +174,57 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         (await rig.HashClient.ReadAsync(Key, null, Ct)).Fields!.Keys.Should().BeEquivalentTo("a", "b", "c");
     }
 
-    [Fact]
-    public async Task No_write_is_refused_for_a_state_its_node_has_not_read_while_a_move_goes_there_and_back_and_then_to_its_end()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_write_waits_when_its_node_reads_the_records_of_a_commit_halfway(bool hash)
     {
-        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true, PendingPause = TimeSpan.FromSeconds(1) });
-        await using var load = new WriteLoad(fleet);
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true });
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await fleet.SetFlagAsync(InstanceMoveEndToEndTests.Forward[0].Flag);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(InstanceMoveEndToEndTests.Forward[0].Stage);
+        await fleet.StoreDurableAsync(false);
+        await fleet.ReadStateAsync();
+
+        await fleet.WithRunningClockAsync(WriteAsync());
+
+        async Task WriteAsync()
+        {
+            var write = hash ? fleet.HashCache(0).SetAsync(Key, Fields("a"), Ct).AsTask() : fleet.Cache(0).SetAsync("items:a", new Item("v"), token: Ct).AsTask();
+            var began = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
+            while (await KeyMoveKit.ServerTimeAsync(mux.GetDatabase()) - began < TimeSpan.FromMilliseconds(300))
+            {
+                write.IsCompleted.Should().BeFalse("the write waits for the commit");
+            }
+
+            await fleet.StoreDurableAsync(true);
+
+            (await write).Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task No_write_answers_false_while_a_move_goes_there_and_back_and_then_to_its_end()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true, PendingPause = PendingPause });
+        await using var time = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + InstanceMoveFleet.PatientClock);
+        await using var load = new WriteLoad(fleet, time.GetDatabase());
 
         await fleet.WithRunningClockAsync(load.WhileAsync(async () =>
         {
             await ForwardAsync(fleet, last: 4);
             await fleet.SetFlagAsync(InstanceMoveFleet.Off);
-            await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 90);
+            await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: PendingSteps);
             await ForwardAsync(fleet, Done);
         }));
 
-        output.WriteLine($"{load.Calls} calls, {load.Failed.Count} answered false");
-        output.WriteLine(string.Join(Environment.NewLine, load.Failed.GroupBy(call => call).Select(calls => $"{calls.Key}: {calls.Count()}").Order(StringComparer.Ordinal)));
+        output.WriteLine($"{load.Calls} calls, {load.Failed.Count} answered false, the longest call {load.Longest.Time.TotalMilliseconds:F0} ms, a {load.Longest.Name}");
+        var reasons = string.Join(Environment.NewLine, load.Failed.GroupBy(call => call).Select(calls => $"{calls.Key}: {calls.Count()}").Order(StringComparer.Ordinal));
+        output.WriteLine(reasons);
+        output.WriteLine(string.Join(Environment.NewLine, load.Refusals.GroupBy(span => span.From).Select(spans => $"refused from {spans.Key}: {spans.Max(span => span.Time).TotalMilliseconds:F0} ms").Order(StringComparer.Ordinal)));
         load.Calls.Should().BeGreaterThan(1000);
-        load.Failed.Where(cause => cause.StartsWith(Refused, StringComparison.Ordinal)).Should().BeEmpty("a write that meets a stage change waits for the state: " + fleet.Diagnostics());
+        load.Failed.Should().BeEmpty("a write that meets a stage change waits for the state, but these did not: {0}{1}{2}", reasons, Environment.NewLine, fleet.Diagnostics());
     }
 
     private static async Task ForwardAsync(InstanceMoveFleet fleet, int last)
@@ -104,9 +234,53 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         foreach (var (stage, flag) in InstanceMoveEndToEndTests.Forward.Append((KeyMoveStates.Done, Done)).Where(step => step.Item2 <= last))
         {
             await fleet.SetFlagAsync(flag);
-            await fleet.AdvanceAsync(stage, steps: 90);
+            await fleet.AdvanceAsync(stage, steps: PendingSteps);
         }
     }
+
+    // Runs work before each script or transaction the database sends.
+    private static IDatabase BeforeEach(IDatabase database, Func<Task> work)
+    {
+        return InterceptingProxy.Wrap(database, (method, args) => method.Name switch
+        {
+            nameof(IDatabase.ScriptEvaluateAsync) when args is [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags] => AfterWorkAsync(() => database.ScriptEvaluateAsync(script, keys, values, flags)),
+            nameof(IDatabase.CreateTransaction) => Transaction(database.CreateTransaction()),
+            _ => InterceptingProxy.Proceed,
+        });
+
+        ITransaction Transaction(ITransaction transaction) => InterceptingProxy.Wrap(transaction, (method, args) =>
+            method.Name == nameof(ITransaction.ExecuteAsync) && args is [CommandFlags flags] ? AfterWorkAsync(() => transaction.ExecuteAsync(flags)) : InterceptingProxy.Proceed);
+
+        async Task<TResult> AfterWorkAsync<TResult>(Func<Task<TResult>> send)
+        {
+            await work();
+            return await send();
+        }
+    }
+
+    // The leader fences both controls to leave copied, then gives up: a transition into the same stage lifts the fences. The node reads that at its third poll.
+    private static async Task FenceAsync(InstanceMoveRig rig)
+    {
+        var state = (await rig.Kit.ReadStateAsync())!;
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            await rig.Raw(side).HashSetAsync(rig.Records(side, Key).Effect.Control, MoveScripts.ExitFenceEpochField, state.Ep + 1);
+        }
+
+        rig.Runtime.CatchingUp = async () =>
+        {
+            if (rig.Runtime.CatchUps == 3)
+            {
+                await MovedOnAsync(rig, state.State);
+                rig.Runtime.Current = await rig.Kit.ReadStateAsync();
+            }
+        };
+    }
+
+    // The value, or the names of the fields.
+    private static async Task<string> FoundAsync(InstanceMoveRig rig, string name) => name.StartsWith("hash", StringComparison.Ordinal)
+        ? string.Join(' ', ((await rig.HashClient.ReadAsync(HashKey, null, Ct)).Fields?.Keys ?? []).Order(StringComparer.Ordinal))
+        : (await rig.Client.ReadAsync(Key, Ct)).Value?.Name ?? Miss;
 
     // The servers go through the stages; the node still holds the state it had, until it catches up.
     private static async Task MovedOnAsync(InstanceMoveRig rig, params string[] stages)
@@ -133,30 +307,31 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         : (await rig.Client.ReadAsync(Key, Ct)).Value?.Name;
 
     /// <summary>Both nodes set and remove strings, hashes and hash fields through the cache, one call after the other for each key.</summary>
-    private sealed class WriteLoad(InstanceMoveFleet fleet) : IAsyncDisposable
+    private sealed class WriteLoad(InstanceMoveFleet fleet, IDatabase time) : IAsyncDisposable
     {
         private const int Nodes = 2;
 
-        private readonly MeterListener _meters = new();
         private readonly AsyncLocal<Call?> _running = new();
-        private readonly ConcurrentDictionary<(int Node, string? State), bool> _closed = new();
+        private readonly Lock _gate = new();
         private int _calls;
 
         public ConcurrentQueue<string> Failed { get; } = new();
+
+        /// <summary>How long a node answered false to every write of a key, by the clock of the destination, and the state it began in.</summary>
+        public ConcurrentQueue<(string From, TimeSpan Time)> Refusals { get; } = new();
+
+        /// <summary>The longest call and the state it began in.</summary>
+        public (TimeSpan Time, string Name) Longest { get; private set; }
 
         public int Calls => Volatile.Read(ref _calls);
 
         public async Task WhileAsync(Func<Task> move)
         {
-            _meters.InstrumentPublished = static (instrument, listener) =>
+            for (var node = 0; node < Nodes; node++)
             {
-                if (instrument.Name is RouterTelemetry.RouterPending or KeyMoveTelemetry.ContractBrokenInstrument)
-                {
-                    listener.EnableMeasurementEvents(instrument);
-                }
-            };
-            _meters.SetMeasurementEventCallback<long>((instrument, _, _, _) => Measured(instrument.Name));
-            _meters.Start();
+                fleet.WriterOf(node).Unwritten = Ended;
+            }
+
             using var moved = new CancellationTokenSource();
             var running = Task.Run(() => Task.WhenAll(Enumerable.Range(0, Nodes).SelectMany(node => new[] { StringsAsync(node, moved.Token), HashesAsync(node, moved.Token) })), Ct);
             try
@@ -173,7 +348,6 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         /// <summary>A write of unknown outcome holds its key by this clock, which a node that stops waits for.</summary>
         public ValueTask DisposeAsync()
         {
-            _meters.Dispose();
             fleet.Clock.Advance(TimeSpan.FromMinutes(5));
             return ValueTask.CompletedTask;
         }
@@ -182,10 +356,11 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         {
             var cache = fleet.Cache(node);
             var key = $"items:w{node}";
+            var writer = new Writer(node);
             while (!moved.IsCancellationRequested)
             {
-                await CallAsync(node, "set", () => cache.SetAsync(key, new Item("v"), token: Ct));
-                await CallAsync(node, "remove", () => cache.RemoveAsync(key, Ct));
+                await CallAsync(writer, "set", () => cache.SetAsync(key, new Item("v"), token: Ct));
+                await CallAsync(writer, "remove", () => cache.RemoveAsync(key, Ct));
             }
         }
 
@@ -193,67 +368,66 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         {
             var cache = fleet.HashCache(node);
             var key = $"w{node}";
+            var writer = new Writer(node);
             while (!moved.IsCancellationRequested)
             {
-                await CallAsync(node, "hash set", () => cache.SetAsync(key, Fields("a", "b"), Ct));
-                await CallAsync(node, "hash merge", () => cache.SetAsync(key, Fields("c"), new HashCacheEntryOptions { SetOption = HashCacheSetOption.HashReplace }, Ct));
-                await CallAsync(node, "hash field removal", () => cache.RemoveFieldsAsync(key, ["a"], Ct));
-                await CallAsync(node, "hash remove", () => cache.RemoveAsync(key, Ct));
+                await CallAsync(writer, "hash set", () => cache.SetAsync(key, Fields("a", "b"), Ct));
+                await CallAsync(writer, "hash merge", () => cache.SetAsync(key, Fields("c"), new HashCacheEntryOptions { SetOption = HashCacheSetOption.HashReplace }, Ct));
+                await CallAsync(writer, "hash field removal", () => cache.RemoveFieldsAsync(key, ["a"], Ct));
+                await CallAsync(writer, "hash remove", () => cache.RemoveAsync(key, Ct));
             }
         }
 
-        private async Task CallAsync(int node, string name, Func<ValueTask<bool>> send)
+        private async Task CallAsync(Writer writer, string name, Func<ValueTask<bool>> send)
         {
             Interlocked.Increment(ref _calls);
-            var call = new Call { Node = node, State = fleet.Followed(node) };
+            var state = fleet.Followed(writer.Node);
+            var call = new Call($"{state?.State} {state?.Direction}");
             _running.Value = call;
-            if (!await send())
+            var began = await NowAsync();
+            var done = await send();
+            var ended = await NowAsync();
+            lock (_gate)
             {
-                Failed.Enqueue(await CauseAsync(call) ?? $"{Refused} {name} at {call.State?.State} {call.State?.Direction}");
+                Longest = Longest.Time > ended - began ? Longest : (ended - began, $"{name} at {call.At}");
+            }
+
+            if (!done)
+            {
+                Failed.Enqueue($"{name} at {call.At}: {call.Reason ?? "no result of the move"}");
+                writer.Refused ??= (call.At, began);
+            }
+            else if (writer.Refused is { } since)
+            {
+                Refusals.Enqueue((since.From, ended - since.Began));
+                writer.Refused = null;
             }
         }
 
-        // The two causes that no wait of a write covers: a state the writer closed, and the fence of a last stage.
-        private async Task<string?> CauseAsync(Call call)
+        private Task<DateTimeOffset> NowAsync() => KeyMoveKit.ServerTimeAsync(time);
+
+        // Runs in the flow of the call the result belongs to.
+        private void Ended(InstanceWriteResult result)
         {
-            if (call.Unknown)
+            if (_running.Value is { } call)
             {
-                return "unknown outcome";
+                call.Reason = $"{result.Outcome} {result.Reason ?? "with no reason"}";
             }
-
-            if (_closed.ContainsKey((call.Node, call.State?.Id)) || _closed.ContainsKey((call.Node, fleet.Followed(call.Node)?.Id)))
-            {
-                return "contract closed";
-            }
-
-            return call.State is { State: KeyMoveStates.Copied } copied && await fleet.LeftAsync(copied) ? "exit fenced" : null;
         }
 
-        // Runs in the flow of the call that made the measurement.
-        private void Measured(string instrument)
+        private sealed class Call(string at)
         {
-            if (_running.Value is not { } call)
-            {
-                return;
-            }
+            public string At => at;
 
-            if (instrument == RouterTelemetry.RouterPending)
-            {
-                call.Unknown = true;
-                return;
-            }
-
-            _closed.TryAdd((call.Node, call.State?.Id), true);
-            _closed.TryAdd((call.Node, fleet.Followed(call.Node)?.Id), true);
+            public string? Reason { get; set; }
         }
 
-        private sealed class Call
+        // One flow of calls, and since when each of them answers false.
+        private sealed class Writer(int node)
         {
-            public required int Node { get; init; }
+            public int Node => node;
 
-            public required StateRecord? State { get; init; }
-
-            public bool Unknown { get; set; }
+            public (string From, DateTimeOffset Began)? Refused { get; set; }
         }
     }
 }

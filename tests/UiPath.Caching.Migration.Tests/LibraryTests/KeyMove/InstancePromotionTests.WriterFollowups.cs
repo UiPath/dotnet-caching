@@ -259,6 +259,30 @@ public sealed partial class InstancePromotionTests
         busy.Measured.Should().OnlyContain(m => m.Tags["reason"] == CheckedMoveResult.TokenCapacity);
     }
 
+    // A stage change between two commands of a write: before the witness of its first step, and before its second step.
+    [Theory]
+    [InlineData(true, WriterFirstWitnessCall)]
+    [InlineData(false, WriterFirstWitnessCall)]
+    [InlineData(true, WriterBumpCall)]
+    [InlineData(false, WriterBumpCall)]
+    public async Task A_write_that_meets_a_newer_identity_after_its_first_effect_is_unknown_and_leaves_the_group_open(bool scripts, int call)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "newer-identity";
+        var control = Records(kit, RecordSide.Dst, logical).Effect.Control;
+        await kit.RawSrc.StringSetAsync(L(kit, logical), "v0");
+        var cut = Writer(kit, dst: AtCall(kit.RawDst, call, before: () => kit.RawDst.HashSetAsync(control, StateFields.Id, "newer")));
+        using var broken = new KeyMoveMeterRecorder(BrokenInstrument, kit.Group);
+
+        var result = await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);
+
+        result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.IdentityChanged));
+        broken.Measured.Should().BeEmpty();
+        await kit.RawDst.HashSetAsync(control, StateFields.Id, state.Id);
+        (await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v2", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -269,10 +293,10 @@ public sealed partial class InstancePromotionTests
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "contract-lost";
-        var (l, n) = (Records(kit, RecordSide.Src, logical).Effect, Records(kit, RecordSide.Dst, logical).Effect);
+        var l = Records(kit, RecordSide.Src, logical).Effect;
         await kit.RawSrc.StringSetAsync(l.Data, "v0");
         var cut = peerWitness
-            ? Writer(kit, dst: AtCall(kit.RawDst, WriterFirstWitnessCall, before: () => kit.RawDst.HashSetAsync(n.Control, StateFields.Id, "newer")))
+            ? Writer(kit, dst: AtCall(kit.RawDst, WriterFirstWitnessCall, before: () => FillAsync(kit.RawDst, Records(kit, RecordSide.Dst, logical).PeerWitnesses)))
             : Writer(kit, src: AtCall(kit.RawSrc, WriterSourceCheckCall, before: () => kit.RawSrc.KeyDeleteAsync(l.Tokens)));
         using var broken = new KeyMoveMeterRecorder(BrokenInstrument, kit.Group);
 
@@ -280,7 +304,6 @@ public sealed partial class InstancePromotionTests
         var second = await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v2", MoveScripts.NoExpiry, Ct);
         var newMove = await cut.WriteAsync(kit.Group, logical, OriginBacked, state with { Id = NewMoveId }, "v3", MoveScripts.NoExpiry, Ct);
         var sameMove = await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v4", MoveScripts.NoExpiry, Ct);
-        await kit.RawDst.HashSetAsync(n.Control, StateFields.Id, state.Id);
         var other = await Writer(kit).WriteAsync(kit.Group, logical, OriginBacked, state, "v5", MoveScripts.NoExpiry, Ct);
 
         using var scope = new AssertionScope();
@@ -344,6 +367,9 @@ public sealed partial class InstancePromotionTests
     private static RedisTimeoutException Sent(string message) => new(CommandFlags.None, message, CommandStatus.Sent);
 
     // The n-th script or transaction this database sends is taken and never answered.
+    private static Task<long> FillAsync(IDatabase database, RedisKey witnesses) =>
+        database.SetAddAsync(witnesses, [.. Enumerable.Range(0, MoveScripts.WitnessTokenLimit).Select(i => (RedisValue)$"held-{i}")]);
+
     private static IDatabase NoReplyAtCall(IDatabase database, int call) => FailAtCall(database, call, () => Sent(NoReply));
 
     // The n-th transaction of this database fails its EXEC as the client does when the server refused a queued command: EXECABORT, with no word of the cause

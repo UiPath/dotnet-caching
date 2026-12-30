@@ -87,6 +87,10 @@ internal sealed partial class InstanceWitness
     internal async Task<bool> ControlHoldsAsync(RecordSide side, string group, string logical, string id) =>
         await ScriptsOf(side).ControlIdAsync(Effect(group, logical, side).Control).ConfigureAwait(false) == id;
 
+    /// <summary>Whether the control record of the key's slot on <paramref name="side"/> holds <paramref name="id"/> with no exit fence: written, or the code that refuses a write.</summary>
+    internal Task<long> ControlStandingAsync(RecordSide side, string group, string logical, string id) =>
+        ScriptsOf(side).ControlStandingAsync(Effect(group, logical, side).Control, id);
+
     /// <summary>The scripts of a side, for the one-copy steps of a writer.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => scripts(side);
 

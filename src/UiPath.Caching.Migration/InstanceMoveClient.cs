@@ -355,35 +355,35 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         return left > 0 ? (value, left) : (RedisValue.Null, MoveScripts.NoExpiry);
     }
 
-    // A write that a stage change refused waits for the new state and runs again as a new one.
+    // A write that a stage change stopped waits for the new state and runs again as a new one.
     private async ValueTask<WriteResult> WriteAsync(string key, RedisValue value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         InstanceWriteWait? wait = null;
         while (true)
         {
             using var admission = _runtime.Admit(_group);
-            InstanceWriteResult? refused = null;
+            InstanceWriteResult? stopped = null;
             if (admission is not null)
             {
                 var (effect, lifetime) = Until(deadline, value);
                 var result = await _runtime.Writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, effect, lifetime, cancellationToken).ConfigureAwait(false);
-                if (!InstanceWriteWait.Refused(result))
+                if (!InstanceWriteWait.Stopped(result))
                 {
-                    return _steps.Typed(key, result, admission);
+                    return _steps.Typed(key, InstanceWriteWait.Ended(wait, result), admission);
                 }
 
-                refused = result;
+                stopped = result;
                 admission.Dispose();
             }
             else if (!MayCatchUp())
             {
-                return WriteOutcome.NotSent;
+                return _steps.Unfinished(wait);
             }
 
             wait ??= new InstanceWriteWait(_runtime, _group, _cache, _clock);
-            if (!await wait.RunsAgainAsync(refused, cancellationToken).ConfigureAwait(false))
+            if (!await wait.RunsAgainAsync(stopped, admission?.State, cancellationToken).ConfigureAwait(false))
             {
-                return WriteOutcome.NotSent;
+                return _steps.Unfinished(wait);
             }
         }
     }
