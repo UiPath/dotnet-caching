@@ -41,7 +41,7 @@ public sealed partial class MoveModePick : IAsyncDisposable
     /// <remarks>
     /// One read decides, with no wait, unless the key move would be picked while the node list holds a router that has not left and may run the instance move. Then the pick reads again once a start
     /// that router could have approved without seeing this process is over: after 1 minute, or the router's <c>Redis:FormatNegotiation:LivenessWindow</c> when that is shorter, and 2 seconds more, 62 seconds by default.
-    /// An instance that does not answer adds at most <see cref="MoveModePickOptions.ReadLimit"/>.
+    /// An instance that does not answer adds about <see cref="MoveModePickOptions.ReadLimit"/>, so a start takes at most about 110 seconds by default.
     /// </remarks>
     /// <exception cref="MoveModePickException">A record stayed unread for <see cref="MoveModePickOptions.ReadLimit"/>. The process must not start with either move.</exception>
     public static Task<MoveModePick> StartAsync(MoveModePickOptions options, CancellationToken cancellationToken = default)

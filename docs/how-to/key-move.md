@@ -188,9 +188,9 @@ await pick.DisposeAsync();
 
 **How long the pick takes.** The process first writes an entry in the node list of the old server, which holds the start of an instance move, and reads after the server acknowledged it.
 
-- Usually one read decides, with no wait: for the instance move, and for the key move while the node list holds only routers with key moves. That is the case for as long as the key moves run. An entry the pick cannot tell, of any age, counts as one that may run the instance move.
+- Usually one read decides, with no wait: for the instance move, and for the key move while the node list holds only routers with key moves. That is the case for as long as the key moves run. An entry the pick cannot tell, of any age, counts as one that may run the instance move. So does a router that registers no move: a process waits while nodes of a version before the key moves are listed.
 - When the read gives the key move but the node list holds a router that has not left and may run the instance move (after an `abandon`, with another group list in another version, or after a failover that lost claims), the pick waits before it reads again. A start that router approved before the entry was there can commit until then. The wait is 1 minute, or `Redis:FormatNegotiation:LivenessWindow` when that is shorter, and 2 seconds more: 62 seconds by default. The pick logs it.
-- A server that does not answer adds at most `ReadLimit`. A host with a startup limit has to allow for both, 92 seconds by default.
+- A server that does not answer adds about `ReadLimit`: the last round of reads may end up to 15 seconds after it. A host with a startup limit has to allow for all of it, about 110 seconds by default.
 
 The pick keeps its entry until the router has its own in the same list, so dispose it only after the host has stopped. An instance move does not start while such an entry is there (`instance.old_library`). A process that crashed while it started holds the start until its entry leaves the node list, as any crashed node does.
 
