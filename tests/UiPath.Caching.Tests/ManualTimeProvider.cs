@@ -146,9 +146,9 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
         var timer = new ManualTimer(this, callback, state);
         lock (_gate)
         {
-            timer.Schedule(dueTime, period);
+            // Counted before it is armed: arming wakes a waiter for a timer, which then reads the count without the lock.
             Interlocked.Increment(ref _created);
-            WakeWaiters();
+            timer.Schedule(dueTime, period);
         }
 
         TimersChanged?.Invoke();

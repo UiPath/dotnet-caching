@@ -8,12 +8,12 @@ internal static class WitnessBatchReply
     /// <summary>One sample per key, or null for a refusal and for any answer that is not in the expected form.</summary>
     public static WitnessSample[]? Parse(RedisResult reply, string id, int keys)
     {
-        if (reply.IsNull || reply.Resp2Type != ResultType.Array)
+        if (reply.IsNull || reply.Resp2Type != ResultType.Array || (RedisResult[]?)reply is not { } parts)
         {
             return null;
         }
 
-        var reader = new Reader((RedisResult[])reply!);
+        var reader = new Reader(parts);
         if (!reader.TryText(out var identity) || identity != id ||
             !reader.TryMembers(out var tokens) || !reader.TryMembers(out var peers) ||
             reader.Left != keys * FieldsPerKey)
