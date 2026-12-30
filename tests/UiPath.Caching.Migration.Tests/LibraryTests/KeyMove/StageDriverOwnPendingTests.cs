@@ -68,6 +68,25 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
         (await kit.StepAsync())!.Plan.Kind.Should().Be(StepKind.Resume);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_leader_that_took_the_lease_again_unseen_waits_for_DurRetry_again(bool duringTheAttempt)
+    {
+        DriverKit? started = null;
+        await using var kit = await CreateAsync(inner => new EvidenceGapSequence(inner)
+        {
+            Misses = 1,
+            OnMiss = () => started!.LeaseTerm += duringTheAttempt ? 1 : 0,
+        });
+        started = kit;
+        await kit.StepAsync();
+        kit.LeaseTerm += duringTheAttempt ? 0 : 1;
+
+        (await kit.StepAsync(TimeSpan.FromSeconds(9)))!.Plan.Kind.Should().Be(StepKind.None);
+        (await kit.StepAsync())!.Plan.Kind.Should().Be(StepKind.Resume);
+    }
+
     [Fact]
     public async Task A_view_that_fell_abandons_the_transition_before_the_leader_tries_it_again()
     {
@@ -146,6 +165,8 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
 
         public bool RetriesAtOnce { get; init; } = true;
 
+        public Action? OnMiss { get; init; }
+
         public (string State, StateKit Kit)? Target { get; set; }
 
         public int Attempts { get; private set; }
@@ -173,7 +194,10 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
         public Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken) =>
             Target is not null && Attempts++ < Misses ? Task.FromResult(Missed()) : inner.ResumeAsync(group, sequence, cancellationToken);
 
-        private TransitionResult Missed() =>
-            new(TransitionOutcome.BarrierStuck, Detail: "evidence", NeedsGateEvidence: NeedsGateEvidence) { RetriesAtOnce = RetriesAtOnce };
+        private TransitionResult Missed()
+        {
+            OnMiss?.Invoke();
+            return new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "evidence", NeedsGateEvidence: NeedsGateEvidence) { RetriesAtOnce = RetriesAtOnce };
+        }
     }
 }

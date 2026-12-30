@@ -21,7 +21,7 @@ internal sealed class DriverKit : IAsyncDisposable
         Options = options;
         Fleet = new SimulatedFleet(kit.Store, kit.Group);
         Facts = new FakeGroupFacts();
-        _services = new StageDriverServices(kit.Store, kit.Scripts, kit.Names, wrapSequence is null ? kit.Sequence : wrapSequence(kit.Sequence), kit.Preflight, kit.Ledger, Fleet, Facts, Claim, Data, Mover, _ => LeaseCheck?.Invoke() ?? HoldsLease, Monitor, null, a => Alerts.Add((a.Code, a.Detail)), _ => Fence, kit.Upkeep, new RetireGate(kit.ControlDb, kit.Names, kit.Options, kit.Time), sweeperFactory?.Invoke(kit) ?? (sweeper ? new MarkerSweeper(kit.ControlDb, kit.Scripts, kit.Names, kit.Options, kit.Time) : null), RunDryRunAsync, Sets: drain);
+        _services = new StageDriverServices(kit.Store, kit.Scripts, kit.Names, wrapSequence is null ? kit.Sequence : wrapSequence(kit.Sequence), kit.Preflight, kit.Ledger, Fleet, Facts, Claim, Data, Mover, _ => LeaseCheck?.Invoke() ?? HoldsLease, Monitor, null, a => Alerts.Add((a.Code, a.Detail)), _ => Fence, kit.Upkeep, new RetireGate(kit.ControlDb, kit.Names, kit.Options, kit.Time), sweeperFactory?.Invoke(kit) ?? (sweeper ? new MarkerSweeper(kit.ControlDb, kit.Scripts, kit.Names, kit.Options, kit.Time) : null), RunDryRunAsync, Sets: drain, LeaseTerm: _ => LeaseTerm);
         Driver = CreateDriver();
         Commands = new StageCommands(kit.Store, kit.Scripts, kit.Names, drain);
     }
@@ -53,6 +53,9 @@ internal sealed class DriverKit : IAsyncDisposable
     public StageCommands Commands { get; }
 
     public bool HoldsLease { get; set; } = true;
+
+    /// <summary>How many times the lease was taken, as the lease itself counts it.</summary>
+    public long LeaseTerm { get; set; } = 1;
 
     /// <summary>Runs in place of the lease answer at the start of every step, for a test that needs to act inside a step.</summary>
     public Func<bool>? LeaseCheck { get; set; }

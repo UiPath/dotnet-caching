@@ -93,6 +93,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
+        memory.Term = LeaseTerm(group);
         var (state, unavailable) = await ReadStepStateOrUnavailableAsync(group, cancellationToken).ConfigureAwait(false);
         if (state is not null && !await EvidenceAllowsAsync(group, state).ConfigureAwait(false))
         {
@@ -406,7 +407,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     // The writes of the group wait while a transition is pending, so the step that tries this leader's own one again comes when the scans it lacked have ended.
     private async Task NextStepAsync(string group, CancellationToken cancellationToken)
     {
-        if (_memory.TryGetValue(group, out var memory) && memory.LacksEvidence is not null)
+        if (_memory.TryGetValue(group, out var memory) && memory.LacksEvidence is { } own && own.Term == LeaseTerm(group))
         {
             if (GateScans(group) is { IsCompleted: false } scans)
             {
@@ -475,7 +476,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             EarlierGroup = EarlierGroupOf(group, cancellationToken),
             SourceAdvertised = source,
             Evidence = services.Evidence?.Start,
-            RetriesOwnTransition = memory.LacksEvidence == state.Identity && GateScans(group).IsCompleted,
+            RetriesOwnTransition = memory.LacksEvidence == (state.Identity, LeaseTerm(group)) && GateScans(group).IsCompleted,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
@@ -540,6 +541,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     private IReadOnlyList<NodeAdvert> Fresh(IReadOnlyList<NodeAdvert> advertised) => [.. advertised.Where(a => a.Age <= options.AdvertFresh)];
 
     private LeaseFence? Fence(string group) => services.Fence?.Invoke(group);
+
+    private long LeaseTerm(string group) => services.LeaseTerm?.Invoke(group) ?? 0;
 
     // Before commit an unconfirmed claim stops the sequence. Other claim steps report the skipped wait.
     private ClaimOutcome Settle(string group, ClaimOutcome outcome)
@@ -661,13 +664,16 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         /// <summary>The last clean scan of the witnessed keys and the state it read, so a step pays for it once and not on each attempt.</summary>
         public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
 
-        /// <summary>The pending transition an attempt of this leader left only for gate evidence that comes by itself; that one does not wait for the retry time.</summary>
-        public string? LacksEvidence { get; set; }
+        /// <summary>The term of the lease in which the last step began.</summary>
+        public long Term { get; set; }
+
+        /// <summary>The pending transition an attempt of this leader left only for gate evidence that comes by itself, and the lease term of the attempt. In that term it does not wait for the retry time; another node may have led since.</summary>
+        public (string Identity, long Term)? LacksEvidence { get; set; }
 
         /// <summary>The durable state whose next transition was put off because its gate evidence would run out within the attempt, and how often.</summary>
         public (string? Identity, int Readings) ShortEvidence { get; set; }
 
-        public void NoteEvidence(TransitionResult? result, string pending) => LacksEvidence = result is { RetriesAtOnce: true } ? pending : null;
+        public void NoteEvidence(TransitionResult? result, string pending) => LacksEvidence = result is { RetriesAtOnce: true } ? (pending, Term) : null;
 
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());
