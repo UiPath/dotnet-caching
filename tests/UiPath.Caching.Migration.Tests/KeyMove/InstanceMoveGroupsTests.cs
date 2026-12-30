@@ -80,6 +80,59 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task Three_groups_with_every_flag_at_done_read_right_at_every_stage()
+    {
+        string[] groups = [InstanceMoveFleet.Group, InstanceMoveFleet.SecondGroup, InstanceMoveFleet.ThirdGroup];
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions
+        {
+            Groups = groups,
+            Caches = [.. groups.Select(group => InstanceMoveFleet.StringCache("cache-" + group, group: group))],
+        });
+        await WriteEachAsync("v0");
+        foreach (var group in groups)
+        {
+            fleet.Moving = group;
+            await fleet.SetFlagAsync(Done);
+        }
+
+        var finished = new List<string>();
+        for (var i = 0; i < 120 && finished.Count < groups.Length; i++)
+        {
+            fleet.Clock.Advance(TimeSpan.FromSeconds(10));
+            foreach (var group in groups.Except(finished).ToArray())
+            {
+                fleet.Moving = group;
+                if (await StepAloneAsync(fleet))
+                {
+                    finished.Add(group);
+                    await WriteEachAsync("v" + finished.Count);
+                }
+
+                await ReadEachAsync("v" + finished.Count);
+            }
+        }
+
+        finished.Should().Equal(groups, fleet.Diagnostics());
+        (await fleet.SourceDataKeysAsync()).Should().BeEmpty();
+
+        async Task WriteEachAsync(string value)
+        {
+            foreach (var cache in groups.Select(group => "cache-" + group))
+            {
+                (await fleet.Cache(0, cache).SetAsync(cache + ":k", new Item(value), token: Ct)).Should().BeTrue(fleet.Diagnostics());
+            }
+        }
+
+        async Task ReadEachAsync(string value)
+        {
+            foreach (var (cache, node) in groups.SelectMany(_ => Enumerable.Range(0, 2), (group, node) => ("cache-" + group, node)))
+            {
+                ((await fleet.Cache(node, cache).GetAsync(cache + ":k", Ct))?.Name).Should().Be(value, $"node {node} reads {cache}: {fleet.Diagnostics()}");
+            }
+        }
+    }
+
+    [Fact]
     public async Task The_second_group_does_not_start_until_the_sweep_of_the_first_one_is_stored()
     {
         await using var fleet = await StartAsync();

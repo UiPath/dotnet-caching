@@ -8,6 +8,7 @@ using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 using UiPath.Caching.Negotiation;
+using UiPath.Caching.Queue.Config;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -361,6 +362,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
     public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
+
+    /// <summary>The set cache of <see cref="FleetOptions.SetCaches"/> of that name on <paramref name="node"/>.</summary>
+    public ISetCache Set(int node, string name) => _nodes[node].GetSet(name);
 
     /// <summary>The hash cache of <see cref="FleetOptions.HashCache"/> on <paramref name="node"/>.</summary>
     public IHashCache<Item> HashCache(int node) => _nodes[node].GetHash<Item>(HashCacheName);
@@ -1336,7 +1340,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
                 {
                     options.KeyPrefix = SourcePrefix;
                 }
-            }).AddBroadcast());
+            }).AddQueueRedis().AddBroadcast());
         if (_options.SharedPrefix)
         {
             var destination = await ConnectionMultiplexer.ConnectAsync(_destinationEndpoint);
@@ -1347,11 +1351,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(WithModePick(WithScanPace(router), pick)
+            router => WithSetCaches(WithHashCache(WithStringCaches(WithModePick(WithScanPace(router), pick)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
-                .UseNodeIdentity($"ime{_id}{name}")))
-                .UseInstanceMove(move, moves => WithFactoryCache(WithHashMove(WithMoveCaches(WithGroups(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue)))))),
+                .UseNodeIdentity($"ime{_id}{name}"))))
+                .UseInstanceMove(move, moves => WithFactoryCache(WithSetMoves(WithHashMove(WithMoveCaches(WithGroups(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue))))))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -1459,6 +1463,38 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
     private RouterBuilder WithHashCache(RouterBuilder router) =>
         _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+
+    private RouterBuilder WithSetCaches(RouterBuilder router)
+    {
+        foreach (var (name, group) in _options.SetCaches)
+        {
+            router.AddSet(
+                new RouterSetCacheRegistration { Name = name, Group = group, RedisKey = key => SetPrefix(name) + key },
+                provider => provider.GetRequiredService<IQueueCacheFactory>().CreateSetCache(KnownCacheProviderNames.Redis));
+        }
+
+        return router;
+    }
+
+    // A set has the same key on both servers.
+    private string SetPrefix(string name) => $"{LibraryPrefix}s:{name}:";
+
+    private KeyMoveBuilder WithSetMoves(KeyMoveBuilder moves)
+    {
+        foreach (var (name, group) in _options.SetCaches)
+        {
+            moves.AddCache(new KeyMoveCacheRegistration
+            {
+                Name = name,
+                Group = group,
+                InPlacePattern = SetPrefix(name) + "*",
+                ParseInPlaceKey = key => key.StartsWith(SetPrefix(name), StringComparison.Ordinal) ? key[SetPrefix(name).Length..] : null,
+                StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "s", name),
+            });
+        }
+
+        return moves;
+    }
 
     private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName, LibraryPrefix)) : moves;
 
@@ -1626,6 +1662,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The routed string caches with their move registrations, in place of the default one; null keeps the default.</summary>
         public IReadOnlyList<FleetCache>? Caches { get; init; }
+
+        /// <summary>The set caches of the fleet, each with the group it moves in.</summary>
+        public IReadOnlyList<(string Name, string Group)> SetCaches { get; init; } = [];
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
