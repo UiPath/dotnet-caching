@@ -48,6 +48,43 @@ public class StreamIdsTests
             .Should().Be(removed);
     }
 
+    /// <summary>The group at 5-0 with 5 entries read, on a stream whose newest entry is 7-0: with the oldest entry past the group, exactly those 5 must be gone.</summary>
+    [Theory]
+    [InlineData("every entry read trimmed", 2, "6-0", "0-0", 7, false)]
+    [InlineData("an approximate trim that left two entries read", 4, "4-0", "0-0", 7, false)]
+    [InlineData("an entry before the position deleted, the others read trimmed", 2, "6-0", "3-0", 7, false)]
+    [InlineData("an entry before the position deleted, nothing trimmed", 6, "1-0", "3-0", 7, false)]
+    [InlineData("the entry at the position deleted, the others read trimmed", 2, "6-0", "5-0", 7, false)]
+    [InlineData("every entry read deleted", 2, "6-0", "5-0", 7, false)]
+    [InlineData("an unread entry trimmed", 1, "7-0", "0-0", 7, true)]
+    [InlineData("an unread entry deleted, every entry read trimmed", 1, "7-0", "6-0", 7, true)]
+    [InlineData("an unread entry deleted, nothing trimmed", 6, "1-0", "6-0", 7, true)]
+    [InlineData("a new stream, nothing removed", 2, "6-0", "0-0", 2, true)]
+    [InlineData("a new stream, fewer removed than were read", 2, "6-0", "0-0", 6, true)]
+    [InlineData("a new stream, more removed than were read", 2, "6-0", "0-0", 8, true)]
+    [InlineData("accepted: a new stream, as many removed as were read", 2, "6-0", "0-0", 7, false)]
+    [InlineData("accepted: a new stream, its ids not past the last one read", 3, "5-0", "0-0", 3, false)]
+    public void Gap_past_the_oldest_entry_is_any_number_removed_other_than_the_number_read(string change, long length, string firstEntry, string maxDeleted, long entriesAdded, bool lost)
+    {
+        var stream = StreamIds.Parse(Stream(length, "7-0", entriesAdded, firstEntry, maxDeleted));
+        ReadCount? none = null;
+        ReadCount? kept = new ReadCount("5-0", 5);
+
+        (StreamIds.Gap(stream, "5-0", 5, ref none) is not null).Should().Be(lost, "{0}, the count from the server", change);
+        (StreamIds.Gap(stream, "5-0", null, ref kept) is not null).Should().Be(lost, "{0}, the count of a group made at the head or of the last read", change);
+    }
+
+    [Fact]
+    public void Gap_with_a_group_position_asked_after_the_stream_and_a_read_between_them_is_none()
+    {
+        ReadCount? known = new ReadCount("5-0", 5);
+
+        // Sent apart: the stream as it was with 6-0 its oldest entry, the group as it is once 6-0 was read.
+        Gap(Stream(2, "7-0", 7, "6-0", "0-0"), Groups("6-0", 6), ref known).Should().BeNull();
+        // The reverse: 8-0 was added after the stream was asked.
+        Gap(Stream(2, "7-0", 7, "6-0", "0-0"), Groups("8-0", 8), ref known).Should().BeNull();
+    }
+
     [Theory]
     [InlineData(null, "0-0", 1L, 100L, false)]
     [InlineData(null, "0-0", 1L, null, false)]
