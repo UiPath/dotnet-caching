@@ -37,6 +37,9 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     /// <summary>Runs inside the probe's exit witness scan, as the time a real scan takes.</summary>
     public Action? DuringPrefence { get; set; }
 
+    /// <summary>What the probe's exit witness scan waits for, given its number from 1, for a scan that lasts while the driver goes on.</summary>
+    public Func<int, Task>? PrefenceLasts { get; set; }
+
     /// <summary>Clears the pending sweep field of the Off state with this id; the sweep reports it ran under one generation when set.</summary>
     public Func<string, Task>? ClearSweep { get; set; }
 
@@ -73,11 +76,16 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         return inner.ResumeAsync(group, sequence, cancellationToken);
     }
 
-    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken)
+    public async Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken)
     {
         Prefenced.Add(copied.Identity);
         DuringPrefence?.Invoke();
-        return Task.FromResult(Prefence);
+        if (PrefenceLasts is { } lasts)
+        {
+            await lasts(Prefenced.Count);
+        }
+
+        return Prefence;
     }
 
     public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, CancellationToken cancellationToken)

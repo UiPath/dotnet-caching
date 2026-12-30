@@ -293,7 +293,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var (scanned, early) = await ScanBeforeCheckpointAsync(group, state, spec, cancellationToken).ConfigureAwait(false);
+        var (scanned, early) = await ScanBeforeCheckpointAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
         if ((scanned || (spec.Pre != PreStep.None && !spec.WayBack)) && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
         {
             return null;
@@ -469,8 +469,8 @@ internal sealed partial class StageDriver
     }
 
     // A two-copy stage that enters another one gets a new checkpoint, which needs a scan of every witnessed key. The writes of the group wait from the pending state on, so the scan runs before it.
-    // The checkpoint takes the pair only while both generations are still those of the scan, and scans the keys itself otherwise.
-    private async Task<(bool Ran, GenerationPair? Pair)> ScanBeforeCheckpointAsync(string group, StateRecord state, TransitionSpec spec, CancellationToken cancellationToken)
+    // The checkpoint takes the pair only while both generations are still those of the scan, and scans the keys itself otherwise, so a step that was put off can use it again.
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanBeforeCheckpointAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
     {
         if (services.Sequence is not IStagedExitSequence staged || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) ||
             !InstanceWitness.IsCheckpointEntry(spec.State, spec.Direction, state.State, state.Direction))
@@ -478,9 +478,14 @@ internal sealed partial class StageDriver
             return (false, null);
         }
 
+        if (memory.ExitPrefence is { } known && known.Identity == state.Identity)
+        {
+            return (false, known.Pair);
+        }
+
         // One read that failed among many keys is no reason to scan them all behind closed writes.
-        var pair = await staged.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false)
-            ?? await staged.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false);
+        var pair = await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false)
+            ?? await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false);
         return (true, pair);
     }
 
@@ -499,7 +504,27 @@ internal sealed partial class StageDriver
         }
 
         // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
-        var pair = await exits.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false);
+        return await ScanKeysAsync(exits, group, state, memory, cancellationToken).ConfigureAwait(false);
+    }
+
+    // With many keys the scan takes longer than an advert lives. Two reads of a node list that far apart do not show that it stayed the same, so the step reads the lists on until the scan ends.
+    private async Task<GenerationPair?> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        // The scan ends with the token too, so a stopped driver leaves none behind.
+        var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken);
+        while (!await PendingRecheck.EndAsync(scan, options.AdvertFresh / 3, time, CancellationToken.None).ConfigureAwait(false))
+        {
+            try
+            {
+                await ObserveViewsAsync(group, state, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The failed read started the views over, and the step is judged by them once the scan has ended.
+            }
+        }
+
+        var pair = await scan.ConfigureAwait(false);
         if (pair is { } clean)
         {
             memory.ExitPrefence = (state.Identity, clean);

@@ -441,13 +441,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
     private async Task<StepInput> InputAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
-        var source = await ObserveSourceViewAsync(group, state, cancellationToken).ConfigureAwait(false);
-        var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
-        var fresh = Fresh(advertised);
-        var stage = StepPlanner.StageFlagOf(state);
-        var verdict = flags.Sample(group, fresh, stage, state is { State: KeyMoveStates.Copied, Direction: "fwd" } ? 5 : null);
-        var observed = stability.Observe(group, advertised, options.AdvertFresh);
-        var stable = ObserveDestinationView(group, state, advertised) ?? observed;
+        var (source, advertised, fresh, verdict, stable) = await ObserveViewsAsync(group, state, cancellationToken).ConfigureAwait(false);
         var conflict = services.Monitor?.RulesFor(group).Alerts.FirstOrDefault(a => KeyMoveGateIds.IsIdentityConflict(a) || a == "commit_mismatch");
         var zero = memory.DurZeroFor(state, time);
         var mover = services.Mover;
@@ -496,6 +490,17 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         IsInstanceGroup(group) && services.Gates is { } gates
             ? () => InstanceMoveGates.EarlierGroupAsync(gates.EarlierGroupsOf(group), other => services.Store.ReadAsync(other, cancellationToken))
             : null;
+
+    // Everything a step judges by how long it stayed the same.
+    private async Task<NodeViews> ObserveViewsAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        var source = await ObserveSourceViewAsync(group, state, cancellationToken).ConfigureAwait(false);
+        var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
+        var fresh = Fresh(advertised);
+        var verdict = flags.Sample(group, fresh, StepPlanner.StageFlagOf(state), state is { State: KeyMoveStates.Copied, Direction: "fwd" } ? 5 : null);
+        var observed = stability.Observe(group, advertised, options.AdvertFresh);
+        return new NodeViews(source, advertised, fresh, verdict, ObserveDestinationView(group, state, advertised) ?? observed);
+    }
 
     private async Task<IReadOnlyList<NodeAdvert>> ReadAdvertsAsync(string group, CancellationToken cancellationToken)
     {
@@ -636,6 +641,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return StartGates.IsTimed(alert.Detail) ? DirectAlertEvery : null;
     }
 
+    /// <summary>What one look at both node lists of a group showed, and how long the list the step plans from has stayed the same.</summary>
+    private sealed record NodeViews(IReadOnlyList<NodeAdvert>? Source, IReadOnlyList<NodeAdvert> Advertised, IReadOnlyList<NodeAdvert> Fresh, FlagVerdict Flags, TimeSpan Stable);
+
     private sealed class GroupMemory
     {
         private string? _zeroIdentity;
@@ -655,7 +663,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         public string? AllowedCleared { get; set; }
 
-        /// <summary>The exit witness scan of one Copied identity, so the step pays for it once and not on each gate attempt.</summary>
+        /// <summary>The last clean scan of the witnessed keys and the state it read, so a step pays for it once and not on each attempt.</summary>
         public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
 
         /// <summary>The pending transition an attempt of this leader left only because gate evidence was missing; that one does not wait for the retry time.</summary>
