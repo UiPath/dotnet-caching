@@ -67,6 +67,17 @@ public sealed class InstanceMoveGroupRegistrationTests
         (await ReasonAsync([done, Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "apart", unreadable: key)], key, type, writesStandard: true)).Should().BeNull("the scan pattern of that cache does not cover the key");
     }
 
+    // Every set of a group is asked about each key that any pattern of the group finds.
+    [Theory]
+    [InlineData("q:queue:1", null)]
+    [InlineData("q:open:1", "standard_keys:1")]
+    public async Task A_key_map_that_fails_claims_only_what_its_own_pattern_covers(string key, string? reason)
+    {
+        var open = Of("open", Finished, KeyMoveKind.Set, parse: _ => throw new FormatException());
+
+        (await ReasonAsync([Of("queue", Finished, KeyMoveKind.Set), open], key, "set")).Should().Be(reason);
+    }
+
     [Theory]
     [InlineData("string")]
     [InlineData("hash")]
@@ -172,13 +183,13 @@ public sealed class InstanceMoveGroupRegistrationTests
         (inventory.Invalid, inventory.InvalidSetsByGroup.Count, inventory.SetsByGroup.Count).Should().Be((1, 0, 0));
     }
 
-    private static KeyMoveCacheRegistration Of(string name, string group, KeyMoveKind kind, string? keyspace = null, Func<string, bool>? owns = null, RedisStandardKeyFormat? format = null, string? unreadable = null, string? inPlaceHead = null, Func<string, bool>? ownsInPlace = null) => new()
+    private static KeyMoveCacheRegistration Of(string name, string group, KeyMoveKind kind, string? keyspace = null, Func<string, bool>? owns = null, RedisStandardKeyFormat? format = null, string? unreadable = null, string? inPlaceHead = null, Func<string, bool>? ownsInPlace = null, Func<string, string?>? parse = null) => new()
     {
         Name = name,
         Group = group,
         Kind = kind,
         InPlacePattern = (inPlaceHead ?? $"q:{name}:") + "*",
-        ParseInPlaceKey = key => key.StartsWith(inPlaceHead ?? $"q:{name}:", StringComparison.Ordinal) ? key[(inPlaceHead ?? $"q:{name}:").Length..] : null,
+        ParseInPlaceKey = parse ?? (key => key.StartsWith(inPlaceHead ?? $"q:{name}:", StringComparison.Ordinal) ? key[(inPlaceHead ?? $"q:{name}:").Length..] : null),
         OwnsInPlaceKey = ownsInPlace,
         StandardKeyFormat = unreadable is null ? FormatOf(keyspace ?? name, format) : new FailingFormat(FormatOf(keyspace ?? name, format), unreadable),
         Parts = format is null ? default : new StandardKeyParts(format.Parts, null, name),
