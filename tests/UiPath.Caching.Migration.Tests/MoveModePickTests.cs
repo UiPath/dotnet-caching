@@ -508,8 +508,8 @@ public sealed class MoveModePickTests
     public async Task The_entry_is_refreshed_until_the_pick_is_disposed()
     {
         var pick = await PickAsync(Options());
+        await UntilRefreshWaitsAsync();
         var stamp = _source.Get(NodeList, Entry!);
-        await _clock.WaitForTimerAsync(Ct);
         await RefreshAsync();
         _source.Get(NodeList, Entry!).Should().NotBe(stamp);
 
@@ -539,6 +539,7 @@ public sealed class MoveModePickTests
         await using var pick = await PickAsync(Options());
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var refreshing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await UntilRefreshWaitsAsync();
         _source.Before = command =>
         {
             if (command.Name != "EVAL")
@@ -549,7 +550,6 @@ public sealed class MoveModePickTests
             refreshing.TrySetResult();
             return release.Task;
         };
-        await _clock.WaitForTimerAsync(Ct);
         _clock.Advance(Interval);
         await refreshing.Task.WaitAsync(Wait, Ct);
 
@@ -568,11 +568,10 @@ public sealed class MoveModePickTests
     {
         await using var pick = await PickAsync(Options());
         var logger = new CountingLogger();
-        await _clock.WaitForTimerAsync(Ct);
+        await UntilRefreshWaitsAsync();
 
         pick.HandOver(RouterField, logger);
         await UntilAsync(() => logger.Warnings == 1);
-        await _clock.WaitForTimerAsync(Ct);
         await RefreshAsync();
 
         Entry.Should().NotBeNull();
@@ -814,12 +813,15 @@ public sealed class MoveModePickTests
 
     private async Task RefreshAsync()
     {
+        await UntilRefreshWaitsAsync();
         var written = Signal("EVAL");
-        await UntilAsync(() => _clock.HasTimerDueIn(Interval));
         _clock.Advance(Interval);
         await written.WaitAsync(Wait, Ct);
-        await UntilAsync(() => _clock.HasTimerDueIn(Interval));
+        await UntilRefreshWaitsAsync();
     }
+
+    // The helper that fires the pauses of a pick can take the first wait of its refresh for one more, so a refresh may still run when the pick is there.
+    private Task UntilRefreshWaitsAsync() => _clock.WaitForTimersAsync(() => _clock.HasTimerDueIn(Interval));
 
     private Task Signal(string name)
     {

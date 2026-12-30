@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration.Tests.Support;
 
-/// <summary>Runs a mode pick on a clock the test moves: it fires each pause in turn, and never the bound of a command.</summary>
+/// <summary>Runs a mode pick on a clock the test moves: it fires each pause in turn, and never the bound of a command. A pick that ends with the key move refreshes its entry from then on, and the first wait of that refresh can count as one more pause.</summary>
 internal static class MoveModePickDriver
 {
     /// <summary>How long the pick waits for one answer.</summary>
