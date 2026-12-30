@@ -47,6 +47,39 @@ public sealed class KeyMoveNodeEvidenceTests(RedisContainerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task Two_looks_at_the_evidence_at_once_change_the_mode_once()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true);
+        await kit.InitAsync("a");
+        using var stepped = new SemaphoreSlim(0);
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(kit.Mux.GetDatabase());
+        connector.Version.Returns(fixture.ServerVersion);
+        connector.IsConnected.Returns(true);
+        var node = Node(kit, stepped);
+        try
+        {
+            await node.StartAsync(connector, string.Empty, new SimulatedFleet(kit.Store, kit.Group), null, Ct);
+            await node.Evidence.AskAsync([("server", _ => Task.FromResult(new EvidenceAnswer(true, "INFO has no master_replid")))], Ct);
+            var before = node.Runtime;
+
+            var looks = new[] { node.FollowEvidenceNowAsync(), node.FollowEvidenceNowAsync() };
+            await await Task.WhenAny(looks);
+            var changed = node.Runtime;
+            await Task.WhenAll(looks);
+
+            node.Evidence.Simple.Should().BeTrue();
+            changed.Should().NotBeSameAs(before);
+            node.Runtime.Should().BeSameAs(changed, "a second change would start one more leader");
+        }
+        finally
+        {
+            await node.StopAsync();
+            await kit.Db.KeyDeleteAsync(kit.Names.Mark);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

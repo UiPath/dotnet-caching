@@ -12,6 +12,7 @@ internal sealed partial class KeyMoveNode
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly TimeProvider _time;
+    private readonly SemaphoreSlim _rewiring = new(1, 1);
     private readonly DeferredStateReader _reader = new();
     private readonly BarrierLedger _ledger;
     private readonly ThrottledAlerts _ambiguity;
@@ -298,7 +299,7 @@ internal sealed partial class KeyMoveNode
     internal Task ReleaseLeaseAsync(string group) => _leases[group].ReleaseAsync();
 
     /// <summary>Rebuilds the services over the connector's current connection, as a replaced connection does.</summary>
-    internal Task RewireNowAsync() => RewireAsync([.. Setup.Groups.Select(g => g.Name)], _stop!.Token);
+    internal Task RewireNowAsync() => RewireAloneAsync(RewireAsync, [.. Setup.Groups.Select(g => g.Name)], _stop!.Token);
 
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
 
@@ -635,13 +636,7 @@ internal sealed partial class KeyMoveNode
                 await Task.Delay(RewireCheckInterval, _time, cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    await _connector!.ConnectAsync(cancellationToken).ConfigureAwait(false);
-                    if (!ReferenceEquals(_connector.Database.Multiplexer, _wiring!.Mux))
-                    {
-                        await RewireAsync(names, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    await FollowEvidenceAsync(names, cancellationToken).ConfigureAwait(false);
+                    await RewireAloneAsync(CheckWiringAsync, names, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -653,6 +648,31 @@ internal sealed partial class KeyMoveNode
         catch (OperationCanceledException)
         {
             // Stopped.
+        }
+    }
+
+    private async Task CheckWiringAsync(string[] names, CancellationToken cancellationToken)
+    {
+        await _connector!.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        if (!ReferenceEquals(_connector.Database.Multiplexer, _wiring!.Mux))
+        {
+            await RewireAsync(names, cancellationToken).ConfigureAwait(false);
+        }
+
+        await FollowEvidenceAsync(names, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Two changes at once would each start a leader, and the first of the two would never be stopped.
+    private async Task RewireAloneAsync(Func<string[], CancellationToken, Task> change, string[] names, CancellationToken cancellationToken)
+    {
+        await _rewiring.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await change(names, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _rewiring.Release();
         }
     }
 
