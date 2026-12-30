@@ -186,7 +186,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     private static PathRead<T> WithEvidence(PathRead<T> read, StateRecord? under, WitnessReadFailures? failures) =>
         read.Kind == ReadOutcome.Found || failures is null ? read : read with { Evidence = failures.MissUnder(under!) };
 
-    // A read the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
+    // A read or a write the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
     private bool MayCatchUp() => _runtime.State(_group) is not null || _runtime.Unanswered(_group);
 
     // A witness read, or a no-origin miss on the source of a moving state, notes a newer identity on the records; other reads need no note.
@@ -343,29 +343,48 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         };
     }
 
+    // A deadline that passed makes the write a delete.
+    private (RedisValue Value, long Lifetime) Until(DateTimeOffset? deadline, RedisValue value)
+    {
+        if (deadline is not { } at)
+        {
+            return (value, MoveScripts.NoExpiry);
+        }
+
+        var left = (long)Math.Ceiling((at - _clock.GetUtcNow()).TotalMilliseconds);
+        return left > 0 ? (value, left) : (RedisValue.Null, MoveScripts.NoExpiry);
+    }
+
+    // A write that a stage change stopped waits for the new state and runs again as a new one.
     private async ValueTask<WriteResult> WriteAsync(string key, RedisValue value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
-        using var admission = _runtime.Admit(_group);
-        if (admission is null)
+        InstanceWriteWait? wait = null;
+        while (true)
         {
-            return WriteOutcome.NotSent;
-        }
-
-        var lifetime = MoveScripts.NoExpiry;
-        if (deadline is { } at)
-        {
-            var left = (long)Math.Ceiling((at - _clock.GetUtcNow()).TotalMilliseconds);
-            if (left <= 0)
+            using var admission = _runtime.Admit(_group);
+            InstanceWriteResult? stopped = null;
+            if (admission is not null)
             {
-                value = RedisValue.Null;
+                var (effect, lifetime) = Until(deadline, value);
+                var result = await _runtime.Writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, effect, lifetime, cancellationToken).ConfigureAwait(false);
+                if (!InstanceWriteWait.Stopped(result))
+                {
+                    return _steps.Typed(key, result, admission, wait);
+                }
+
+                stopped = result;
+                admission.Dispose();
             }
-            else
+            else if (!MayCatchUp())
             {
-                lifetime = left;
+                return _steps.Unfinished(wait);
+            }
+
+            wait ??= new InstanceWriteWait(_runtime, _group, _cache, _clock);
+            if (!await wait.RunsAgainAsync(stopped, admission?.State, cancellationToken).ConfigureAwait(false))
+            {
+                return _steps.Unfinished(wait);
             }
         }
-
-        var result = await _runtime.Writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, value, lifetime, cancellationToken).ConfigureAwait(false);
-        return _steps.Typed(key, result, admission);
     }
 }

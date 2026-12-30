@@ -180,7 +180,7 @@ internal sealed partial class InstanceMoveHashClient<T> : IHashPathClient<T>, IO
         return true;
     }
 
-    // A read the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
+    // A read or a write the node cannot admit catches up when the node holds a state its gate lags, or has not read the state yet.
     private bool MayCatchUp() => _runtime.State(_group) is not null || _runtime.Unanswered(_group);
 
     private Task<HashSnap> SnapAsync(string logical, StateRecord state, WitnessReadFailures? failures, CancellationToken cancellationToken)

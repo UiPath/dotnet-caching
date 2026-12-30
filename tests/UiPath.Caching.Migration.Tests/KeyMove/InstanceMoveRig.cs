@@ -102,6 +102,19 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         return state;
     }
 
+    // Moves the clock for a write that waits for a state, until the write ends.
+    public async Task<WriteResult> EndsAsync(ValueTask<WriteResult> write)
+    {
+        var poll = InstanceMoveHost.ReadCatchUpReuse;
+        var running = write.AsTask();
+        while (await Task.WhenAny(running, Kit.Time.WhenTimerAsync(() => Kit.Time.HasTimerDueIn(poll))) != running)
+        {
+            Kit.Time.Advance(poll);
+        }
+
+        return await running;
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _readSrc.DisposeAsync();

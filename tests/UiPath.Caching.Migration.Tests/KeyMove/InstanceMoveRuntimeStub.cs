@@ -25,12 +25,17 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public InstanceSourceBreaker Breaker { get; init; } = null!;
 
+    public InstanceFenceClock Fences => field ??= new InstanceFenceClock(Time, TimeSpan.FromSeconds(10));
+
     public InstancePromotionOptions Promotion { get; init; } = new(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax);
 
     public bool Agrees { get; set; }
 
     // The node has not read the group's state yet.
     public bool NoAnswer { get; set; }
+
+    // How long a refused write may wait for a pending state.
+    public TimeSpan WaitLeft { get; set; } = TimeSpan.FromSeconds(10);
 
     public int CatchUps { get; private set; }
 
@@ -76,6 +81,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     public bool Unanswered(string group) => NoAnswer;
 
     public InstanceCommitCheck CommitCheck(string group) => _commits ??= new InstanceCommitCheck(Time, () => StateReads);
+
+    public TimeSpan WriteWait(string group) => WaitLeft;
 
     public InstanceAdmission? Admit(string group)
     {

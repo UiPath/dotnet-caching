@@ -194,6 +194,8 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
 
         public InstanceSourceBreaker Breaker => inner.Breaker;
 
+        public InstanceFenceClock Fences => inner.Fences;
+
         public InstancePromotionOptions Promotion => inner.Promotion;
 
         public StateRecord? State(string group) => inner.State(group);
@@ -209,6 +211,8 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
         public InstanceAdmission? AdmitRead(string group) => inner.AdmitRead(group);
 
         public Task CatchUpAsync(string group, CancellationToken cancellationToken) => inner.CatchUpAsync(group, cancellationToken);
+
+        public TimeSpan WriteWait(string group) => inner.WriteWait(group);
 
         public InstanceAdmission? Admit(string group) => inner.Admit(group);
 

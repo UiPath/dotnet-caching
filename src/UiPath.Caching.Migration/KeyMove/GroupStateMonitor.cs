@@ -136,6 +136,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     /// <summary>True while no state read of the group has ended; false for a group the monitor does not track.</summary>
     public bool Unanswered(string group) => _groups.TryGetValue(group, out var tracker) && tracker.Unanswered;
 
+    /// <summary>How long the node has known the group's state as pending; null when it is durable or not known.</summary>
+    public TimeSpan? PendingFor(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.View().DurZeroFor : null;
+
     /// <summary>True once the node adopted a durable done snapshot of an instance move with <c>lswept</c> and <c>rel</c>; it stays true.</summary>
     public bool SrcRetired(string group) => _groups.TryGetValue(group, out var tracker) && tracker.View().SrcRetired;
 

@@ -47,6 +47,9 @@ internal sealed class InstanceWriter
     /// <summary>The replica wait after each effect of a durable cache; null when none is wired.</summary>
     internal IReplicaWait? ReplicaWait { get; }
 
+    /// <summary>Runs with the result of each write that ended without landing, for tests.</summary>
+    internal Action<InstanceWriteResult>? Unwritten { get; set; }
+
     /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
 
@@ -695,8 +698,8 @@ internal sealed class InstanceWriter
         return result.Outcome switch
         {
             CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied => null,
+            CheckedMoveOutcome.Refused => new InstanceWriteResult(first ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown, result.ContractError ?? InstanceWriteResult.IdentityChanged),
             _ when !first => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError ?? result.Outcome.ToString()),
-            CheckedMoveOutcome.Refused => new InstanceWriteResult(InstanceWriteOutcome.NotSent, result.ContractError ?? InstanceWriteResult.IdentityChanged),
             CheckedMoveOutcome.Busy => new InstanceWriteResult(InstanceWriteOutcome.Busy, result.BusyReason),
             _ => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError),
         };

@@ -22,6 +22,8 @@ internal sealed partial class InstanceMoveHashClient<T>
         Ready,
         Delete,
         Refused,
+        IdentityChanged,
+        ExitFenced,
     }
 
     public ValueTask<WriteResult> SetAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
@@ -40,18 +42,18 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
 
         var op = options.Mode == HashCacheSetOption.KeyReplace ? InstanceHashOp.Replace : InstanceHashOp.Merge;
-        return LeasedAsync(lease, WriteAsync(key, new InstanceHashEffect(op, Pairs(entries)), life, cancellationToken));
+        return LeasedAsync(lease, WriteAsync(key, new InstanceHashEffect(op, Pairs(entries)), life, options.Deadline, cancellationToken));
     }
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
-        WriteAsync(key, null, MoveScripts.NoExpiry, cancellationToken);
+        WriteAsync(key, null, MoveScripts.NoExpiry, null, cancellationToken);
 
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fields);
         return fields.Length == 0
             ? new ValueTask<WriteResult>(WriteOutcome.Committed)
-            : WriteAsync(key, new InstanceHashEffect(InstanceHashOp.DeleteFields, [.. fields.Select(static field => (RedisValue)field)]), MoveScripts.NoExpiry, cancellationToken);
+            : WriteAsync(key, new InstanceHashEffect(InstanceHashOp.DeleteFields, [.. fields.Select(static field => (RedisValue)field)]), MoveScripts.NoExpiry, null, cancellationToken);
     }
 
     // The conditional writes run where the cache lives on one copy: off, and done after the sweep. While the move writes two copies the condition cannot be held through both
@@ -185,33 +187,58 @@ internal sealed partial class InstanceMoveHashClient<T>
         };
     }
 
-    // The effect, or a key delete when it is null, under the adopted state.
-    private async ValueTask<WriteResult> WriteAsync(string key, InstanceHashEffect? effect, long life, CancellationToken cancellationToken)
+    // The effect, or a key delete when it is null, under the adopted state. A write that a stage change stopped waits for the new state and runs again as a new one, from the effect it was given.
+    private async ValueTask<WriteResult> WriteAsync(string key, InstanceHashEffect? effect, long life, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
-        using var admission = _runtime.Admit(_group);
-        if (admission is null)
+        InstanceWriteWait? wait = null;
+        var deleted = false;
+        while (true)
         {
-            return WriteOutcome.NotSent;
-        }
-
-        var logical = _standardKey(key);
-        if (effect is { Whole: false })
-        {
-            switch (await FieldWriteReadyAsync(logical, admission.State, cancellationToken).ConfigureAwait(false))
+            using var admission = _runtime.Admit(_group);
+            InstanceWriteResult? stopped = null;
+            if (admission is not null)
             {
-                case FieldReady.Refused:
-                    return WriteOutcome.NotSent;
-                case FieldReady.Delete:
-                    // The same program and checks as a key delete, so both copies go and a read loads the hash again from the origin.
-                    effect = null;
-                    life = MoveScripts.NoExpiry;
-                    break;
-            }
-        }
+                var logical = _standardKey(key);
+                var ready = await ReadyAsync(logical, effect, admission.State, cancellationToken).ConfigureAwait(false);
+                var result = await SendAsync(logical, ready, effect, life, admission.State, cancellationToken).ConfigureAwait(false);
+                if (!InstanceWriteWait.Stopped(result))
+                {
+                    return _steps.Typed(key, result, admission, wait);
+                }
 
-        var result = await _runtime.Writer.WriteHashAsync(_group, logical, _cache, admission.State, effect, life, cancellationToken).ConfigureAwait(false);
-        return _steps.Typed(key, result, admission);
+                stopped = result;
+                deleted |= ready == FieldReady.Delete && result.Outcome == InstanceWriteOutcome.Unknown;
+                admission.Dispose();
+            }
+            else if (!MayCatchUp())
+            {
+                return _steps.Unfinished(wait);
+            }
+
+            wait ??= new InstanceWriteWait(_runtime, _group, _cache, _clock);
+            if (!await wait.RunsAgainAsync(stopped, admission?.State, cancellationToken).ConfigureAwait(false))
+            {
+                return _steps.Unfinished(wait);
+            }
+
+            // After a run that may have deleted the key, the fields alone would be a hash with the others missing.
+            (effect, life) = _steps.LifetimeOf(deadline) is { } left && !deleted ? (effect, left) : (null, MoveScripts.NoExpiry);
+        }
     }
+
+    // The writer refuses a write under a pending state, one the state closes first, before it sends anything.
+    private ValueTask<FieldReady> ReadyAsync(string logical, InstanceHashEffect? effect, StateRecord state, CancellationToken cancellationToken) =>
+        effect is { Whole: false } && (state.Durable || state.State == KeyMoveStates.Off) ? FieldWriteReadyAsync(logical, state, cancellationToken) : new ValueTask<FieldReady>(FieldReady.Ready);
+
+    // A field write that deletes runs the same program and checks as a key delete, so both copies go and a read loads the hash again from the origin.
+    private Task<InstanceWriteResult> SendAsync(string logical, FieldReady ready, InstanceHashEffect? effect, long life, StateRecord state, CancellationToken cancellationToken) => ready switch
+    {
+        FieldReady.Refused => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent)),
+        FieldReady.IdentityChanged => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged)),
+        FieldReady.ExitFenced => Task.FromResult(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ExitFenced)),
+        FieldReady.Delete => _runtime.Writer.WriteHashAsync(_group, logical, _cache, state, null, MoveScripts.NoExpiry, cancellationToken),
+        _ => _runtime.Writer.WriteHashAsync(_group, logical, _cache, state, effect, life, cancellationToken),
+    };
 
     // The guard bytes are the guard value in the format the copy holds its fields in, which the codec encodes as it does the value of a field of a write; the name is checked as a read checks it.
     // The life is taken from the options here, after the guard is encoded, as late as the client can: a relative one counts from here, and an absolute one goes to the server as it is, so the
@@ -267,11 +294,31 @@ internal sealed partial class InstanceMoveHashClient<T>
                 return FieldReady.Ready;
             }
 
-            return _cache.NoOrigin ? FieldReady.Refused : FieldReady.Delete;
+            return _cache.NoOrigin ? await RefusedUnderAsync(logical, state).ConfigureAwait(false) : FieldReady.Delete;
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             _steps.NoteSourceFailure(ex, state.Direction == MoverPasses.Reverse ? RecordSide.Dst : RecordSide.Src);
+            return FieldReady.Refused;
+        }
+    }
+
+    // A source copy that is left refuses the write only while its state stands. The source control takes the exit fence first and a newer identity last, so it is asked first.
+    private async ValueTask<FieldReady> RefusedUnderAsync(string logical, StateRecord state)
+    {
+        try
+        {
+            var source = await _runtime.Witness.ControlStandingAsync(RecordSide.Src, _group, logical, state.Id).ConfigureAwait(false);
+            var standing = source == MoveScripts.Written ? await _runtime.Witness.ControlStandingAsync(RecordSide.Dst, _group, logical, state.Id).ConfigureAwait(false) : source;
+            return standing switch
+            {
+                MoveScripts.ExitFenced => FieldReady.ExitFenced,
+                MoveScripts.IdentityMismatch => FieldReady.IdentityChanged,
+                _ => FieldReady.Refused,
+            };
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
             return FieldReady.Refused;
         }
     }

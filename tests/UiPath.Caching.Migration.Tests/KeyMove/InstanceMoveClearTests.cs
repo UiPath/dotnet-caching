@@ -435,6 +435,8 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public InstanceSourceBreaker Breaker => inner.Breaker;
 
+        public InstanceFenceClock Fences => inner.Fences;
+
         public InstancePromotionOptions Promotion => inner.Promotion;
 
         public StateRecord? State(string group) => inner.State(group);
@@ -446,6 +448,8 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
+
+        public TimeSpan WriteWait(string group) => inner.WriteWait(group);
 
         public InstanceAdmission? AdmitRead(string group) => inner.AdmitRead(group);
 

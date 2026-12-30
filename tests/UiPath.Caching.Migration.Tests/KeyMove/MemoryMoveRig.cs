@@ -18,8 +18,9 @@ internal sealed class MemoryMoveRig
         var sides = layout ?? new Layout();
         Breaker = breaker ?? new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 2 }, time, _ => Task.CompletedTask);
         Runtime = new InstanceMoveRuntimeStub { Witness = Witness(sides, time), Writer = new InstanceWriter(Witness(sides, time), Breaker, TimeSpan.FromHours(1)), Breaker = Breaker, Time = time };
-        var cache = new InstanceMoveCacheRequirements("items", Durable: false, noOrigin, AtMostOnce: false, HardExpiry: false);
+        var cache = new InstanceMoveCacheRequirements("items", Durable: false, noOrigin, AtMostOnce: false, HardExpiry: false) { AcceptRefill = true };
         Client = new InstanceMoveClient<Item>(Group, cache, standardKey ?? (key => LibraryPrefix + key), ItemCodec.Instance, Runtime, time, () => TimeSpan.FromSeconds(30));
+        HashClient = new InstanceMoveHashClient<Item>(Group, cache, standardKey ?? (key => LibraryPrefix + key), new ItemHashCodec(systemFields: true), Runtime, time, () => TimeSpan.FromSeconds(30));
     }
 
     public MemoryServer Src { get; } = new();
@@ -29,6 +30,8 @@ internal sealed class MemoryMoveRig
     public InstanceMoveRuntimeStub Runtime { get; }
 
     public InstanceMoveClient<Item> Client { get; }
+
+    public InstanceMoveHashClient<Item> HashClient { get; }
 
     public InstanceSourceBreaker Breaker { get; }
 

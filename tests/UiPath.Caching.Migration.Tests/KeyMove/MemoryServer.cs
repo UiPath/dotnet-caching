@@ -1,11 +1,12 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using StackExchange.Redis;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// One server held in memory, for a client that needs only the plain commands of a one-copy state. It records each command, and refuses one it does not know and a read that may go to a replica.
+// One server held in memory, for a client that needs only the commands of a one-copy state. It records each command, and refuses one it does not know and a read that may go to a replica.
 internal sealed class MemoryServer
 {
     private readonly ConcurrentDictionary<RedisKey, RedisValue> _data = [];
@@ -20,8 +21,17 @@ internal sealed class MemoryServer
     // Runs after a read took its values and before it answers; a read it throws from fails with that error.
     public Func<RedisKey[], Task> Answering { get; set; } = _ => Task.CompletedTask;
 
+    // What a check of a control record fails with; null while it answers.
+    public Exception? CheckFails { get; set; }
+
+    // Whether the exit fence stands on the control records: the read before a write of two copies answers it.
+    public bool Fenced { get; set; }
+
     // What a write fails with; null while writes work.
     public Exception? WriteFails { get; set; }
+
+    // The arguments of the last write under an identity that landed.
+    public RedisValue[] Written { get; private set; } = [];
 
     public RedisValue this[string key]
     {
@@ -40,9 +50,13 @@ internal sealed class MemoryServer
     {
         (nameof(IDatabase.StringGetAsync), RedisKey key) => GetAsync(key, args),
         (nameof(IDatabase.StringGetAsync), RedisKey[] keys) => GetManyAsync(keys, args),
-        (nameof(IDatabase.HashGetAsync), RedisKey) => Task.FromResult(ControlId),
+        (nameof(IDatabase.HashGetAsync), RedisKey) when args[1] is RedisValue[] => Task.FromResult<RedisValue[]>([ControlId, RedisValue.Null]),
+        (nameof(IDatabase.HashGetAsync), RedisKey) => CheckFails is { } failure ? Task.FromException<RedisValue>(failure) : Task.FromResult(ControlId),
+        (nameof(IDatabase.KeyExistsAsync), RedisKey key) => Task.FromResult(!_data.GetValueOrDefault(key).IsNull),
+        (nameof(IDatabase.ScriptEvaluateAsync), string) when args[2] is RedisValue[] { Length: 3 } => RoomAsync(),
         (nameof(IDatabase.StringSetAsync), RedisKey key) => Changed("SET", key, (RedisValue)args[1]!),
         (nameof(IDatabase.KeyDeleteAsync), RedisKey key) => Changed("DEL", key, RedisValue.Null),
+        (nameof(IDatabase.ScriptEvaluateAsync), string) => SourceWriteAsync((RedisKey[])args[1]!, (RedisValue[])args[2]!),
         ($"get_{nameof(IDatabase.Multiplexer)}", _) => InterceptingProxy.Proceed,
         _ => throw new NotSupportedException($"The server in memory has no {method.Name}."),
     };
@@ -62,6 +76,28 @@ internal sealed class MemoryServer
         RedisValue[] values = [.. keys.Select(key => _data.GetValueOrDefault(key))];
         await Answering(keys);
         return values;
+    }
+
+    // The room of a key's token sets.
+    private Task<RedisResult> RoomAsync()
+    {
+        _commands.Enqueue("ROOM");
+        return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)(Fenced ? MoveScripts.ExitFenced : MoveScripts.Written)), RedisResult.Create(Array.Empty<RedisValue>())]));
+    }
+
+    // SDEL, SSET or SHSET: a write of the data key under the identity its first argument names. A hash is stored as its arguments.
+    private Task<RedisResult> SourceWriteAsync(RedisKey[] keys, RedisValue[] args)
+    {
+        var command = args.Length switch { 1 => "SDEL", 4 => "SSET", _ => "SHSET" };
+        _commands.Enqueue($"{command} {keys[0]} {args[0]}");
+        if (args[0] != ControlId)
+        {
+            return Task.FromResult(RedisResult.Create((RedisValue)MoveScripts.IdentityMismatch));
+        }
+
+        Written = args;
+        _data[keys[0]] = command switch { "SDEL" => RedisValue.Null, "SSET" => args[1], _ => string.Join(' ', args[2..]) };
+        return Task.FromResult(RedisResult.Create((RedisValue)MoveScripts.Written));
     }
 
     private Task<bool> Changed(string command, RedisKey key, RedisValue value)

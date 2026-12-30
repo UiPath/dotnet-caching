@@ -23,6 +23,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
+
+    /// <summary>For a connection that only reads the time, so that a busy machine does not end the test.</summary>
+    internal const string PatientClock = ",asyncTimeout=60000";
+
     private const string Section = "RouterCaching";
     private const string UserPassword = "pw";
     private const string Acl = "ACL";
@@ -44,6 +48,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // Past the stable windows in one step and well inside the lease, so the leader keeps it; the lowered flag's hold takes a few steps.
     private static readonly TimeSpan StepPause = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ClockTick = TimeSpan.FromMilliseconds(5);
 
     // Marks the flow of a timed mover step, so the timers it sets are told apart from those of the fleet's background loops.
     private static readonly AsyncLocal<bool> Stepping = new();
@@ -317,6 +322,33 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
 
+    /// <summary>The hash cache of <see cref="FleetOptions.HashCache"/> on <paramref name="node"/>.</summary>
+    public IHashCache<Item> HashCache(int node) => _nodes[node].GetHash<Item>(HashCacheName);
+
+    /// <summary>The state <paramref name="node"/> acts under.</summary>
+    public StateRecord? Followed(int node) => _nodes[node].KeyMove!.Monitor.FollowedState(Group);
+
+    /// <summary>What <paramref name="node"/> writes the caches of the move with.</summary>
+    public InstanceWriter WriterOf(int node) => _nodes[node].Library!.InstanceMoves!(Group)!.Writer;
+
+    /// <summary>Moves the clock at the pace of a server's until <paramref name="work"/> ends, for writes that wait on the clock for a state.</summary>
+    public async Task WithRunningClockAsync(Task work)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + PatientClock);
+        var last = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
+        while (!work.IsCompleted)
+        {
+            var now = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
+            if (now - last >= ClockTick)
+            {
+                Clock.Advance(now - last);
+                last = now;
+            }
+        }
+
+        await work;
+    }
+
     /// <summary>The cache the app's factory builds on <paramref name="node"/> from the cache definition; it reads and writes the destination.</summary>
     public ICache<Item> FactoryCache(int node) => _providers[node].GetRequiredService<ICacheFactory>().CreateCacheFrom(FactoryCacheDefinition);
 
@@ -412,6 +444,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     /// <summary>How long ago the node last read the state.</summary>
     public TimeSpan? SinceStateRead(int node) => _nodes[node].KeyMove!.Monitor.SnapshotAge();
+
+    /// <summary>Sets the commit marker of the state record alone. Without it the record is as a node reads it halfway through a commit, when the control records have theirs.</summary>
+    public async Task StoreDurableAsync(bool durable)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await dst.GetDatabase().HashSetAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group), StateFields.Durable, durable ? "1" : "0");
+    }
 
     /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced. <paramref name="previousId"/> defaults to the stored identity.</summary>
     public async Task<HashEntry[]> StorePendingAsync(string next, string direction, string? previousId = null)
@@ -596,7 +635,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var state = await StateAsync();
         for (var i = 0; i < steps && !At(state, target, direction); i++)
         {
-            Clock.Advance(_options.StepPause ?? StepPause);
+            var pause = _options.StepPause ?? StepPause;
+            Clock.Advance(state.Durable ? pause : _options.PendingPause ?? pause);
             // A pass stands for the drain only once every node acknowledged the state, which the driver records.
             if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
             {
@@ -1330,6 +1370,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Adds the cache named <see cref="LocalCacheName"/> to the group, which keeps a local copy this long.</summary>
         public TimeSpan LocalCap { get; init; }
+
+        /// <summary>How far a step of <see cref="AdvanceAsync"/> moves the clock while the state is pending; a shorter one leaves a waiting write its time.</summary>
+        public TimeSpan? PendingPause { get; init; }
 
         /// <summary>No node sets how many replicas a primary has.</summary>
         public bool UnsetReplicaCount { get; init; }

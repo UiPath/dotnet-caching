@@ -15,10 +15,11 @@ internal sealed partial class InstanceWitness(
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 
-    /// <summary>A WIT or CHK reply other than success: a fence or a watched abort leaves the write unknown with its contract intact; any other reply loses the contract.</summary>
+    /// <summary>A WIT or CHK reply other than success: a fence, a newer identity or a watched abort leaves the write unknown with its contract intact; any other reply loses the contract.</summary>
     internal static CheckedMoveResult Unverified(long code, string reason) => code switch
     {
         MoveScripts.ExitFenced => new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.ExitFenced),
+        MoveScripts.IdentityMismatch => new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.IdentityChanged),
         MoveScripts.WatchAborted => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason),
         _ => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason) { LostContract = true },
     };
