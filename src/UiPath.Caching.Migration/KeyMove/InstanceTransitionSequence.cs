@@ -38,6 +38,9 @@ internal sealed partial class InstanceTransitionSequence(
 
     private FinalVerification? _lastFinal;
 
+    /// <summary>The part of an approval that the marker, the control commits and the Redis TIME read of the state write must all fit in.</summary>
+    internal static TimeSpan CommitReserve { get; } = TimeSpan.FromMilliseconds(500);
+
     internal FinalVerification? LastFinal => Volatile.Read(ref _lastFinal);
 
     public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
@@ -188,9 +191,32 @@ internal sealed partial class InstanceTransitionSequence(
 
     private static async Task RefreshApprovalAsync(string group, StateRecord state, Episode episode, Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> recheck, CancellationToken cancellationToken)
     {
-        var decision = await recheck(group, state, cancellationToken).ConfigureAwait(false);
+        var decision = await recheck(group, IsPastAbandon(state, episode) ? WithCommitMarker(state) : state, cancellationToken).ConfigureAwait(false);
         episode.Approval = decision.Failures.Count == 0 ? decision.Approval : null;
         episode.GateFailures = decision.Failures;
+    }
+
+    // A committed control, an entered exit or the entry a repair joined proves what the marker of the state would, which can be lost or not be read yet.
+    private static bool IsPastAbandon(StateRecord state, Episode episode) =>
+        episode.PastMarker || episode.ExitEntered || InstanceWitness.IsJoinedGatedEntryRepair(state);
+
+    private static StateRecord WithCommitMarker(StateRecord state) =>
+        state.HasBegunCommit ? state : state with { Values = new Dictionary<string, string>(state.Values ?? new Dictionary<string, string>(), StringComparer.Ordinal) { [StateFields.CommitBegun] = state.Id } };
+
+    // Nothing is called off past the marker, so an approval that would run out before the state commits is renewed here, or stops the transition while it can still be abandoned.
+    private static async Task<TransitionResult?> CheckApprovalReserveAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.PastMarker || ApprovalOutlasts(episode, CommitReserve))
+        {
+            return null;
+        }
+
+        if (episode.Sequence.RecheckInstanceGate is { } recheck)
+        {
+            await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
+        }
+
+        return episode.Approval?.Outlasts(CommitReserve) == true ? null : GateBlocked(episode);
     }
 
     // The hook can open or restore the claim. Read both exact OPEN records before the transition
@@ -526,8 +552,8 @@ internal sealed partial class InstanceTransitionSequence(
             return null;
         }
 
-        // The witness scan can outlast the approval that authorized the control writes.
-        if (episode.AlreadyDurable || !InstanceWitness.NeedsCheckpoint(state) || !RequiresGate(state) || episode.Sequence.RecheckInstanceGate is not { } recheck)
+        // The control writes and the witness scan can outlast the approval that authorized them.
+        if (episode.AlreadyDurable || !RequiresGate(state) || episode.Sequence.RecheckInstanceGate is not { } recheck)
         {
             return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
@@ -636,6 +662,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         return await CheckAdmissionBeforeMarkerAsync(episode, cancellationToken).ConfigureAwait(false)
+            ?? await CheckApprovalReserveAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckApprovedClaimsAsync(episode, cancellationToken).ConfigureAwait(false)
             ?? await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);

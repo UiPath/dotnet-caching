@@ -315,6 +315,7 @@ internal sealed class InstanceInventoryReader(
             Classes = inventory.Counts,
             SlotControlsByGroup = inventory.SlotControlsByGroup,
             AdmissionControlsByGroup = inventory.AdmissionControlsByGroup,
+            CheckpointsByGroup = inventory.CheckpointsByGroup,
             RedisTypes = inventory.Types,
         };
     }
@@ -601,7 +602,8 @@ internal sealed class InstanceInventoryReader(
         var wasInvalid = category == InstanceKeyClass.InPlaceLeftover && side.IsOwnedLogicalKey(logical);
         // By name, not by class alone: a group called tokens or contract makes its probe key read as a transfer record.
         var probe = category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord && InstanceKeyRegistration.IsDurabilityProbe(side.LibraryPrefix, logical, type);
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe);
+        var checkpoint = side.IsDestination && category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord ? InstanceKeyRegistration.DestinationCheckpointGroup(side.LibraryPrefix, logical) : null;
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe, CheckpointGroup: checkpoint);
     }
 
     private (string? Group, string? AdmissionGroup) RecordGroups(InstanceKeyClass category, RedisType type, string logical)
@@ -624,7 +626,7 @@ internal sealed class InstanceInventoryReader(
     /// <summary>Which kinds of leftover a read classifies as the invalid or foreign key they were before the class existed, because no cap tolerates them.</summary>
     private readonly record struct KindsAsBefore(bool InPlace, bool Unclaimed, bool Foreign = false);
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false, bool DurabilityProbe = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false, bool DurabilityProbe = false, string? CheckpointGroup = null);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -679,6 +681,8 @@ internal sealed class InstanceInventoryReader(
 
         public Dictionary<string, long> AdmissionControlsByGroup { get; } = [with(StringComparer.Ordinal)];
 
+        public Dictionary<string, long> CheckpointsByGroup { get; } = [with(StringComparer.Ordinal)];
+
         public HashSet<string> Groups { get; } = [with(StringComparer.Ordinal)];
 
         public void Add(InventoryEntry entry)
@@ -712,6 +716,11 @@ internal sealed class InstanceInventoryReader(
             if (entry.AdmissionGroup is { } admission)
             {
                 AdmissionControlsByGroup[admission] = AdmissionControlsByGroup.GetValueOrDefault(admission) + 1;
+            }
+
+            if (entry.CheckpointGroup is { } checkpoint)
+            {
+                CheckpointsByGroup[checkpoint] = CheckpointsByGroup.GetValueOrDefault(checkpoint) + 1;
             }
 
             if (entry.RecordGroup is { } group)

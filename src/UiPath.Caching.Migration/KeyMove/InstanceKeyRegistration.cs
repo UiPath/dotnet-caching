@@ -30,6 +30,10 @@ internal sealed record InstanceKeyRegistration(
     private static readonly (string Name, RedisType Type)[] VersionRecords =
         [(VersionSet, RedisType.SortedSet), (VersionAnchors, RedisType.Hash), (VersionSeed, RedisType.String)];
 
+    // The checkpoint records MoveKeyNames.WitnessShardKey names on a destination, before the group.
+    private static readonly string[] DestinationCheckpoints =
+        ["witness:checkpoint:", "witness:checkpoint-peer-dst:", "witness:checkpoint-retired-dst:", "witness:checkpoint-repair:", "witness:checkpoint-peer-repair-dst:"];
+
     private static readonly RedisType[] NativeTypes = [RedisType.String, RedisType.Hash, RedisType.Set, RedisType.List, RedisType.SortedSet, RedisType.Stream];
 
     public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
@@ -195,6 +199,21 @@ internal sealed record InstanceKeyRegistration(
 
         var group = suffix[4..].ToString();
         return ClaimGrammar.ValidGroup(group) ? group : null;
+    }
+
+    /// <summary>The group whose witness checkpoint on the destination the key belongs to, or null.</summary>
+    public static string? DestinationCheckpointGroup(string library, string logical)
+    {
+        var suffix = MoveRecordSuffix(library, logical);
+        foreach (var record in DestinationCheckpoints)
+        {
+            if (suffix.StartsWith(record, StringComparison.Ordinal))
+            {
+                return suffix[record.Length..].ToString();
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash. Every maintainer writes the lease, so a lock string is always proven; only a maintainer that writes owner markers has its hashes proven.</summary>

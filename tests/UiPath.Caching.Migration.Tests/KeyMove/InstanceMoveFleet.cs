@@ -48,6 +48,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // Marks the flow of a timed mover step, so the timers it sets are told apart from those of the fleet's background loops.
     private static readonly AsyncLocal<bool> Stepping = new();
 
+    // Marks the flow of the leader's step, so the clock reads of the other nodes and the background loops never cut it.
+    private static readonly AsyncLocal<bool> Leading = new();
+
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
 
     private readonly List<ServiceProvider> _providers = [];
@@ -100,9 +103,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private string User => "ime" + _id;
 
-    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default) => new(
+    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false) => new(
         new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
-        libraryPrefix => MoveCache(name, libraryPrefix, durable));
+        libraryPrefix => MoveCache(name, libraryPrefix, durable, noOrigin));
 
     public static async Task ClearNodeListAsync(string endpoint)
     {
@@ -470,13 +473,83 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
+    /// <summary>Steps the leader until the control records of a new transition are committed and its state is not, and runs <paramref name="cut"/> there, inside the step.</summary>
+    public async Task<StateRecord> CutCommitAsync(string target, Action cut, int steps = 30)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var placement = LeaderNode.InstanceParts!.Placement;
+        var destination = placement.Control(RecordSide.Dst, Group).Should().ContainSingle().Which.Key;
+        var source = placement.Control(RecordSide.Src, Group).Should().ContainSingle().Which.Key.Prepend(SourcePrefix);
+        var stateKey = placement.State(Group).Key;
+        StateRecord? stuck = null;
+
+        void Look()
+        {
+            if (!Leading.Value || HalfCommitted() is not { } found)
+            {
+                Clock.BeforeNextRead(Look);
+                return;
+            }
+
+            stuck = found;
+            cut();
+        }
+
+        // The step reads the clock before each write, so the connections of the look are its own and it can wait on them.
+        StateRecord? HalfCommitted()
+        {
+            var state = StateRecord.Parse(dst.GetDatabase().HashGetAll(stateKey));
+            return state is { Durable: false } && state.State == target && Committed(dst, destination, state) && Committed(src, source, state) ? state : null;
+        }
+
+        static bool Committed(ConnectionMultiplexer mux, RedisKey control, StateRecord state) =>
+            mux.GetDatabase().HashGet(control, [StateFields.Id, StateFields.Durable]) is [var id, var durable] && id == state.Id && durable == "1";
+
+        for (var i = 0; i < steps && stuck is null; i++)
+        {
+            Clock.Advance(_options.StepPause ?? StepPause);
+            Clock.BeforeNextRead(Look);
+            Leading.Value = true;
+            try
+            {
+                await StepAsync();
+            }
+            catch (LeaderStoppedException)
+            {
+                // The cut stopped the leader.
+            }
+            finally
+            {
+                Leading.Value = false;
+                Clock.BeforeNextRead(() => { });
+            }
+        }
+
+        stuck.Should().NotBeNull($"the move commits the control records of {target}: {Diagnostics()}");
+        return stuck!;
+    }
+
+    /// <summary>Stops the leader for good and takes it out of the node list; the next node leads from here on.</summary>
+    public async Task StopLeaderAsync()
+    {
+        // Its lease would run out on the clock of the server, which the fleet does not move.
+        await ReleaseLeaseAsync();
+        await _providers[0].DisposeAsync();
+        _providers.RemoveAt(0);
+        _nodes.RemoveAt(0);
+        await ClearNodeListAsync(TwoServerFixture.Src!);
+        await ClearNodeListAsync(TwoServerFixture.Dst!);
+        await ApplyAsync();
+    }
+
     /// <summary>Steps the move until the group is durable in <paramref name="target"/>, moving the clock past the waits between steps.</summary>
     public async Task<StateRecord> AdvanceAsync(string target, string direction = MoverPasses.Forward, int steps = 30)
     {
         var state = await StateAsync();
         for (var i = 0; i < steps && !At(state, target, direction); i++)
         {
-            Clock.Advance(StepPause);
+            Clock.Advance(_options.StepPause ?? StepPause);
             // A pass stands for the drain only once every node acknowledged the state, which the driver records.
             if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
             {
@@ -497,7 +570,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var state = await StateAsync();
         for (var i = 0; i < 10 && state.AllAck != state.Id; i++)
         {
-            Clock.Advance(StepPause);
+            Clock.Advance(_options.StepPause ?? StepPause);
             await StepAsync();
             state = await StateAsync();
         }
@@ -593,7 +666,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         StepOutcome? step = null;
         for (var i = 0; i < steps; i++)
         {
-            Clock.Advance(StepPause);
+            Clock.Advance(_options.StepPause ?? StepPause);
             step = await StepAsync();
             if (done(step))
             {
@@ -809,9 +882,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Dst!);
     }
 
-    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false) => new()
+    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false, bool noOrigin = false) => new()
     {
         Durable = durable,
+        NoOrigin = noOrigin,
+        AcceptRefill = noOrigin,
         Name = name,
         Group = Group,
         InPlacePattern = name + ":*",
@@ -1008,7 +1083,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             Groups = [Group],
             Source = await SourceConnectorAsync(),
             StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _flag))),
-            ClockRegressionBound = Bound,
+            ClockRegressionBound = _options.ClockRegressionBound ?? Bound,
             SlotIndependent = true,
         };
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(Clock);
@@ -1177,6 +1252,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>A routed string cache and, given the fleet's library key prefix, its move registration.</summary>
     internal sealed record FleetCache(RouterCacheRegistration<Item> Router, Func<string, KeyMoveCacheRegistration> Move);
 
+    /// <summary>What a cut throws to stop the leader inside its step.</summary>
+    internal sealed class LeaderStoppedException : Exception;
+
     /// <summary>How the fleet is built.</summary>
     internal sealed record FleetOptions
     {
@@ -1232,6 +1310,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Settings of one node by its name (<c>n0</c>, <c>n1</c>, ...), applied after <see cref="RouterSettings"/>, for a fleet whose nodes are configured apart.</summary>
         public Func<string, IReadOnlyDictionary<string, string>?>? NodeRouterSettings { get; init; }
+
+        /// <summary>The clock regression bound of the move; null for the usual three seconds.</summary>
+        public TimeSpan? ClockRegressionBound { get; init; }
+
+        /// <summary>How far the clock moves between two steps; null for the usual pause.</summary>
+        public TimeSpan? StepPause { get; init; }
 
         /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
         public double? GlobalKeysPerSecond { get; init; }

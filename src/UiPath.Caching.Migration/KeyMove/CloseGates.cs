@@ -34,7 +34,7 @@ internal static class CloseGates
             failures.Add(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));
         }
 
-        if (i.Flag.Confirmed < options.CloseConfirm)
+        if (i.Flag.Confirmed < options.CloseConfirm && pending?.HasBegunCommit != true)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseViews, "views_not_confirmed"));
         }

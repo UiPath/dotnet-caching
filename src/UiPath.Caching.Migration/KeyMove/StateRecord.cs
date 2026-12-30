@@ -65,6 +65,9 @@ internal sealed record StateRecord(
             ? (from, to)
             : null;
 
+    /// <summary>The commit marker of this identity is set, so the transition can only complete.</summary>
+    public bool HasBegunCommit => Field(StateFields.CommitBegun) == Id;
+
     public IReadOnlyList<string> CacheIds => DecodeCaches(Caches);
 
     /// <summary>The managed cache ids as the hash stores them: sorted, joined with a character no cache name may hold.</summary>

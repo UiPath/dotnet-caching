@@ -14,7 +14,7 @@ public sealed class InstanceMoveOptions
     /// <summary>The groups the move drives; each is registered with <see cref="KeyMoveBuilder.AddGroup"/>.</summary>
     public required IReadOnlyList<string> Groups { get; init; }
 
-    /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default.</summary>
+    /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default. It comes off the time a step has to commit, so keep it small.</summary>
     public TimeSpan? ClockRegressionBound { get; init; }
 
     /// <summary>The app's promise that no code relies on two keys of the moved caches sharing a hash slot; without it the move does not start.</summary>

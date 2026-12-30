@@ -54,15 +54,16 @@ internal static partial class InstanceMoveGates
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
-    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint.</summary>
+    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false)
     {
         var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
         var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+        var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-        return StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
+        return StartGates.StandardEmpty((destination.Movable + drainKeys + records - checkpoint + foreign, destination.Invalid > 0), DestinationEmpty);
     }
 
     private static async Task<InstanceGateDecision> StartAsync(
@@ -415,7 +416,7 @@ internal static partial class InstanceMoveGates
         {
             CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
             var allowStreams = InstanceCapabilityGates.NeedsStreams(input, source);
-            CheckInventories(input, null, destination, failures, allowStreams);
+            CheckInventories(input, null, destination, failures, allowStreams, window);
         }
 
         return destination;
@@ -696,7 +697,8 @@ internal static partial class InstanceMoveGates
             CheckHashSizes(input, source, failures);
         }
 
-        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams) is { } empty)
+        // The gate let the transition commit onto a destination with no checkpoint, so one found past the marker is the transition's own.
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, allowCheckpoint: window?.Pending?.HasBegunCommit == true) is { } empty)
         {
             failures.Add(empty);
         }

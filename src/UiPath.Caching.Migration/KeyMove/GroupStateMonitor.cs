@@ -175,8 +175,10 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             return null;
         }
 
+        // The gates that complete a half-committed step of an instance move need the acknowledgement of the state it left, and writes stay closed until it is durable.
         var rules = GroupRuleEvaluator.Evaluate(tracker.View(), options);
-        return rules.WithdrawAcks || rules.Alerts.Any(KeyMoveGateIds.IsIdentityConflict) || rules.Alerts.Contains("commit_mismatch")
+        var halfCommitted = !tracker.Registration.InstanceMove && rules.Alerts.Contains("commit_mismatch");
+        return rules.WithdrawAcks || halfCommitted || rules.Alerts.Any(KeyMoveGateIds.IsIdentityConflict)
             ? null
             : new AckedIdentity(acked.Ep, acked.Id, acked.State, acked.Direction);
     }

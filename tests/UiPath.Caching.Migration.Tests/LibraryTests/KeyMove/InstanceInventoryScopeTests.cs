@@ -83,6 +83,41 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_witness_checkpoint_of_the_group_counts_unless_the_step_that_writes_it_already_commits(bool cluster)
+    {
+        var names = new MoveKeyNames(string.Empty, Library, cluster);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [names.WitnessShardKey(Group, 5000, "checkpoint").ToString()] = "set",
+            [names.WitnessShardKey(Group, 5000, "checkpoint-peer-dst").ToString()] = "set",
+            [names.WitnessShardKey(Group, 5000, "checkpoint-retired-dst").ToString()] = "set",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false)!.Reason.Should().Be("standard_keys:3");
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, allowCheckpoint: true).Should().BeNull();
+        InstanceMoveGates.DestinationNotEmpty(inventory, "other", allowStreams: false, allowCheckpoint: true)!.Reason.Should().Be("standard_keys:3", "the checkpoint is another group's");
+    }
+
+    [Theory]
+    [InlineData("lib:mg:witness:index:g")]
+    [InlineData("lib:mg:witness-key:tokens:g")]
+    [InlineData("lib:mg:witness:checkpoint")]
+    public async Task A_record_that_only_resembles_a_witness_checkpoint_always_counts(string name)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [name] = "set" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, allowCheckpoint: true).Should().NotBeNull();
+    }
+
+    [Theory]
     [InlineData("bad group", 1)]
     [InlineData("bad/group", 1)]
     [InlineData("g", 201)]
