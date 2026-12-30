@@ -146,6 +146,56 @@ An instance move of a group starts only after a key move of the same group on th
 
 An instance move with several groups moves them one after the other. They go in the order of `InstanceMoveOptions.Groups`; the order of the `AddGroup` calls and of the caches does not count. Enable every group, then set the stage of all of them once: each next group starts by itself when every group before it reached Done, its sweep of the source is stored and its instance claim is closed. Until then the start refuses with `instance.other_groups` or `instance.prior_move`. `instance.other_groups` names the group it waits for: `<group>` alone is still running, `<group>:not_started` is still in Off, and `<group>:no_state_record` was not enabled or lost its state record. A release of the application may change the order, also when a move has started. While nodes with both orders run, a start can wait until the old nodes are gone. Run the same version of this library on every node during the whole move, from the first start to the last sweep. Keep the source running until every group is Done and swept. If the source is lost, or comes back empty, before the sweep of a finished group is stored, that group goes on from the destination, but its sweep never ends and no later group can start. A finished group keeps one small record, `mg:{group}:allowed`, on each server, so that its sweep can run again after a failover. Streams and sets count by group too: a stream that the caches of one other registered group alone use, and a set that one cache of such a group alone owns, does not hold the start, the copy or the close of this group. Each router cache has a stream topic of its own, so caches with a stream topic can be in different groups. Caches that share a stream topic must be in the same group: a stream that caches of two groups use counts for both, so on the destination it refuses the start of either with `instance.destination_empty`. A stream of no group counts for every group. On the source, a set outside the library prefix is still listed as a foreign source key, whichever group owns it.
 
+#### Pick the move when a process starts
+
+The key moves come first and the instance move follows, and a router runs one of them. A process that starts after the last key move closed must run the instance move, and one that starts earlier must run the key move. `MoveModePick.StartAsync` tells which, before the container is built, so one build can run both moves. It needs the two connectors and no service provider: call it in an async `Main` and give the result to the registration.
+
+```csharp
+var pick = await MoveModePick.StartAsync(new MoveModePickOptions
+{
+    Source = oldServer,
+    Destination = newServer,       // null while no new server is configured
+    Groups = ["orders", "users"],
+    KeyNamespace = "shop",         // CacheOptions.KeyNamespace
+    LibraryKeyPrefix = "shop:",    // UseLibraryKeyPrefix
+    Logger = logger,
+});
+
+// In the service registration:
+services.AddCachingRouter(configuration, router =>
+{
+    router.UseMoveModePick(pick);
+    if (pick.Mode == MoveMode.InstanceMove)
+    {
+        router.UseInstanceMove(instanceMove, RegisterMove);
+    }
+    else
+    {
+        router.UseKeyMove(keyStages, RegisterMove);
+    }
+});
+
+// After the host has stopped:
+await pick.DisposeAsync();
+```
+
+`InstanceMoveOptions` gets the same `Source` object, the same groups and, when it names a `Destination`, the same `Destination` object. When the router's section sets `Separator` or `Redis:FormatNegotiation`, also set `Configuration` (and `SectionName` when it is not `Caching`). The router throws when it is registered with the other move, or with other values than the pick read by.
+
+- **The instance move is picked** as soon as one record shows it, even when the other server does not answer: an instance move claim on either server, a state past `off` on the new server, or a closed claim certified at Done for every listed group while no other key move of the application is open.
+- **The key move is picked** only when every record and the node list of the old server were read on the primary and no record shows the instance move.
+- **No decision** is never a fallback. The pick reads again every `RetryPause` (1 second) for `ReadLimit` in total (30 seconds, which covers a usual failover) and then throws `MoveModePickException`, which names the servers and records that did not answer. Let the process fail its start. The old server alone never decides for the key move: one that restarted from an older snapshot shows a finished move as under way.
+- With `Destination` unset the key move is picked and no command is sent.
+
+**How long the pick takes.** The process first writes an entry in the node list of the old server, which holds the start of an instance move, and reads after the server acknowledged it.
+
+- Usually one read decides, with no wait: for the instance move, and for the key move while the node list holds only routers with key moves. That is the case for as long as the key moves run. An entry the pick cannot tell, of any age, counts as one that may run the instance move.
+- When the read gives the key move but the node list holds a router that has not left and may run the instance move (after an `abandon`, with another group list in another version, or after a failover that lost claims), the pick waits before it reads again. A start that router approved before the entry was there can commit until then. The wait is 1 minute, or `Redis:FormatNegotiation:LivenessWindow` when that is shorter, and 2 seconds more: 62 seconds by default. The pick logs it.
+- A server that does not answer adds at most `ReadLimit`. A host with a startup limit has to allow for both, 92 seconds by default.
+
+The pick keeps its entry until the router has its own in the same list, so dispose it only after the host has stopped. An instance move does not start while such an entry is there (`instance.old_library`). A process that crashed while it started holds the start until its entry leaves the node list, as any crashed node does.
+
+Deploy the first build with the pick while no key move is between `off` and Done: a leader of an earlier build does not know the entry of a starting process, and waits for it to acknowledge the step. Do not `abandon` a closed key move after processes started to pick the instance move. The abandon waits while such a node is in the node list, but it cannot see one between its pick and its first entry.
+
 #### A key move that an earlier 4.0.0 preview ran on a prefixed connection
 
 Earlier previews stored a key move's state and version records without the connector's key prefix, while its claim and control records were under it. This build reads all of them under the prefix and migrates nothing. Take an unfinished move to `done` or back to `off` on the build that started it. An aborted move is not exempt: its `off` state is stored without the prefix too. Then copy the records by hand, before this build is deployed.
