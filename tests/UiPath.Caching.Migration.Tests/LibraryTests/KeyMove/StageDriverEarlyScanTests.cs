@@ -83,6 +83,30 @@ public class StageDriverEarlyScanTests(RedisContainerFixture fixture)
         probe.Scans.Should().Equal(now);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_forced_way_back_records_the_gates_that_fail_after_the_scan(bool after)
+    {
+        var (kit, probe, copied) = await CopiedAsync();
+        await using var _ = kit;
+        using var overrides = new KeyMoveMeterRecorder(KeyMoveTelemetry.GateOverridesInstrument, kit.Group);
+        using var exceptions = new KeyMoveMeterRecorder(KeyMoveTelemetry.ExceptionOperationsInstrument, kit.Group);
+        kit.Fleet.Nodes[1].Km = after;
+        probe.Prefence = Pair;
+        probe.DuringPrefence = () => kit.Fleet.Nodes[1].Km = !after;
+        var confirm = ApprovalKinds.ConfirmTexts[ApprovalKinds.ForceReverse];
+        (await kit.Commands.ApproveAsync(kit.Group, ApprovalKinds.ForceReverse, confirm, "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
+
+        var back = await kit.StepUntilAsync("S1", "rev", advance: Ten);
+
+        probe.Prefenced.Should().Equal(copied.Identity);
+        kit.Alerts.Where(alert => alert == ("gate_override", ApprovalKinds.ForceReverse)).Should().ContainSingle();
+        back.Field(StateFields.ForceReverseGates).Should().Be(after ? $"{back.Id}:{KeyMoveGateIds.StartKeyMoveSupport}" : string.Empty);
+        exceptions.Measured.Should().HaveCount(after ? 1 : 0);
+        overrides.Measured.Select(measured => measured.Tags["gate"]).Should().Equal(after ? [KeyMoveGateIds.StartKeyMoveSupport] : []);
+    }
+
     private async Task<(DriverKit Kit, ExitProbeSequence Probe, StateRecord Copied)> CopiedAsync()
     {
         ExitProbeSequence? probe = null;

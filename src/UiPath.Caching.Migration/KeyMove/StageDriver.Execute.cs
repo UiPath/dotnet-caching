@@ -294,7 +294,7 @@ internal sealed partial class StageDriver
         }
 
         var (scanned, early) = await ScanBeforeCheckpointAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
-        if ((scanned || (spec.Pre != PreStep.None && !spec.WayBack)) && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
+        if (await StillPlannedAsync(group, state, plan, scanned, memory, cancellationToken).ConfigureAwait(false) is not { } current)
         {
             return null;
         }
@@ -307,7 +307,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep, plan);
+        var target = CreateTransitTarget(group, state, spec, token, ep, current);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;
@@ -333,8 +333,8 @@ internal sealed partial class StageDriver
 
         if (result.Outcome == TransitionOutcome.Completed)
         {
-            CountForceReverse(group, plan.OverriddenGates);
-            await RaiseCommitAlertsAsync(group, plan, target.Id).ConfigureAwait(false);
+            CountForceReverse(group, current.OverriddenGates);
+            await RaiseCommitAlertsAsync(group, current, target.Id).ConfigureAwait(false);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (LeavesPending(result.Outcome))
@@ -420,16 +420,29 @@ internal sealed partial class StageDriver
         }
     }
 
-    // A pre-step can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
-    private async Task<bool> StillPlannedAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    // A pre-step or a scan of the keys can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
+    // A step that goes on commits what is planned now, since a gate that failed only meanwhile is overridden by this plan and not by the first one.
+    private async Task<StepPlan?> StillPlannedAsync(string group, StateRecord state, StepPlan plan, bool scanned, GroupMemory memory, CancellationToken cancellationToken)
     {
-        if (await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Ep != state.Ep || current.Id != state.Id)
+        var spec = plan.Spec!;
+        if (!scanned && (spec.Pre == PreStep.None || spec.WayBack))
         {
-            return false;
+            return plan;
         }
 
-        var plan = await StepPlanner.DecideAsync(await InputAsync(group, current, memory, cancellationToken).ConfigureAwait(false), options).ConfigureAwait(false);
-        return plan is { Kind: StepKind.Transit, Spec: { } again } && again.Code == spec.Code && again.State == spec.State && again.Direction == spec.Direction;
+        if (await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Ep != state.Ep || current.Id != state.Id)
+        {
+            return null;
+        }
+
+        var again = await StepPlanner.DecideAsync(await InputAsync(group, current, memory, cancellationToken).ConfigureAwait(false), options).ConfigureAwait(false);
+        if (again is not { Kind: StepKind.Transit, Spec: { } next } || next.Code != spec.Code || next.State != spec.State || next.Direction != spec.Direction)
+        {
+            return null;
+        }
+
+        RaiseStepAlerts(group, again.AlertList);
+        return again;
     }
 
     private async Task<string?> ClaimForTransitAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
