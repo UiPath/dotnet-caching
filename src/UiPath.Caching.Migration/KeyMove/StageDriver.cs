@@ -24,9 +24,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return () => task ??= read(cancellationToken);
     }
 
-    /// <summary>Whether nothing reads the move's allowed-keys record any more: the state is back at off, or the sweep of a finished move is confirmed.</summary>
-    public static bool AllowedKeysAreOver(StateRecord state, bool sweepConfirmed) =>
-        state is { State: KeyMoveStates.Off, Durable: true } || (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && sweepConfirmed);
+    /// <summary>Whether nothing reads the move's allowed-keys record any more: the state is back at off. A finished move keeps it, as a failover can take the group back to before its sweep, which reads the record on both servers.</summary>
+    public static bool AllowedKeysAreOver(StateRecord state) => state is { State: KeyMoveStates.Off, Durable: true };
 
     /// <summary>Whether nothing reads the sides' views any more: the move is done and durable. A done record that is not durable is an interrupted close, which the close gate runs again.</summary>
     public static bool ReadsNoSideViews(StateRecord state) => state is { State: KeyMoveStates.Done, Durable: true };
@@ -226,11 +225,11 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
     }
 
-    // The allowed-keys record of an instance move goes with the move: when the state is back at Off, or the Done sweep is confirmed, nothing reads it again.
+    // The allowed-keys record of an instance move goes when the state is back at Off, where nothing reads it again.
     // The delete is repeated until it lands, once per state identity.
     private async Task DeleteAllowedKeysAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
-        if (!AllowedKeysAreOver(state, memory.ConfirmedSweep == state.Id) || memory.AllowedCleared == state.Id || !IsInstanceGroup(group) || services.Gates is not { } gates)
+        if (!AllowedKeysAreOver(state) || memory.AllowedCleared == state.Id || !IsInstanceGroup(group) || services.Gates is not { } gates)
         {
             return;
         }

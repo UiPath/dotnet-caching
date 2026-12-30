@@ -129,6 +129,24 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task A_group_that_falls_back_to_before_its_sweep_is_swept_again()
+    {
+        await using var fleet = await StartAsync();
+        await WriteAsync(fleet, "v1");
+        await MoveAsync(fleet, InstanceMoveFleet.Group, KeyMoveStates.Done);
+        await InstanceMoveFleet.SaveAsync(TwoServerFixture.Dst!);
+        await FinishAsync(fleet);
+
+        // The leader confirms the stored sweep and clears what a finished move no longer needs.
+        await fleet.StepUntilAsync(_ => false);
+        await InstanceMoveFleet.LoseUnsavedWritesAsync(TwoServerFixture.Dst!);
+        await fleet.ReconnectAsync();
+        (await fleet.StateAsync()).MoveFinished.Should().BeFalse();
+
+        await fleet.StepUntilSweptAsync();
+    }
+
     // Takes the group from Off, or from the stage it is at, to a later one.
     internal static async Task MoveAsync(InstanceMoveFleet fleet, string group, string to, string from = KeyMoveStates.Off)
     {
