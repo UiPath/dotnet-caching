@@ -130,7 +130,7 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             history.RefusedUnder = null;
-            if (await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
+            if (await CaughtUpPlanAsync(refused, key, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
             {
                 return Unsent(history.Applied);
             }
@@ -623,9 +623,10 @@ internal sealed partial class KeyMoveClient<T>
 
     private ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken) => _waits.SettleAsync(plan, cancellationToken);
 
-    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, CancellationToken cancellationToken) => _waits.NextAsync(unit, cancellationToken);
+    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, string key, CancellationToken cancellationToken) => _waits.NextAsync(unit, Standard(key), cancellationToken);
 
-    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, CancellationToken cancellationToken) => _waits.CaughtUpAsync(refused, cancellationToken);
+    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, string key, CancellationToken cancellationToken) =>
+        _waits.CaughtUpAsync(refused, Standard(key), cancellationToken);
 
     // The first attempt of a fence step that has an earlier step may be retried, so the token in force just before it is kept: the retry may apply over it or over the nonce this attempt sets.
     private async Task ObserveFenceAsync(Form form)

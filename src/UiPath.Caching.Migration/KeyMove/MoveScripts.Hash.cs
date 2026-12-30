@@ -98,7 +98,7 @@ internal sealed partial class MoveScripts
           return 0
         end
         -- The metadata first, as the library's refresh does: an expiry that has passed deletes the key, and a field written after it would make a key of its own that never expires.
-        if ARGV[5] == 'del' then redis.call('HDEL', KEYS[1], ARGV[6]) elseif ARGV[5] == 'mark' then redis.call('HSET', KEYS[1], ARGV[6], '') end
+        if ARGV[5] == 'del' then redis.call('HDEL', KEYS[1], ARGV[6]) elseif ARGV[5] == 'set' then redis.call('HSET', KEYS[1], ARGV[6], ARGV[7]) end
         if ARGV[2] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIREAT', KEYS[1], ARGV[2]) end
         take_fence()
         return 1
@@ -164,19 +164,26 @@ internal sealed partial class MoveScripts
         return result;
     }
 
-    /// <summary>HEXPC: sets the absolute expiry of a hash that exists, or removes it with -1, under the identity, and with <paramref name="clear"/> clears its metadata in the same step; on the Dst side it also replaces the fence.</summary>
-    public async Task<long> HashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence = null, HashMetadataClear clear = HashMetadataClear.Keep)
+    /// <summary>HEXPC: sets the absolute expiry of a hash that exists, or removes it with -1, under the identity, and in the same step sets its metadata to <paramref name="metadata"/> or, with none, does what <paramref name="clear"/> says; on the Dst side it also replaces the fence.</summary>
+    public async Task<long> HashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence = null, HashMetadataClear clear = HashMetadataClear.Keep, byte[]? metadata = null)
     {
+        metadata ??= clear == HashMetadataClear.Mark ? [] : null;
+        var change = clear == HashMetadataClear.Remove ? "del" : string.Empty;
+        if (metadata is not null)
+        {
+            change = "set";
+        }
+
         var reply = await EvaluateAsync(
             HExpCScript,
             Keys(key, control, fence),
-            [id, expireAtMilliseconds == NoExpiry ? "-1" : expireAtMilliseconds, fence?.Nonce ?? string.Empty, fence?.TtlMilliseconds ?? 0, clear switch { HashMetadataClear.Remove => "del", HashMetadataClear.Mark => "mark", _ => string.Empty }, KnownFieldNames.MetadataKey]).ConfigureAwait(false);
+            [id, expireAtMilliseconds == NoExpiry ? "-1" : expireAtMilliseconds, fence?.Nonce ?? string.Empty, fence?.TtlMilliseconds ?? 0, change, KnownFieldNames.MetadataKey, metadata ?? []]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
         }
 
-        return await WatchedAsync(() => TryHashExpireAsync(key, control, id, expireAtMilliseconds, fence, clear)).ConfigureAwait(false);
+        return await WatchedAsync(() => TryHashExpireAsync(key, control, id, expireAtMilliseconds, fence, clear, metadata)).ConfigureAwait(false);
     }
 
     // The version count when counting, which no refusal code can be.
@@ -392,22 +399,25 @@ internal sealed partial class MoveScripts
         return held != fence.Nonce && held != (retry.Observed ?? string.Empty) ? (Superseded, null) : (0, held);
     }
 
-    private async Task<long?> TryHashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence, HashMetadataClear clear)
+    private async Task<long?> TryHashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence, HashMetadataClear clear, byte[]? metadata)
     {
-        var exists = await _db.KeyExistsAsync(key, Master).ConfigureAwait(false);
+        // EXEC runs the expiry although the metadata command fails, so with metadata to change the key must be a hash. The length of a key of another type is an error here, as it is in the script.
+        var changesMetadata = metadata is not null || clear == HashMetadataClear.Remove;
+        var exists = changesMetadata ? await _db.HashLengthAsync(key, Master).ConfigureAwait(false) > 0 : await _db.KeyExistsAsync(key, Master).ConfigureAwait(false);
         var transaction = _db.CreateTransaction();
         var queued = new List<Task>();
         transaction.AddCondition(Condition.HashEqual(control, "id", id));
-        transaction.AddCondition(exists ? Condition.KeyExists(key) : Condition.KeyNotExists(key));
+        var held = changesMetadata ? Condition.HashLengthGreaterThan(key, 0) : Condition.KeyExists(key);
+        transaction.AddCondition(exists ? held : Condition.KeyNotExists(key));
         BumpIn(transaction, queued, fence);
         // The metadata first, as the library's refresh does: an expiry that has passed deletes the key, and a field written after it would make a key of its own that never expires.
-        if (exists && clear == HashMetadataClear.Remove)
+        if (exists && metadata is not null)
+        {
+            queued.Add(transaction.HashSetAsync(key, KnownFieldNames.MetadataKey, metadata, When.Always, Master));
+        }
+        else if (exists && clear == HashMetadataClear.Remove)
         {
             queued.Add(transaction.HashDeleteAsync(key, KnownFieldNames.MetadataKey, Master));
-        }
-        else if (exists && clear == HashMetadataClear.Mark)
-        {
-            queued.Add(transaction.HashSetAsync(key, KnownFieldNames.MetadataKey, RedisValue.EmptyString, When.Always, Master));
         }
 
         if (exists && expireAtMilliseconds == NoExpiry)

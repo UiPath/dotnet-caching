@@ -17,6 +17,9 @@ internal sealed class AdmittedUnit : IDisposable
 
     public string Id { get; private set; }
 
+    /// <summary>The identity in the control record when another one has replaced <see cref="Id"/> there; null otherwise.</summary>
+    public string? RecordId { get; set; }
+
     /// <summary>True after a <see cref="Readmit"/> that found no newer identity in the gate.</summary>
     public bool Refused { get; private set; }
 

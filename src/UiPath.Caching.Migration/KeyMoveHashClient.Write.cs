@@ -279,12 +279,20 @@ internal sealed partial class KeyMoveHashClient<T>
             try
             {
                 var fence = new FenceBump(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);
-                return await data.Scripts.ControlledHashIfAsync(Key(n), ControlOf(data, n), fence, unit.Id, guardField, guard, effect, life, absolute).ConfigureAwait(false) switch
+                var code = await RunAsync(unit.Id).ConfigureAwait(false);
+                if (code == MoveScripts.IdentityMismatch && await _waits.SuccessorIdAsync(n, cancellationToken).ConfigureAwait(false) is { } successor)
+                {
+                    code = await RunAsync(successor).ConfigureAwait(false);
+                }
+
+                return code switch
                 {
                     1 => WriteOutcome.Committed,
                     0 => new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true },
                     _ => ConditionUnavailable(),
                 };
+
+                Task<long?> RunAsync(string id) => data.Scripts.ControlledHashIfAsync(Key(n), ControlOf(data, n), fence, id, guardField, guard, effect, life, absolute);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -326,7 +334,7 @@ internal sealed partial class KeyMoveHashClient<T>
             }
 
             run.RefusedUnder = null;
-            if (await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
+            if (await CaughtUpPlanAsync(refused, run.KeyName, cancellationToken).ConfigureAwait(false) is not { } caughtUp)
             {
                 return run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent;
             }
@@ -530,7 +538,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return Turn.Done(WriteOutcome.Committed);
         }
 
-        var form = new Form(run.KeyName, steps, run.InPlaceEntries, run.StandardEntries, run.Kind, run.ExpireAt, run.Names, unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = reverse, First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
+        var form = new Form(run.KeyName, steps, run.InPlaceEntries, run.StandardEntries, run.Kind, run.ExpireAt, run.Names, run.Plan.RecordId ?? unit.Id, MoveScripts.NewNonce(), run.Absolute, HashVersion.NewEpochSeed()) { Reverse = reverse, First = !run.Attempted, Prior = run.Applied, Lease = run.Lease, FormatLease = run.FormatLease };
         var (ranResult, rerun) = await RunStepsAsync(form, unit, cancellationToken).ConfigureAwait(false);
         if (!rerun)
         {

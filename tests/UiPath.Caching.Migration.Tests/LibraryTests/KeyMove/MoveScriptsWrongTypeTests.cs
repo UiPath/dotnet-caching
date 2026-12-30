@@ -49,6 +49,25 @@ public class MoveScriptsWrongTypeTests(RedisContainerFixture fixture)
         (await env.Db.KeyTimeToLiveAsync(src)).Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Hexpc_that_changes_the_metadata_leaves_a_string_key_as_it_is(bool useScripts, bool sets)
+    {
+        await using var env = await MoveTestEnvironment.CreateAsync(fixture, useScripts);
+        var src = env.Make("src");
+        await env.Db.StringSetAsync(src, "v");
+        var at = await env.ServerNowAsync() + 60_000;
+
+        var act = () => env.Scripts.HashExpireAsync(src, env.Ctl, MoveTestEnvironment.Id, at, clear: sets ? HashMetadataClear.Keep : HashMetadataClear.Remove, metadata: sets ? [1] : null);
+
+        await act.Should().ThrowAsync<RedisServerException>();
+        (await env.Db.StringGetAsync(src)).ToString().Should().Be("v");
+        (await env.Db.KeyTimeToLiveAsync(src)).Should().BeNull();
+    }
+
     private static async Task<long> RunAsync(string command, MoveTestEnvironment env, RedisKey src)
     {
         const string id = MoveTestEnvironment.Id;

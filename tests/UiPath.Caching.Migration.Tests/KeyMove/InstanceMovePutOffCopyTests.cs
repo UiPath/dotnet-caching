@@ -19,7 +19,7 @@ public sealed class InstanceMovePutOffCopyTests(TwoServerFixture fixture)
     [Fact]
     public async Task A_copy_that_was_put_off_starts_on_the_destination_scan_it_already_has()
     {
-        var slow = false;
+        var slow = new AsyncLocal<bool>();
         InstanceMoveFleet? moving = null;
         var settings = new Dictionary<string, string>
         {
@@ -30,16 +30,18 @@ public sealed class InstanceMovePutOffCopyTests(TwoServerFixture fixture)
         moving = fleet;
         await fleet.SetFlagAsync(Copying);
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
-        slow = true;
-        for (var step = 0; step < 20 && !PutOff(); step++)
+        slow.Value = true;
+        var held = await fleet.StateAsync();
+        for (var step = 0; step < 20 && !PutOff(held); step++)
         {
             fleet.Clock.Advance(Tick);
             await fleet.StepAsync();
+            held = await fleet.StateAsync();
         }
 
-        PutOff().Should().BeTrue(fleet.Diagnostics());
-        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Preparing);
-        slow = false;
+        PutOff(held).Should().BeTrue(fleet.Diagnostics());
+        held.State.Should().Be(KeyMoveStates.Preparing);
+        slow.Value = false;
 
         var blocked = new List<string>();
         var state = await fleet.StateAsync();
@@ -53,10 +55,11 @@ public sealed class InstanceMovePutOffCopyTests(TwoServerFixture fixture)
         state.State.Should().Be(KeyMoveStates.Copying, string.Join(" ", blocked));
         blocked.Should().NotContain(reasons => reasons.Contains(DestinationScanPending, StringComparison.Ordinal));
 
-        bool PutOff() => fleet.Alerts.Any(alert => alert.Detail.Contains(EvidenceTooOld, StringComparison.Ordinal));
+        // Not the alerts: one of an earlier stage change that was put off is there too, and the same alert is not sent twice.
+        static bool PutOff(StateRecord state) => state.Field(StateFields.Blocked).Contains(EvidenceTooOld, StringComparison.Ordinal);
 
-        // The life of the evidence counts from the read of the claims before it, so a node list that takes a tick to answer leaves less than an attempt needs.
-        IDatabase On(IDatabase database) => !slow ? database : InterceptingProxy.Wrap(database, (method, args) =>
+        // The life of the evidence counts from the read of the claims before it, so a node list that takes a tick to answer leaves less than an attempt needs. Only the reads of the steps here take that long, as a background loop would move the clock under the write of another node.
+        IDatabase On(IDatabase database) => !slow.Value ? database : InterceptingProxy.Wrap(database, (method, args) =>
             method.Name == nameof(IDatabase.HashGetAllAsync) && args is [RedisKey key, CommandFlags flags] && key == InstanceMoveFleet.NodeList
                 ? SlowlyAsync(database, key, flags)
                 : InterceptingProxy.Proceed);

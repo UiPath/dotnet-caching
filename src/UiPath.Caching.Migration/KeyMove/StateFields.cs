@@ -38,6 +38,9 @@ internal static class StateFields
     public const string RecordNPop = "np";
 
     public const string Prev = "prev";
+
+    /// <summary>The stage a control record held before its last transition.</summary>
+    public const string RecordPreviousState = "pst";
     public const string MoveId = "moveId";
     public const string Caches = "caches";
     public const string CacheSet = "cs";

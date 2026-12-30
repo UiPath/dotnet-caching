@@ -85,6 +85,7 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
+            unit.RecordId = plan.RecordId;
             if (await LosesToStoredAsync(key, plan, unit, box, cancellationToken).ConfigureAwait(false) || FillMilliseconds(deadline) is not { } px)
             {
                 return WriteOutcome.NotSent;
@@ -96,7 +97,7 @@ internal sealed partial class KeyMoveClient<T>
                 return result;
             }
 
-            if (await FillRerunPlanAsync(unit, run, cancellationToken).ConfigureAwait(false) is not { } next)
+            if (await FillRerunPlanAsync(unit, key, run, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return WriteOutcome.NotSent;
             }
@@ -203,10 +204,10 @@ internal sealed partial class KeyMoveClient<T>
         return PlanFor(write: true);
     }
 
-    private ValueTask<KeyMovePlan?> FillRerunPlanAsync(AdmittedUnit unit, int run, CancellationToken cancellationToken)
+    private ValueTask<KeyMovePlan?> FillRerunPlanAsync(AdmittedUnit unit, string key, int run, CancellationToken cancellationToken)
     {
         Count(IdentityRerun);
-        return run >= _options.MaxReruns ? ValueTask.FromResult<KeyMovePlan?>(null) : NextPlanAsync(unit, cancellationToken);
+        return run >= _options.MaxReruns ? ValueTask.FromResult<KeyMovePlan?>(null) : NextPlanAsync(unit, key, cancellationToken);
     }
 
     private async ValueTask<(WriteResult Result, bool Rerun)> FillOnceAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMoveMode mode, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
@@ -302,7 +303,7 @@ internal sealed partial class KeyMoveClient<T>
 
         // All checked fills verify the current stage and atomically replace the fence along with the observed value.
         var keys = inPlace ? ReverseFenced(data, key) : Fenced(data, standard);
-        return data.Scripts.CheckedFillAsync(keys, unit.Id, _p.CacheId, bytes, expected, fence, px, MoveScripts.NewNonce(), FenceTtlMs, layout: inPlace ? Source.Layout : null);
+        return data.Scripts.CheckedFillAsync(keys, unit.RecordId ?? unit.Id, _p.CacheId, bytes, expected, fence, px, MoveScripts.NewNonce(), FenceTtlMs, layout: inPlace ? Source.Layout : null);
     }
 
     private ValueTask<WriteResult> FillPlain(string key, T value, DateTimeOffset? deadline, FillBox<T>? box, CancellationToken token) =>
