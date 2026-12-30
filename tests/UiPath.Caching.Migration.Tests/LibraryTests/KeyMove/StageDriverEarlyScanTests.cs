@@ -39,6 +39,32 @@ public class StageDriverEarlyScanTests(RedisContainerFixture fixture)
         probe.Scans.Should().Equal([null]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_way_back_that_was_put_off_reads_a_lost_write_again_only_after_a_failover(bool failedOver)
+    {
+        var (kit, probe, copied) = await CopiedAsync();
+        await using var _ = kit;
+        probe.LostUnder = Pair;
+        probe.DuringPrefence = () => kit.Fleet.All(n => n.Fl = 4);
+        for (var step = 0; step < 20 && probe.Prefenced.Count == 0; step++)
+        {
+            await kit.StepAsync(Ten);
+        }
+
+        probe.Prefenced.Should().Equal([copied.Identity, copied.Identity], "a write in flight can look lost once");
+        probe.Calls.Should().BeEmpty();
+        probe.DuringPrefence = null;
+        probe.LostUnder = failedOver ? Pair with { Dst = new ServerGeneration("new-run", "new-replication") } : Pair;
+        kit.Fleet.All(n => n.Fl = 2);
+
+        await kit.StepUntilAsync("S1", "rev", advance: Ten);
+
+        probe.Prefenced.Should().HaveCount(failedOver ? 4 : 2);
+        probe.Scans.Should().Equal([null]);
+    }
+
     [Fact]
     public async Task A_flag_raised_again_during_the_scan_calls_the_way_back_off()
     {

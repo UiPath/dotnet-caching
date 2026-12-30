@@ -16,7 +16,7 @@ public sealed partial class InstanceWitnessTests
         var writer = kit.Placement.Witnesses(kit.Generations, kit.Time);
         var (before, after) = (kit.LibraryPrefix + "before", kit.LibraryPrefix + "after");
         await WriteBothAsync(writer, kit, copied.Id, before);
-        var scan = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var scan = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         await WriteBothAsync(writer, kit, copied.Id, after);
         var samples = 0;
         kit.BeforeScript = (_, script) => samples += script == MoveScripts.SampleWitnessScript ? 1 : 0;
@@ -51,13 +51,36 @@ public sealed partial class InstanceWitnessTests
         var samples = 0;
         kit.BeforeScript = (_, script) => samples += script == MoveScripts.SampleWitnessScript ? 1 : 0;
 
-        var scan = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, kept);
+        var scan = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, kept))?.CleanPair;
 
         samples.Should().Be(failedOver ? 2 : 0, "one key on both sides");
         scan.Should().NotBeNull();
         samples = 0;
         (await BackAsync(kit, copied, scan)).Outcome.Should().Be(TransitionOutcome.Completed);
         samples.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_kept_scan_that_found_a_lost_write_reads_no_key_until_a_server_fails_over()
+    {
+        await using var kit = await CopiedAsync(marked: false);
+        var copied = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "lost";
+        await WriteBothAsync(kit.Placement.Witnesses(kit.Generations, kit.Time), kit, copied.Id, logical);
+        await kit.RawSrc.KeyDeleteAsync(Records(kit, RecordSide.Src, logical).Effect.Tokens);
+        var samples = 0;
+        kit.BeforeScript = (_, script) => samples += script == MoveScripts.SampleWitnessScript ? 1 : 0;
+
+        var found = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+
+        found!.Value.Clean.Should().BeFalse();
+        found.Value.CleanPair.Should().BeNull();
+        samples = 0;
+        (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, found)).Should().Be(found);
+        samples.Should().Be(0);
+        kit.ChangeServer(RecordSide.Src);
+        (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, found)).Should().NotBe(found);
+        samples.Should().BeGreaterThan(0);
     }
 
     [Fact]
@@ -84,7 +107,7 @@ public sealed partial class InstanceWitnessTests
         var copied = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "lost";
         await WriteBothAsync(kit.Placement.Witnesses(kit.Generations, kit.Time), kit, copied.Id, logical);
-        var scan = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var scan = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         await Raw(kit, side).KeyDeleteAsync(Records(kit, side, logical).Effect.Tokens);
         kit.ChangeServer(side);
 
@@ -119,7 +142,7 @@ public sealed partial class InstanceWitnessTests
             }
         }
 
-        var scan = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var scan = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         await kit.FlushAsync(side);
 
         var result = await BackAsync(kit, copied, scan);

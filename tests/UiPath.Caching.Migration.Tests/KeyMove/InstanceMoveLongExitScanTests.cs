@@ -38,6 +38,18 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
         state.State.Should().Be(flagChanges ? KeyMoveStates.Copied : KeyMoveStates.Done, run.Fleet.Diagnostics());
     }
 
+    [Fact]
+    public async Task A_group_that_lost_a_write_closes_although_the_scan_outlasts_the_inventory_of_the_gate()
+    {
+        await using var run = await Run.CopiedAsync(fixture, ticks: (int)(InventoryMoverStatus.ReuseFor / Tick) + 2);
+        await run.Fleet.LoseSourceWritesAsync();
+
+        var state = await run.CloseAsync();
+
+        state.State.Should().Be(KeyMoveStates.Done, run.Fleet.Diagnostics());
+        run.Scans.Should().Be(2, "another scan finds the same as long as no server fails over");
+    }
+
     private sealed class Run : IAsyncDisposable
     {
         private readonly int _ticks;

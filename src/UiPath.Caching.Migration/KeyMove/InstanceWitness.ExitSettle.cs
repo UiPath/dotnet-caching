@@ -12,23 +12,27 @@ internal sealed partial class InstanceWitness
         CheckpointRolled,
     }
 
-    /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; the generation pair of a clean, bracketed pass, else null.</summary>
-    /// <remarks>A clean pass from before, <paramref name="kept"/>, stands for this one until a server shows another generation. The caller compares it with the generations of its own write anyway.</remarks>
-    internal async Task<GenerationPair?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken, GenerationPair? kept = null)
+    /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; what a pass bracketed by one generation pair found, else null.</summary>
+    /// <remarks>What a pass from before found, <paramref name="kept"/>, stands for this one until a server shows another generation. The caller compares it with the generations of its own write anyway.</remarks>
+    internal async Task<ExitPrefence?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken, ExitPrefence? kept = null)
     {
         try
         {
             var now = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
-            if (kept is not null && (now is null || now == kept))
+            if (kept is { } known && (now is null || now == known.Pair))
             {
                 return kept;
             }
 
-            return now is { } before &&
-                await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false) == ExitScan.Clean &&
-                await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
-                    ? before
-                    : null;
+            if (now is not { } before)
+            {
+                return null;
+            }
+
+            var scan = await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false);
+            return scan is ExitScan.Clean or ExitScan.Rolled && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
+                ? new ExitPrefence(before, scan == ExitScan.Clean)
+                : null;
         }
         catch (Exception ex) when (Unreachable(ex))
         {

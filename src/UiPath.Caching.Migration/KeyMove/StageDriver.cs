@@ -661,8 +661,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         public string? AllowedCleared { get; set; }
 
-        /// <summary>The last clean scan of the witnessed keys and the state it read, so a step pays for it once and not on each attempt.</summary>
-        public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
+        /// <summary>The last scan of the witnessed keys, the state it read, and whether it stands for the scans of the next attempts, so a step does not pay for it on each one.</summary>
+        public (string Identity, ExitPrefence Found, bool Stands)? ExitPrefence { get; set; }
 
         /// <summary>The term of the lease in which the last step began.</summary>
         public long Term { get; set; }

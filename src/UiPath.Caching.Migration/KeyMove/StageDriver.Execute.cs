@@ -505,7 +505,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
+        // A scan that could not read a key runs again on the next attempt, since an unreadable server or a failover may clear by then.
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         return (await ScanKeysAsync(exits, group, state, gate, memory, cancellationToken).ConfigureAwait(false)).Pair;
     }
@@ -515,7 +515,8 @@ internal sealed partial class StageDriver
     // A failover since the last clean scan of the state makes its pair useless for good, so then the keys are scanned again here and not behind closed writes.
     private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, InstanceMoveGateInput? gate, GroupMemory memory, CancellationToken cancellationToken)
     {
-        GenerationPair? kept = memory.ExitPrefence is { } known && known.Identity == state.Identity ? known.Pair : null;
+        var known = memory.ExitPrefence is { } last && last.Identity == state.Identity ? memory.ExitPrefence : null;
+        ExitPrefence? kept = known is { Stands: true } ? known.Value.Found : null;
 
         // The scan ends with the token too, so a stopped driver leaves none behind.
         var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken, kept);
@@ -532,13 +533,14 @@ internal sealed partial class StageDriver
             }
         }
 
-        var pair = await scan.ConfigureAwait(false);
-        if (pair is { } clean)
+        if (await scan.ConfigureAwait(false) is not { } found)
         {
-            memory.ExitPrefence = (state.Identity, clean);
+            return (true, null);
         }
 
-        return (kept is null || pair != kept, pair);
+        // A lost write stays lost until the settle, and a scan of it on every attempt would outlast the evidence of the gate each time. A write in flight can look lost once, so the second scan decides.
+        memory.ExitPrefence = (state.Identity, found, found.Clean || known?.Found == found);
+        return (kept != found, found.CleanPair);
     }
 
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.

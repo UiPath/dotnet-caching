@@ -565,6 +565,25 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
+    /// <summary>Leaves each key of the group as a failover of the source leaves one whose last write it lost: the destination witnessed a token that the source does not hold.</summary>
+    public async Task LoseSourceWritesAsync()
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var names = LeaderNode.InstanceParts!.Placement.Names(RecordSide.Dst);
+        var records = dst.GetDatabase().WithKeyPrefix(PrefixOf(RecordSide.Dst));
+        var lost = 0;
+        foreach (var slot in names.SlotSet())
+        {
+            foreach (var logical in await records.SetMembersAsync(names.WitnessIndex(Moving, slot)))
+            {
+                await records.SetAddAsync(names.WitnessRecords(RecordSide.Dst, Moving, logical.ToString()).PeerWitnesses, "lost");
+                lost++;
+            }
+        }
+
+        lost.Should().BeGreaterThan(0, "the group has witnessed keys");
+    }
+
     /// <summary>Moves the clock while a step of the leader runs: the leader keeps its lease, and every node reads its flag, applies the state and writes its entry.</summary>
     public async Task PassAsync(TimeSpan by)
     {
