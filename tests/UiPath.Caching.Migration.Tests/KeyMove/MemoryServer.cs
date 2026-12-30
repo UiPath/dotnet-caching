@@ -27,6 +27,12 @@ internal sealed class MemoryServer
     // Whether the exit fence stands on the control records: the read before a write of two copies answers it.
     public bool Fenced { get; set; }
 
+    // Answers the script that samples many keys, from its KEYS; null refuses it, as a control record under another identity does.
+    public Func<RedisKey[], RedisResult>? Sampling { get; set; }
+
+    // What the script that samples one key fails with; the server cannot answer it.
+    public Exception? SampleFails { get; set; }
+
     // What a write fails with; null while writes work.
     public Exception? WriteFails { get; set; }
 
@@ -53,6 +59,8 @@ internal sealed class MemoryServer
         (nameof(IDatabase.HashGetAsync), RedisKey) when args[1] is RedisValue[] => Task.FromResult<RedisValue[]>([ControlId, RedisValue.Null]),
         (nameof(IDatabase.HashGetAsync), RedisKey) => CheckFails is { } failure ? Task.FromException<RedisValue>(failure) : Task.FromResult(ControlId),
         (nameof(IDatabase.KeyExistsAsync), RedisKey key) => Task.FromResult(!_data.GetValueOrDefault(key).IsNull),
+        (nameof(IDatabase.ScriptEvaluateAsync), MoveScripts.SampleWitnessManyScript) => SampleAsync((RedisKey[])args[1]!),
+        (nameof(IDatabase.ScriptEvaluateAsync), MoveScripts.SampleWitnessScript) => FailSample((RedisKey[])args[1]!),
         (nameof(IDatabase.ScriptEvaluateAsync), string) when args[2] is RedisValue[] { Length: 3 } => RoomAsync(),
         (nameof(IDatabase.StringSetAsync), RedisKey key) => Changed("SET", key, (RedisValue)args[1]!),
         (nameof(IDatabase.KeyDeleteAsync), RedisKey key) => Changed("DEL", key, RedisValue.Null),
@@ -76,6 +84,18 @@ internal sealed class MemoryServer
         RedisValue[] values = [.. keys.Select(key => _data.GetValueOrDefault(key))];
         await Answering(keys);
         return values;
+    }
+
+    private Task<RedisResult> FailSample(RedisKey[] keys)
+    {
+        _commands.Enqueue($"SINGLE {string.Join(' ', keys)}");
+        return Task.FromException<RedisResult>(SampleFails ?? new NotSupportedException("The server in memory samples no single key."));
+    }
+
+    private Task<RedisResult> SampleAsync(RedisKey[] keys)
+    {
+        _commands.Enqueue($"SAMPLE {string.Join(' ', keys)}");
+        return Task.FromResult(Sampling?.Invoke(keys) ?? RedisResult.Create(RedisValue.Null));
     }
 
     // The room of a key's token sets.

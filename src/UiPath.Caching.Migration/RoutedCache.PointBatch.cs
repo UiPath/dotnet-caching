@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration;
 
-// A batch point read of a client that answers many keys at once: a plain source with a batch, or the library while an instance move leaves the cache on one server.
+// A batch point read of a client that answers many keys at once: a plain source with a batch, or the library of an instance move, on one server or on both.
 internal sealed partial class RoutedCache<T>
 {
     // Asked before a call is admitted, so a cache with no such client pays nothing for it.

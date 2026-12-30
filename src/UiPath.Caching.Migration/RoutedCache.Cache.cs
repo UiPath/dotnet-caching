@@ -674,11 +674,60 @@ internal sealed partial class RoutedCache<T>
             var mark = _core.Tier.Capture(local, _epoch);
             var loaded = new LoadedKey(key, local, state, mark, new FillGuard(generation, mark.Epoch, _library.QuietRun));
 
+            reads[i] = new RoutedRead(loaded, default);
+        }
+
+        SendRoutedReads(keyed.Length, reads, route, token);
+    }
+
+    // Every key is held and marked by now, so one batch read of the library may answer them all.
+    private void SendRoutedReads(int count, RoutedRead[] reads, Route route, CancellationToken token)
+    {
+        var started = _core.Clock.GetUtcNow();
+        var batch = UsesLibraryPointBatch(route) ? StartLibraryBatch(count, reads, route, token) : null;
+        var sent = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (reads[i].Key is not { State: not null } loaded)
+            {
+                continue;
+            }
+
             // The point form reads a hit of a tierless cache with one command. It changes nothing else about the read.
 #pragma warning disable CA2012 // Every read starts here and is awaited exactly once by CollectRoutedReadsAsync.
-            reads[i] = new RoutedRead(loaded, ReadAsync(key, local, route, mark, pointRead: true, token));
+            reads[i] = new RoutedRead(loaded, batch is null
+                ? ReadAsync(loaded.Key, loaded.Local, route, loaded.Mark, pointRead: true, token)
+                : ReadOfBatchAsync(batch, sent++, loaded, route, started, token));
 #pragma warning restore CA2012
         }
+    }
+
+    // Null when the local tier answered every key.
+    private Task<PathRead<T>[]?>? StartLibraryBatch(int count, RoutedRead[] reads, Route route, CancellationToken token)
+    {
+        var requested = new List<string>(count);
+        for (var i = 0; i < count; i++)
+        {
+            if (reads[i].Key is { State: not null, Key: var key })
+            {
+                requested.Add(key);
+            }
+        }
+
+        return requested.Count == 0 ? null : ReadLibraryPointBatchAsync(Client(route), [.. requested], token).AsTask();
+    }
+
+    // A batch that gave no full reply leaves each key to its own read.
+    private async ValueTask<Loaded> ReadOfBatchAsync(Task<PathRead<T>[]?> batch, int at, LoadedKey key, Route route, DateTimeOffset started, CancellationToken token)
+    {
+        if (await batch.ConfigureAwait(false) is not { } answers)
+        {
+            return await ReadAsync(key.Key, key.Local, route, key.Mark, pointRead: true, token).ConfigureAwait(false);
+        }
+
+        return TryAnswer(answers[at], key.Local, route, key.Mark, started, out var loaded)
+            ? loaded
+            : await ReadOtherAsync(answers[at], key.Local, route, key.Mark, started, pointRead: true, token).ConfigureAwait(false);
     }
 
     // All reads start before the first await. As with WhenAll, finish all reads and give faults precedence over cancellation.

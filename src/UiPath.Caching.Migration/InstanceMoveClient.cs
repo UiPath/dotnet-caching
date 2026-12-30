@@ -46,7 +46,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public bool NoOrigin => _cache.NoOrigin;
 
-    public bool ReadsMany => InstanceAdmission.ReadState(_runtime.State(_group)) is { } state && InstanceWritePrograms.PlainSide(state) is not null;
+    public bool ReadsMany => InstanceAdmission.ReadState(_runtime.State(_group)) is { } state && (InstanceWritePrograms.PlainSide(state) is not null || SamplesMany(state));
 
     internal InstanceMoveCacheRequirements Requirements => _cache;
 
@@ -100,7 +100,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         }
     }
 
-    // Only where one server answers alone. A node behind the move answers null too: the single reads catch it up.
+    // One command where one server answers alone, one script per side where two copies do. A node behind the move answers null: the single reads catch it up.
     public async ValueTask<PathRead<T>[]?> TryReadManyAsync(string[] keys, CancellationToken cancellationToken)
     {
         var view = _runtime.State(_group);
@@ -109,27 +109,24 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             return null;
         }
 
-        using var admission = _runtime.AdmitRead(_group);
-        if (admission is null || InstanceWritePrograms.PlainSide(_refused.ReadUnder(view, admission.State)) is not { } side)
+        PathRead<T>?[]? covered;
+        using (var admission = _runtime.AdmitRead(_group))
         {
-            return null;
+            if (admission is null)
+            {
+                return null;
+            }
+
+            var state = _refused.ReadUnder(view, admission.State);
+            if (InstanceWritePrograms.PlainSide(state) is { } side)
+            {
+                return await TryReadPlainManyAsync(side, keys).ConfigureAwait(false);
+            }
+
+            covered = SamplesMany(state) ? await ReadCoveredAsync(keys, state, cancellationToken).ConfigureAwait(false) : null;
         }
 
-        var breaker = side == RecordSide.Src ? _runtime.Breaker : null;
-        if (breaker?.Admits() == false)
-        {
-            return null;
-        }
-
-        var reads = new PathRead<T>[keys.Length];
-        var failures = await ReadPlainManyAsync(side, [.. keys.Select(_standardKey)], reads).ConfigureAwait(false);
-        if (failures.Any(failure => failure is RedisConnectionException or TimeoutException))
-        {
-            breaker?.Failed();
-        }
-
-        // A server that refuses the command may still allow a GET, or refuse only one of the keys.
-        return failures.Any(failure => failure is not null && RedisUtils.IsServerRefusal(failure)) ? null : reads;
+        return covered is null ? null : await ReadOthersAsync(keys, covered, cancellationToken).ConfigureAwait(false);
     }
 
     public bool TryEnterOrigin(out bool counted)
@@ -204,6 +201,60 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         _refused.Refused(state, _runtime.State(_group));
         return true;
     }
+
+    private bool SamplesMany(StateRecord state) => state.Durable && ReadsBothCopies(state) && _runtime.Witness.SamplesMany;
+
+    private async Task<PathRead<T>[]?> TryReadPlainManyAsync(RecordSide side, string[] keys)
+    {
+        var breaker = side == RecordSide.Src ? _runtime.Breaker : null;
+        if (breaker?.Admits() == false)
+        {
+            return null;
+        }
+
+        var reads = new PathRead<T>[keys.Length];
+        var failures = await ReadPlainManyAsync(side, [.. keys.Select(_standardKey)], reads).ConfigureAwait(false);
+        if (failures.Any(failure => failure is RedisConnectionException or TimeoutException))
+        {
+            breaker?.Failed();
+        }
+
+        // A server that refuses the command may still allow a GET, or refuse only one of the keys.
+        return failures.Any(failure => failure is not null && RedisUtils.IsServerRefusal(failure)) ? null : reads;
+    }
+
+    // Null at the place of a key whose copies do not cover each other or whose script was refused; null in all while the breaker does not admit the source.
+    private async Task<PathRead<T>?[]?> ReadCoveredAsync(string[] keys, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (!_runtime.Breaker.Admits())
+        {
+            return null;
+        }
+
+        var failures = new WitnessReadFailures();
+        var answers = await _runtime.Witness.TryReadManyAsync(_group, Array.ConvertAll(keys, key => _standardKey(key)), state, failures, cancellationToken).ConfigureAwait(false);
+        if (failures.SourceUnanswered)
+        {
+            _runtime.Breaker.Failed();
+        }
+
+        return Array.ConvertAll(answers, answer => answer is { } read ? InterpretCovered(read, state) : (PathRead<T>?)null);
+    }
+
+    private PathRead<T> InterpretCovered(WitnessRead read, StateRecord state)
+    {
+        if (read.Value is not { } value)
+        {
+            return PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
+        var path = Interpret(value);
+        return path.Kind == ReadOutcome.Found ? path : WithEvidence(path, state, new WitnessReadFailures { Evidence = read.Evidence });
+    }
+
+    // The single read decides alone for a key the batch left open: it may confirm, repair or catch up.
+    private async Task<PathRead<T>[]> ReadOthersAsync(string[] keys, PathRead<T>?[] covered, CancellationToken cancellationToken) =>
+        await Task.WhenAll(covered.Select((read, i) => read is { } answer ? Task.FromResult(answer) : ReadAsync(keys[i], cancellationToken).AsTask())).ConfigureAwait(false);
 
     // Null when the read cannot be answered: a state that is not durable, a side that did not answer, a source the breaker does not admit for a cache with no origin, or records under a newer identity.
     private Task<RedisValue?> ReadBytesAsync(string logical, StateRecord state, WitnessReadFailures? failures, CancellationToken cancellationToken)

@@ -172,13 +172,22 @@ internal sealed partial class InstanceWitness(
     // Both samples cover each other here, unless a side is rolled. A copy that is there but hidden, as a stale source copy is, leaves no evidence.
     private static void NoteMiss(WitnessReadFailures? told, StateRecord adopted, (WitnessSample Src, WitnessSample Dst) pair, bool rolled)
     {
-        var (source, destination) = pair;
-        if (told is not null && !rolled && source.Value.IsNull && destination.Value.IsNull && InstanceWritePrograms.FillSide(adopted) is { } side)
+        if (told is not null && !rolled && MissEvidence(adopted, pair.Src, pair.Dst) is { } evidence)
         {
-            told.Evidence = side == RecordSide.Src
-                ? FillEvidence.Of(adopted.Id, side, source, destination)
-                : FillEvidence.Of(adopted.Id, side, destination, source);
+            told.Evidence = evidence;
         }
+    }
+
+    private static FillEvidence? MissEvidence(StateRecord adopted, WitnessSample source, WitnessSample destination)
+    {
+        if (!source.Value.IsNull || !destination.Value.IsNull || InstanceWritePrograms.FillSide(adopted) is not { } side)
+        {
+            return null;
+        }
+
+        return side == RecordSide.Src
+            ? FillEvidence.Of(adopted.Id, side, source, destination)
+            : FillEvidence.Of(adopted.Id, side, destination, source);
     }
 
     private static string WitnessTokenPrefix(string id) => id + "/";

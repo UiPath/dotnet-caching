@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
@@ -13,8 +14,6 @@ public sealed class InstanceMoveClientBatchReadTests
 
     public static TheoryData<string, string> TwoCopyStates => new()
     {
-        { KeyMoveStates.Preparing, Fwd },
-        { KeyMoveStates.Switching, Fwd },
         { KeyMoveStates.Copying, Fwd },
         { KeyMoveStates.Copied, Fwd },
         { KeyMoveStates.Preparing, Rev },
@@ -51,9 +50,127 @@ public sealed class InstanceMoveClientBatchReadTests
 
     [Theory]
     [MemberData(nameof(TwoCopyStates))]
-    public async Task While_the_move_runs_a_batch_reads_nothing(string stage, string direction)
+    public async Task Where_two_copies_answer_a_batch_is_one_script_on_each_server(string stage, string direction)
     {
         var rig = Rig().At(stage, direction);
+        rig.Src.Sampling = keys => Samples(keys, "1");
+        rig.Dst.Sampling = keys => Samples(keys, "1");
+
+        rig.Path.ReadsMany.Should().BeTrue();
+        (await rig.Path.TryReadManyAsync(["a", "b"], Ct)).Should().Equal(Found("1"), Found("1"));
+
+        rig.Src.Commands.Should().ContainSingle().Which.Should().StartWith("SAMPLE ");
+        rig.Dst.Commands.Should().ContainSingle().Which.Should().StartWith("SAMPLE ");
+    }
+
+    [Fact]
+    public async Task A_batch_of_two_copies_is_one_call_per_checkpoint_pair_of_a_destination_slot()
+    {
+        var rig = Rig(new(DestinationCluster: true)).At(KeyMoveStates.Copied);
+        var (sources, destinations) = (new ConcurrentQueue<RedisKey[]>(), new ConcurrentQueue<RedisKey[]>());
+        rig.Src.Sampling = keys => Samples(keys, "1", sources);
+        rig.Dst.Sampling = keys => Samples(keys, "1", destinations);
+
+        (await rig.Path.TryReadManyAsync(["{a}1", "{b}1", "{a}2"], Ct)).Should().Equal(Found("1"), Found("1"), Found("1"));
+
+        foreach (var calls in new[] { sources, destinations })
+        {
+            calls.Select(keys => string.Join(' ', keys.Skip(3).Where((_, i) => i % 5 == 0))).Should().BeEquivalentTo("lib:{a}1 lib:{a}2", "lib:{b}1");
+        }
+
+        sources.Select(keys => keys[0]).Distinct().Should().ContainSingle("a source without slots has one control record");
+        sources.Select(keys => keys[2]).Distinct().Should().HaveCount(2, "it holds the witnesses of each destination slot apart");
+    }
+
+    [Theory]
+    [InlineData(100, 1)]
+    [InlineData(101, 2)]
+    public async Task A_call_samples_a_limited_number_of_keys(int count, int calls)
+    {
+        var rig = Rig().At(KeyMoveStates.Copied);
+        rig.Src.Sampling = keys => Samples(keys, "1");
+        rig.Dst.Sampling = keys => Samples(keys, "1");
+
+        (await rig.Path.TryReadManyAsync([.. Enumerable.Range(0, count).Select(i => $"k{i}")], Ct)).Should().HaveCount(count).And.OnlyContain(read => read == Found("1"));
+
+        rig.Src.Commands.Should().HaveCount(calls);
+        rig.Dst.Commands.Should().HaveCount(calls);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_side_that_does_not_answer_the_batch_gets_no_further_command_and_answers_as_a_single_read(bool source, bool timeout)
+    {
+        Exception failure = timeout ? new RedisTimeoutException(CommandFlags.DemandMaster, "no reply", CommandStatus.Sent) : DatabaseHooks.Down();
+        var single = Silent();
+        var expected = await single.Path.ReadAsync("a", Ct);
+        var rig = Silent();
+
+        (await rig.Path.TryReadManyAsync(["a", "b"], Ct)).Should().Equal(expected, expected);
+
+        expected.Should().Be(Unavailable);
+        rig.Src.Commands.Should().ContainSingle().Which.Should().StartWith("SAMPLE ");
+        rig.Dst.Commands.Should().ContainSingle().Which.Should().StartWith("SAMPLE ");
+        rig.Breaker.State.Should().Be(SourceBreakerState.Closed, "one batch counts once");
+
+        MemoryMoveRig Silent()
+        {
+            var made = Rig().At(KeyMoveStates.Copied);
+            var (failing, other) = source ? (made.Src, made.Dst) : (made.Dst, made.Src);
+            failing.Sampling = _ => throw failure;
+            other.Sampling = keys => Samples(keys, "1");
+            made.Src.SampleFails = made.Dst.SampleFails = failure;
+            return made;
+        }
+    }
+
+    [Fact]
+    public async Task Only_the_keys_of_the_call_that_got_no_answer_have_none()
+    {
+        var rig = Rig(new(DestinationCluster: true)).At(KeyMoveStates.Copied);
+        rig.Src.Sampling = keys => Samples(keys, "1");
+        rig.Dst.Sampling = keys => keys[3] == "lib:{b}1" ? throw DatabaseHooks.Down() : Samples(keys, "1");
+
+        (await rig.Path.TryReadManyAsync(["{a}1", "{b}1", "{a}2"], Ct)).Should().Equal(Found("1"), Unavailable, Found("1"));
+
+        rig.Src.Count("SINGLE").Should().Be(0);
+        rig.Dst.Count("SINGLE").Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_refused_script_leaves_its_keys_to_the_single_read()
+    {
+        var rig = Rig().At(KeyMoveStates.Copied);
+        rig.Src.Sampling = keys => Samples(keys, "1");
+        rig.Dst.Sampling = _ => throw new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.DemandMaster, "ERR refused");
+        rig.Src.SampleFails = rig.Dst.SampleFails = DatabaseHooks.Down();
+
+        await rig.Path.TryReadManyAsync(["a", "b"], Ct);
+
+        rig.Dst.Count("SINGLE").Should().BePositive();
+    }
+
+    [Fact]
+    public async Task An_open_breaker_stops_a_batch_of_two_copies()
+    {
+        var rig = Rig().At(KeyMoveStates.Copied);
+        rig.Breaker.Failed();
+        rig.Breaker.Failed();
+
+        (await rig.Path.TryReadManyAsync(["a", "b"], Ct)).Should().BeNull();
+
+        AssertSilent(rig);
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing)]
+    [InlineData(KeyMoveStates.Switching)]
+    public async Task Before_the_copies_a_batch_reads_nothing(string stage)
+    {
+        var rig = Rig().At(stage, Fwd);
 
         (await rig.Path.TryReadManyAsync(["a", "b"], Ct)).Should().BeNull();
 
@@ -83,9 +200,11 @@ public sealed class InstanceMoveClientBatchReadTests
         rig.Dst["lib:a"] = "1";
         var pending = MemoryMoveRig.Pending(KeyMoveStates.Done, MemoryMoveRig.State(KeyMoveStates.Copied));
         rig.Runtime.Current = pending;
+        rig.Src.Sampling = keys => Samples(keys, "of both");
+        rig.Dst.Sampling = keys => Samples(keys, "of both");
 
-        (await rig.Path.TryReadManyAsync(["a"], Ct)).Should().BeNull("the pending state's data still belongs to the state it leaves");
-        AssertSilent(rig);
+        (await rig.Path.TryReadManyAsync(["a"], Ct)).Should().Equal([Found("of both")], "the pending state's data still belongs to the state it leaves");
+        rig.Dst.Count("MGET").Should().Be(0);
 
         rig.Dst.ControlId = pending.Id;
         (await rig.Runtime.CommitCheck(MemoryMoveRig.Group).SeenAsync(rig.Runtime, MemoryMoveRig.Group, "lib:a")).Should().BeTrue();
@@ -270,6 +389,13 @@ public sealed class InstanceMoveClientBatchReadTests
         var taggedPrefix = Rig(new(SourceCluster: true, SourcePrefix: "{app}:")).At(KeyMoveStates.Off);
         await taggedPrefix.Path.TryReadManyAsync(["a", "b"], Ct);
         taggedPrefix.Src.Commands.Should().Equal(["MGET lib:a lib:b"], "the prefix of the connection puts every key in one slot");
+    }
+
+    // The answer of a server that holds the value for every key and no evidence.
+    private static RedisResult Samples(RedisKey[] keys, string value, ConcurrentQueue<RedisKey[]>? calls = null)
+    {
+        calls?.Enqueue(keys);
+        return WitnessBatchReplyTests.Answer(MemoryMoveRig.State(KeyMoveStates.Copied).Id, [.. Enumerable.Repeat(value, (keys.Length - 3) / 5)]);
     }
 
     private static PathRead<Item> Found(string value) => new(ReadOutcome.Found, new Item(value), null);

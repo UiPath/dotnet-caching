@@ -436,10 +436,10 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         }
     }
 
-    // One read and one store for each missing key, as for a key alone, and one read for each hit.
+    // One read for all keys and one store for each missing key. Preparing and Switching forward read each key by itself.
     [Theory]
     [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
-    public async Task A_batch_sends_for_each_key_what_a_call_for_that_key_sends(string stage, bool reverse)
+    public async Task A_batch_shares_one_read_and_stores_each_missing_key(string stage, bool reverse)
     {
         var sent = 0;
         IDatabase Count(IDatabase database) => DatabaseHooks.Counting(database, () => Interlocked.Increment(ref sent));
@@ -454,8 +454,9 @@ public sealed class InstanceMoveFillTests(TwoServerFixture fixture) : RouterTest
         var batchHits = await SentAsync(() => ManyAsync("two", "three"));
 
         TestContext.Current.TestOutputHelper!.WriteLine($"{stage} {(reverse ? "reverse" : "forward")}: a miss {miss}, a hit {hit}, a batch of two misses {batchMisses}, of two hits {batchHits}");
-        batchMisses.Should().Be(2 * miss);
-        batchHits.Should().Be(2 * hit);
+        var saved = !reverse && stage is KeyMoveStates.Preparing or KeyMoveStates.Switching ? 0 : hit;
+        batchMisses.Should().Be((2 * miss) - saved);
+        batchHits.Should().Be((2 * hit) - saved);
 
         async Task<int> SentAsync(Func<Task> call)
         {
