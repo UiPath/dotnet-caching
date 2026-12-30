@@ -19,8 +19,8 @@ internal static partial class InstanceMoveGates
     /// <summary>The most tolerated key names the start report carries when the settings ask for them.</summary>
     private const int LoggedKeyNames = InstanceLeftoverListing.SmallestKept;
 
-    /// <summary>The oldest primary reading a gate accepts.</summary>
-    private static readonly TimeSpan ReadingMaxAge = TimeSpan.FromMinutes(1);
+    /// <summary>The oldest primary reading a gate accepts, so the longest life of the approval of the step out of off.</summary>
+    internal static TimeSpan ReadingMaxAge { get; } = TimeSpan.FromMinutes(1);
 
     public static Task<InstanceGateDecision> BeforeStartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
@@ -697,8 +697,9 @@ internal static partial class InstanceMoveGates
             CheckHashSizes(input, source, failures);
         }
 
-        // The gate let the transition commit onto a destination with no checkpoint, so one found past the marker is the transition's own.
-        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, allowCheckpoint: window?.Pending?.HasBegunCommit == true) is { } empty)
+        // The gate let the transition commit onto a destination with no checkpoint, so one found past the marker of a transition that writes one is its own.
+        var ownCheckpoint = window?.Pending is { HasBegunCommit: true } pending && InstanceWitness.NeedsCheckpoint(pending);
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, ownCheckpoint) is { } empty)
         {
             failures.Add(empty);
         }

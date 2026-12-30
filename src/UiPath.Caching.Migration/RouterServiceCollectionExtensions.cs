@@ -27,7 +27,7 @@ public static partial class RouterServiceCollectionExtensions
     // The router's streams carry key names, and a node behind the trimmed window only clears its local tier, so they keep far fewer entries than the library default.
     private const long DefaultStreamMaxLength = 2_048;
     private static readonly ConditionalWeakTable<IServiceProvider, TransportSelection> Selections = [];
-    private static readonly CompositeFormat BoundTakesLiveness = CompositeFormat.Parse("The instance move's ClockRegressionBound ({0}) comes off the time the gate evidence lives, which is {1} ({2}), and leaves less than the {3} a step needs to commit. Lower ClockRegressionBound or raise {1}.");
+    private static readonly CompositeFormat BoundTakesLiveness = CompositeFormat.Parse("The instance move's ClockRegressionBound ({0}) comes off the time the gate evidence lives, which is {1} ({2}) and at most {3} for the step out of off, and leaves less than the {4} a step needs to commit. Lower ClockRegressionBound, or raise {1} while it is below {3}.");
     private static readonly CompositeFormat LivenessBelowSteps = CompositeFormat.Parse("{0} ({1}) is too short for an instance move: it compares the node lists of each leader pass, which come every {2}, so {0} must be at least 2 x that step interval + Redis:FormatNegotiation:AdvertiseInterval ({3}), which is {4}. Raise {0} or lower Redis:FormatNegotiation:AdvertiseInterval.");
     private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
@@ -440,9 +440,10 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         // An approval is used only while more than the bound and the commit reserve is left of it.
-        if (instanceMove && clockRegressionBound + InstanceTransitionSequence.CommitReserve >= lifetime)
+        var approvalLife = lifetime < InstanceMoveGates.ReadingMaxAge ? lifetime : InstanceMoveGates.ReadingMaxAge;
+        if (instanceMove && clockRegressionBound + InstanceTransitionSequence.CommitReserve >= approvalLife)
         {
-            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, BoundTakesLiveness, clockRegressionBound, LivenessSetting, lifetime, InstanceTransitionSequence.CommitReserve));
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, BoundTakesLiveness, clockRegressionBound, LivenessSetting, lifetime, InstanceMoveGates.ReadingMaxAge, InstanceTransitionSequence.CommitReserve));
         }
 
         return driver with

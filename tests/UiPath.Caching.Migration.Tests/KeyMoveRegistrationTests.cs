@@ -72,10 +72,12 @@ public class KeyMoveRegistrationTests
     [InlineData(5499, true)]
     [InlineData(6000, false)]
     [InlineData(0, true)]
-    public static void A_clock_regression_bound_that_leaves_no_time_to_commit_out_of_the_advert_lifetime_is_rejected_naming_both(int milliseconds, bool accepted)
+    [InlineData(59500, false, 120)]
+    [InlineData(59499, true, 120)]
+    public static void A_clock_regression_bound_that_leaves_no_time_to_commit_out_of_the_advert_lifetime_is_rejected_naming_both(int milliseconds, bool accepted, int seconds = 6)
     {
         var router = new ConfigurationBuilder().Build().GetSection("Router");
-        var lifetime = TimeSpan.FromSeconds(6);
+        var lifetime = TimeSpan.FromSeconds(seconds);
         var bound = TimeSpan.FromMilliseconds(milliseconds);
 
         var read = () => RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), router, lifetime, instanceMove: true, advertiseInterval: TimeSpan.FromSeconds(1), clockRegressionBound: bound);
@@ -86,7 +88,7 @@ public class KeyMoveRegistrationTests
         }
         else
         {
-            read.Should().Throw<InvalidOperationException>().WithMessage($"*ClockRegressionBound ({bound})*Redis:FormatNegotiation:LivenessWindow ({lifetime})*");
+            read.Should().Throw<InvalidOperationException>().WithMessage($"*ClockRegressionBound ({bound})*Redis:FormatNegotiation:LivenessWindow ({lifetime})*at most 00:01:00 for the step out of off*");
         }
     }
 

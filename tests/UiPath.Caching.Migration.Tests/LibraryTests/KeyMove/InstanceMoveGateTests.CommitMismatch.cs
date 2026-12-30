@@ -111,6 +111,20 @@ public sealed partial class InstanceMoveGateTests
         (await stuck.RecheckAsync(committed: true)).Failures.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("X1", false)]
+    [InlineData("X3", true)]
+    [InlineData("X3o", true)]
+    public async Task A_witness_checkpoint_on_the_destination_passes_only_for_a_step_that_writes_one(string step, bool passes)
+    {
+        var stuck = await StuckStep.CreateAsync(step, StageFlagOf(step), checkpoints: 2);
+
+        var decision = await stuck.RecheckAsync(committed: true);
+
+        decision.Failures.Any(failure => failure.Gate == "instance.destination_empty").Should().Be(!passes);
+        (decision.Approval is not null).Should().Be(passes);
+    }
+
     [Fact]
     public async Task A_new_node_awaits_a_step_out_of_off_while_its_own_reads_go_on()
     {
@@ -361,7 +375,7 @@ public sealed partial class InstanceMoveGateTests
         /// <summary>The pending state as the server holds it past the commit marker.</summary>
         public StateRecord Marked => Pending.With((StateFields.CommitBegun, Pending.Id));
 
-        public static async Task<StuckStep> CreateAsync(string step, int flag)
+        public static async Task<StuckStep> CreateAsync(string step, int flag, long checkpoints = 0)
         {
             var (prior, target) = TransitionOf(step);
             var pending = ToPending(prior, target);
@@ -371,6 +385,16 @@ public sealed partial class InstanceMoveGateTests
                 Start = input.Start with { State = prior, Facts = new FakeGroupFacts { NoOrigin = step is "X2" or "X3" } },
                 ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(prior, input.Time.GetUtcNow(), input.Time)),
             };
+            if (checkpoints > 0)
+            {
+                var inventory = Inventory() with
+                {
+                    TransferRecords = checkpoints,
+                    CheckpointsByGroup = new Dictionary<string, long> { [Group] = checkpoints },
+                };
+                input = input with { Destination = input.Destination with { Inventory = (_, _, _) => Task.FromResult((inventory, false)) } };
+            }
+
             var nodes = new[] { new Node("n1", input.Time, true, flag), new Node("n2", input.Time, true, flag) };
             foreach (var node in nodes)
             {

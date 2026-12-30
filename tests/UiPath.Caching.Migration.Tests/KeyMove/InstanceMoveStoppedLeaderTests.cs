@@ -274,6 +274,8 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
     [Fact]
     public async Task A_router_whose_clock_regression_bound_takes_the_whole_life_of_the_evidence_does_not_start()
     {
+        // The fleet skips by an exception, which the assertion below would take for the refusal.
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
         var start = async () =>
         {
             await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { RouterSettings = ShortEvidence, ClockRegressionBound = TimeSpan.FromSeconds(6) });

@@ -88,6 +88,42 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
+    public async Task Claim_reads_that_take_the_reserve_stop_the_step_before_the_marker_and_it_can_still_be_abandoned(int bound)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (prior, target) = await SeedAsync(kit, KeyMoveStates.Off, KeyMoveStates.Preparing, 0);
+        var approval = await ApproveAsync(kit, prior, target, bound);
+        var hooked = false;
+        var options = new SequenceOptions(BeforeCommit: _ =>
+        {
+            hooked = true;
+            return Task.FromResult<TransitionResult?>(null);
+        })
+        {
+            GateApproval = approval with
+            {
+                ReadOpenClaims = _ =>
+                {
+                    if (hooked)
+                    {
+                        kit.Time.Advance(approval.Remaining() - TimeSpan.FromSeconds(bound) - (InstanceTransitionSequence.CommitReserve / 2));
+                    }
+
+                    return Task.FromResult(true);
+                },
+            },
+        };
+
+        var result = await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, options, Ct);
+
+        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && !state.Durable && !state.HasBegunCommit);
+        (await kit.Sequence.AbandonAsync(kit.Group, advertAcknowledges: false, updatedAt: 5, null, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task An_approval_too_short_for_the_commit_is_renewed_before_the_marker(int bound)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
@@ -166,11 +202,16 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
         return (prior, TwoServerKit.Target(prior, to) with { NPop = population });
     }
 
+    private static async Task<InstanceGateApproval> ApproveAsync(TwoServerKit kit, StateRecord prior, StateTarget target, int bound)
+    {
+        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
+        return InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, kit.Time.GetUtcNow() + Life, kit.Time, TimeSpan.FromSeconds(bound)) with { ReadOpenClaims = _ => Task.FromResult(true) };
+    }
+
     private static async Task<TransitionResult> RunAsync(
         TwoServerKit kit, StateRecord prior, StateTarget target, int bound, SequenceOptions options, Func<StateRecord, InstanceGateApproval, InstanceGateDecision>? recheck)
     {
-        var generations = (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
-        var approval = InstanceGateApproval.ForTarget(kit.Group, prior, target, generations, kit.Time.GetUtcNow() + Life, kit.Time, TimeSpan.FromSeconds(bound)) with { ReadOpenClaims = _ => Task.FromResult(true) };
+        var approval = await ApproveAsync(kit, prior, target, bound);
         var sequence = (recheck is null ? options : Gated(kit, options, bound, recheck)) with { GateApproval = approval };
         return await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, sequence, Ct);
     }

@@ -102,6 +102,30 @@ public sealed partial class InstanceExitPublicationTests
     }
 
     [Fact]
+    public async Task An_entered_exit_whose_approval_is_short_goes_on_as_nothing_can_call_it_off()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (copied, target) = await ForwardExitAsync(kit);
+        var approved = await ApprovedAsync(kit, copied, target, ApprovalLife);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, approved, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        var recovery = approved with
+        {
+            GateApproval = null,
+            RecheckInstanceGate = async (group, pending, ct) =>
+            {
+                var pair = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+                var life = ClockBound + (InstanceTransitionSequence.CommitReserve / 2);
+                return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow() + life, kit.Time, ClockBound) with { ReadOpenClaims = _ => Task.FromResult(true) });
+            },
+        };
+
+        var result = await kit.Sequence.ConfirmExitAsync(kit.Group, recovery, Ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed, result.Detail ?? string.Empty);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && state.Durable);
+    }
+
+    [Fact]
     public async Task A_failed_state_read_after_the_fences_goes_to_the_retry_instead_of_out_of_the_publication()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
