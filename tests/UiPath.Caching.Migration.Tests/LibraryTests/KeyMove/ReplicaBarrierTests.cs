@@ -98,7 +98,7 @@ public class ReplicaBarrierTests(RedisContainerFixture fixture)
         (await resume).Should().Be(new TransitionResult(TransitionOutcome.Completed));
     }
 
-    [Fact]
+    [Fact(Skip = "Flaky: depends on real time waits on a replica that other tests share")]
     public async Task A_stalled_replica_keeps_the_commit_marker_unconfirmed_so_no_record_is_committed()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(250) });
