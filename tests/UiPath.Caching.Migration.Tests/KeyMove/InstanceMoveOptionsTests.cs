@@ -277,6 +277,29 @@ public sealed class InstanceMoveOptionsTests
         (await setup.SourceStore.DatabaseAsync(TestContext.Current.CancellationToken)).Should().BeSameAs(sourceInstance);
     }
 
+    /// <summary>A process of each move holds up the other through the node list of the source, so both have to name it the same, and so does the pick.</summary>
+    [Theory]
+    [InlineData(":")]
+    [InlineData("/")]
+    public void A_router_with_key_moves_and_one_with_an_instance_move_use_the_same_node_list_on_the_source(string separator)
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app", ["Caching:Separator"] = separator }).Build().GetSection("Caching");
+        var root = new ServiceCollection().AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" })).AddSingleton(Connector()).BuildServiceProvider();
+        var keyMove = new RouterBuilder().Add(Cache("items")).UseKeyMove(Stages(), moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+        var keyMoveOnSource = new RouterBuilder().Add(Cache("items")).UseSourceConnection(Marker).UseKeyMove(Stages(), moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+        var instanceMove = new RouterBuilder().Add(Cache("items"))
+            .UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+
+        var name = Setup(instanceMove).SourceStore!.Key.ToString();
+
+        name.Should().Be($"caching{separator}nodes");
+        Setup(keyMove).Store.Key.ToString().Should().Be(name);
+        Setup(keyMoveOnSource).Store.Key.ToString().Should().Be("svc:" + name, "this connection adds no prefix, and the one of the instance move does");
+        AdvertisementSetup.NodeListOf(new CacheOptions { Separator = separator[0] }).ToString().Should().Be(name, "the pick writes and reads there");
+
+        AdvertisementSetup Setup(RouterBuilder builder) => AdvertisementSetup.TryCreate(root, builder, "p1", section, NullLogger.Instance)!;
+    }
+
     [Fact]
     public void The_destination_only_records_of_an_instance_move_are_those_of_the_groups_outside_the_move()
     {

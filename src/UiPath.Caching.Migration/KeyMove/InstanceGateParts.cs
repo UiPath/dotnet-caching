@@ -15,4 +15,8 @@ internal sealed record InstanceGateParts(
     IReadOnlyList<string> Groups,
     Func<string, InstanceMaintainerPatterns> Maintainer,
     Func<string, IReadOnlyCollection<string>> ReceivingStreams,
-    IReadOnlySet<string> StreamCaches);
+    IReadOnlySet<string> StreamCaches)
+{
+    /// <inheritdoc cref="InstanceMoveGateInput.OwnNode"/>
+    public string? OwnNode { get; init; }
+}

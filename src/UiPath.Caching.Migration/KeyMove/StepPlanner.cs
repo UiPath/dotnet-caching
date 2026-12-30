@@ -69,7 +69,7 @@ internal static partial class StepPlanner
         var (driftPlan, driftAlerts) = CacheDrift(i);
         // An instance move's marker at done is cleared, never acted on; at off the flip was already made, and its purge and claim release still have to run.
         var abandoning = state.Field(StateFields.ColdStart).Length > 0 && !(state.State == KeyMoveStates.Done && i.Facts.InstanceMove(i.Group));
-        var plan = driftPlan ?? (abandoning ? new StepPlan(StepKind.ColdStart) : await StageStepAsync(i, options, side).ConfigureAwait(false));
+        var plan = driftPlan ?? (abandoning ? ColdStart(i) : await StageStepAsync(i, options, side).ConfigureAwait(false));
         return plan with
         {
             Alerts = [.. plan.AlertList, .. side.Alerts, .. driftAlerts],

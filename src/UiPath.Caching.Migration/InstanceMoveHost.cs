@@ -265,7 +265,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             groups,
             MaintainerOf(options, streams, prefixes),
             streams.OwnKeysOf,
-            streams.Caches);
+            streams.Caches)
+        {
+            OwnNode = gates.OwnNode,
+        };
     }
 
     // The in-place keys of a string or hash cache of the move may be left on the source; those of a set never are, as sets drain by their own gates.

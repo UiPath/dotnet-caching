@@ -90,7 +90,7 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | `start.server_preflight` | Every primary has as many connected replicas as configured, and its eviction policy is `noeviction` or a `volatile-*` policy. The replica count comes from `CLUSTER NODES` on a cluster. A standalone Redis has no count unless `KeyMove:ExpectedReplicasPerMaster` sets one (`replicas_unknown`). When the setting gives the count, more replicas connected than it says block (`replicas_mismatch`), on a cluster too. The check counts the replicas connected at that moment (`ROLE`), not the ones `CLUSTER NODES` lists. The policy comes from `CONFIG GET maxmemory-policy`, or from `INFO memory` when Redis refuses `CONFIG`. Only when Redis gives neither does `KeyMove:EvictionPolicy` stand in, and unset it blocks (`eviction_policy_unknown`). A connection with `AllowAdmin` off refuses both reads in the client, so the policy is then read from the `INFO` of the leader's admin connection. A policy Redis reports that differs from the setting blocks (`eviction_policy_mismatch`). A key move also needs the run id of every primary, which names the server process a scan cursor belongs to, over the application connection: with `AllowAdmin` off the library reads it through a script, and when the server refuses that too the start blocks (`server_identity_admin_or_script_required`) rather than begin a copy that cannot scan. Enable `allowAdmin=true` or let the connection run scripts. The leader also runs `WAIT`, `CLIENT ID` and `INFO` on each primary, and one that is refused or unanswered blocks (`wait_unavailable`). In an instance move, a `WAIT` that the source or the destination refuses does not block. An instance move judges the replicas of each side differently: see [Replicas of an instance move](#replicas-of-an-instance-move). |
 | `start.cutovers` | Every fresh node has cut over for the group and is out of bypass. |
 | `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
-| `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
+| `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. The start of an instance move also needs the entry of the leader itself in the node list of both servers (`src:own_entry_missing`, `dst:own_entry_missing`): the leader writes it again at its next refresh, every `AdvertiseInterval`, and then goes on by itself. |
 | `start.claim_available` | After the other start gates pass, the leader acquires the group's Redis move claim. A competing format or instance move blocks acquisition. Key move groups for the same application can hold their own claims concurrently. |
 | `start.standard_empty` | The standard side holds no key of a registered cache of the group. With `KeyMove:Leftovers` set, it may hold a capped number of keys that have a TTL (see below). A key no cache owns, or two caches claim, always blocks (`unowned_standard_keys`). |
 
@@ -145,6 +145,61 @@ If the leader crashes while a step commits, the group refuses writes until anoth
 An instance move of a group starts only after a key move of the same group on the same cluster reached Done. The start gate `instance.prior_move` reads the claim records on the source and the destination, and refuses with `closed_swept_claims_required` unless the source holds a closed `rt` claim of the group that the Done stage certified (a claim a key move leaves open, because its sweep is paused or unconfirmed, does not count), and no move claim on either record is pending or open apart from the group's own instance claim. The gate does not look at the keys, so it applies even when every cache of the group already writes standard keys: such a group still has to run a key move to Done once, so the claim exists. The order is to deploy with `UseKeyMove` for the group, run it to Done and let the leader close the claim, then redeploy with `UseInstanceMove` for the same group name (a router runs one of the two), and then send the first `EnableInstanceMoveAsync` for the group. A group name that differs from the one the key move used finds no claim, and the start refuses.
 
 An instance move with several groups moves them one after the other. They go in the order of `InstanceMoveOptions.Groups`; the order of the `AddGroup` calls and of the caches does not count. Enable every group, then set the stage of all of them once: each next group starts by itself when every group before it reached Done, its sweep of the source is stored and its instance claim is closed. Until then the start refuses with `instance.other_groups` or `instance.prior_move`. `instance.other_groups` names the group it waits for: `<group>` alone is still running, `<group>:not_started` is still in Off, and `<group>:no_state_record` was not enabled or lost its state record. A release of the application may change the order, also when a move has started. While nodes with both orders run, a start can wait until the old nodes are gone. Run the same version of this library on every node during the whole move, from the first start to the last sweep. Keep the source running until every group is Done and swept. If the source is lost, or comes back empty, before the sweep of a finished group is stored, that group goes on from the destination, but its sweep never ends and no later group can start. A finished group keeps one small record, `mg:{group}:allowed`, on each server, so that its sweep can run again after a failover. Streams and sets count by group too: a stream that the caches of one other registered group alone use, and a set that one cache of such a group alone owns, does not hold the start, the copy or the close of this group. Each router cache has a stream topic of its own, so caches with a stream topic can be in different groups. Caches that share a stream topic must be in the same group: a stream that caches of two groups use counts for both, so on the destination it refuses the start of either with `instance.destination_empty`. A stream of no group counts for every group. On the source, a set outside the library prefix is still listed as a foreign source key, whichever group owns it.
+
+#### Pick the move when a process starts
+
+The key moves come first and the instance move follows, and a router runs one of them. A process that starts after the last key move closed must run the instance move, and one that starts earlier must run the key move. `MoveModePick.StartAsync` tells which, before the container is built, so one build can run both moves. It needs the two connectors and no service provider: call it in an async `Main` and give the result to the registration.
+
+```csharp
+var pick = await MoveModePick.StartAsync(new MoveModePickOptions
+{
+    Source = oldServer,
+    Destination = newServer,       // null while no new server is configured
+    Groups = ["orders", "users"],
+    KeyNamespace = "shop",         // CacheOptions.KeyNamespace
+    LibraryKeyPrefix = "shop:",    // UseLibraryKeyPrefix
+    Logger = logger,
+});
+
+// In the service registration:
+services.AddCachingRouter(configuration, router =>
+{
+    router.UseMoveModePick(pick);
+    if (pick.Mode == MoveMode.InstanceMove)
+    {
+        router.UseInstanceMove(instanceMove, RegisterMove);
+    }
+    else
+    {
+        router.UseKeyMove(keyStages, RegisterMove);
+    }
+});
+
+// After the host has stopped:
+await pick.DisposeAsync();
+```
+
+`InstanceMoveOptions` gets the same `Source` object, the same groups and, when it names a `Destination`, the same `Destination` object. When the router's section sets `Separator` or `Redis:FormatNegotiation`, also set `Configuration` (and `SectionName` when it is not `Caching`). The router throws when it is registered with the other move, or with other values than the pick read by. It cannot check one value: when `InstanceMoveOptions` names no `Destination`, the move uses the application's own Redis connection, which must then reach the same server and database as the `Destination` of the pick.
+
+- **The instance move is picked** as soon as one record shows it, even when the other server does not answer: an instance move claim on either server, a state past `off` on the new server, or a closed claim certified at Done for every listed group while no other key move of the application is open.
+- **The key move is picked** only when every record and the node list of the old server were read on the primary and no record shows the instance move.
+- **No decision** is never a fallback. The pick reads again every `RetryPause` (1 second) for `ReadLimit` in total (30 seconds, which covers a usual failover) and then throws `MoveModePickException`, which names the servers and records that did not answer. Let the process fail its start. The old server alone never decides for the key move: one that restarted from an older snapshot shows a finished move as under way.
+- With `Destination` unset the key move is picked and no command is sent.
+
+**How long the pick takes.** The process first writes an entry in the node list of the old server, which holds the start of an instance move, and reads after the server acknowledged it.
+
+- Usually one read decides, with no wait: for the instance move, and for the key move while the node list holds only routers with key moves. That is the case for as long as the key moves run. An entry the pick cannot tell, of any age, counts as one that may run the instance move. So does a router that registers no move: a process waits while nodes of a version before the key moves are listed.
+- When the read gives the key move but the node list holds a router that has not left and may run the instance move (after an `abandon`, with another group list in another version, or after a failover that lost claims), the pick waits before it reads again. A start that router approved before the entry was there can commit until then. The wait is 1 minute, or `Redis:FormatNegotiation:LivenessWindow` when that is shorter, and 2 seconds more: 62 seconds by default. The pick logs it.
+- A server that does not answer adds about `ReadLimit`: the last round of reads may end up to 15 seconds after it. A host with a startup limit has to allow for all of it, about 110 seconds by default.
+
+The pick keeps its entry until the router has its own in the same list, so dispose it only after the host has stopped. An instance move does not start while such an entry is there (`instance.old_library`). A process that crashed while it started holds the start until its entry leaves the node list, as any crashed node does.
+
+Deploy the first build with the pick while no key move is between `off` and Done: a leader of an earlier build does not know the entry of a starting process, and waits for it to acknowledge the step. Do not `abandon` a closed key move after processes started to pick the instance move. The abandon waits while such a node is in the node list, but it cannot see one between its pick and its first entry.
+
+Two rules for the end of the moves:
+
+- Keep the old server running until a build without the instance move runs in every process, also after every group is Done and swept. A process that starts with the instance move asks the old server first, and while that server does not answer, its calls are not served from the new one.
+- Do not add a group to the list once the instance move began. Every process picks the instance move from then on, so the key move of the new group never runs.
 
 #### A key move that an earlier 4.0.0 preview ran on a prefixed connection
 
@@ -382,7 +437,7 @@ When the last move is over, the leader gives its marks an expiry of one hour and
 | Kind | Effect and what the operator does | Confirm text |
 | --- | --- | --- |
 | `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. Approve it when the reverse gates wait on a node that will not recover. | `reverse although a node does not meet the reverse gates` |
-| `abandon` | Starts a closed group cold when every managed cache accepts a refill. Approve it from Done. An instance move group has no abandon: `ApproveAsync` answers `NotApplicable` and stores nothing. | `abandon the move and start every cache of the group cold` |
+| `abandon` | Starts a closed group cold when every managed cache accepts a refill. Approve it from Done. It waits while a live node does not act on the closed state, such as one that already runs the instance move that follows. An instance move group has no abandon: `ApproveAsync` answers `NotApplicable` and stores nothing. | `abandon the move and start every cache of the group cold` |
 | `drain_discard` | Deletes the sets a set cache leaves on the side the next step leaves behind: the old side at Close, the new side on the way back to Off. It covers the sets and member counts at the time of the approval, and a pop or remove since voids it. | `delete the members left on the drained side of the group's set caches` |
 | `enable_instance_move` | Not stored through `ApproveAsync`. `EnableInstanceMoveAsync` sends it as the first enable of an instance move group (see below). | `create the enrollment of an instance move group that has never moved` |
 | `force_init` | Not stored through `ApproveAsync`. `ForceInitializeAsync` sends it to recover an instance move group after a total loss (see below). | `start the group off and accept possible data loss` |

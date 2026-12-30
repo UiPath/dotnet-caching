@@ -5,6 +5,9 @@ namespace UiPath.Caching.Migration;
 /// <summary>What the router reads for an instance move's gates: the source's node hash, the gate settings and the streams of the moved groups.</summary>
 internal sealed record InstanceHostGates(IAdvertSource SourceAdverts, string NodeListKey, InstanceMoveGateSettings Settings, bool DestinationPubSubOptIn, InstanceStreams Streams)
 {
+    /// <inheritdoc cref="InstanceMoveGateInput.OwnNode"/>
+    public string? OwnNode { get; init; }
+
     /// <summary>The keys of the maintainer that runs on the source, which the source may hold beside its data.</summary>
     public MaintainerKeys? SourceMaintainer { get; init; }
 

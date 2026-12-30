@@ -45,6 +45,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // The clock moves only by Advance and runs ahead of the servers' clocks, so the server clock check is off.
     private const string ClockSkewOff = "-00:00:00.001";
     private const string OtherClaim = "im:other";
+    private const int DoneFlag = 5;
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ServerWait = TimeSpan.FromSeconds(60);
@@ -123,6 +124,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
 
     private string User => "ime" + _id;
+
+    private string App => "ime" + _id;
 
     public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false, string group = Group) => new(
         new RouterCacheRegistration<Item> { Name = name, Group = group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
@@ -299,16 +302,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var token = Guid.NewGuid().ToString("N");
         var stateId = move.StateId ?? id;
         await using var src = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
-        await src.GetDatabase().WithKeyPrefix(SourcePrefix).HashSetAsync(
-            new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving),
+        var db = src.GetDatabase().WithKeyPrefix(SourcePrefix);
+        var names = new MoveKeyNames(SourcePrefix, LibraryPrefix, cluster: false);
+        await db.HashSetAsync(
+            names.State(Moving),
             [
                 new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Ep, 3), new(StateFields.Id, stateId),
                 new(StateFields.Durable, "1"), new(StateFields.NPop, 0), new(StateFields.Swept, move.Swept ? stateId : string.Empty), new(StateFields.Claim, token),
+                .. move.Managed ? [new HashEntry(StateFields.Caches, CacheName), new HashEntry(StateFields.CacheSet, StateRecord.HashOfCaches(CacheName))] : Array.Empty<HashEntry>(),
             ]);
-        var placement = LeaderNode.InstanceParts!.Placement;
-        var (db, claim) = placement.Claim(RecordSide.Src);
-        await db.HashSetAsync(claim, FormatMoveField + Moving, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
-        var (_, control) = placement.Control(RecordSide.Src, Moving)[0];
+        await db.HashSetAsync(names.Claim(App), FormatMoveField + Moving, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
+        var (_, control) = names.ControlRecords(Moving)[0];
         await db.HashSetAsync(control, [new(StateFields.Ep, 3), new(StateFields.Id, id), new(StateFields.State, move.ControlState), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, 0)]);
     }
 
@@ -458,6 +462,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         await LeadAsync();
         await LeaderNode.StepDriverAsync(Moving, Ct);
+    }
+
+    /// <summary>Removes the leader's entry from the node list of both instances, as a server that lost it does; its next write brings it back.</summary>
+    public async Task LoseLeaderEntryAsync()
+    {
+        var field = Leader.Advertiser!.Field;
+        await Leader.Advertiser.Mirror!.RemoveAsync(field, Ct);
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        (await dst.GetDatabase().HashDeleteAsync((_options.SharedPrefix ? SourcePrefix : string.Empty) + NodeList, field)).Should().BeTrue();
     }
 
     /// <summary>Each node reads the state without acknowledging it, so its gate stays where it was.</summary>
@@ -625,6 +638,78 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await ClearNodeListAsync(TwoServerFixture.Src!);
         await ClearNodeListAsync(TwoServerFixture.Dst!);
         await ApplyAsync();
+    }
+
+    /// <summary>Starts one node more, last in the list; the first one leads.</summary>
+    public async Task AddNodeAsync()
+    {
+        var node = await StartNodeAsync("n" + _nodes.Count);
+        _nodes.Add(node);
+    }
+
+    /// <summary>The pick of a process that has not built its container yet.</summary>
+    public async Task<MoveModePick> PickAsync(string name) =>
+        await PickModeAsync(KeyMoveConfiguration(name), await SourceConnectorAsync(), new ManualTimeProvider(Clock.GetUtcNow()));
+
+    /// <summary>Waits until the node list on the source holds what <paramref name="reached"/> asks for, and returns its names.</summary>
+    public async Task<IReadOnlyList<string>> SourceNodesAsync(Func<IReadOnlyList<string>, bool> reached)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        IReadOnlyList<string> names = [];
+        await UntilAsync(
+            async () =>
+            {
+                names = [.. (await src.GetDatabase().HashKeysAsync(SourcePrefix + NodeList)).Select(name => name.ToString())];
+                return reached(names);
+            },
+            "the node list on the source");
+        return names;
+    }
+
+    /// <summary>Starts a process of the app whose router still runs the key moves on the source, with the pick it made there; <paramref name="picked"/> runs between the pick and the router. It is not one of the fleet's nodes.</summary>
+    public async Task<KeyMoveProcess> StartKeyMoveProcessAsync(string name, Func<Task> picked)
+    {
+        var configuration = KeyMoveConfiguration(name);
+        var clock = new ManualTimeProvider(Clock.GetUtcNow());
+        var source = await SourceConnectorAsync();
+        var pick = await PickModeAsync(configuration, source, clock);
+        pick.Mode.Should().Be(MoveMode.KeyMove);
+        await picked();
+        var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
+        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
+        {
+            options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+            options.KeyPrefix = SourcePrefix;
+        }).AddBroadcast());
+        services.AddSingleton(source);
+        services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
+        services.AddCachingRouter(
+            configuration,
+            router => WithStringCaches(router.UseLibraryWhen(_ => true).UseCutoverWhen(_ => true))
+                .UseMoveModePick(pick)
+                .UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(DoneFlag)), moves => WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).AddGroup(Group, listed: true))),
+            Section);
+        var provider = services.BuildServiceProvider();
+        var process = new KeyMoveProcess(provider, pick);
+        try
+        {
+            await RouterTestBase.WaitForLibraryAsync(process.Router, Ct);
+
+            // As for a node of the fleet, the test steps each loop itself.
+            await process.Router.KeyMove!.Runtime!.Driver!.StopAsync();
+            await process.Router.KeyMove.Monitor.StopAsync();
+            await process.Router.KeyMove.Stages.StopAsync();
+            await process.Router.KeyMove.StopLeasesAsync();
+
+            // The loop may have ended before its first read of the state, and with none the process refuses its writes.
+            await process.ApplyAsync();
+            return process;
+        }
+        catch
+        {
+            await process.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>Starts one node more, second in the list, so the load of a test uses it.</summary>
@@ -1044,6 +1129,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static string EndpointOf(RecordSide side) => side == RecordSide.Src ? TwoServerFixture.Src! : TwoServerFixture.Dst!;
 
+    private static RouterBuilder WithModePick(RouterBuilder router, MoveModePick? pick) => pick is null ? router : router.UseMoveModePick(pick);
+
     private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false, bool noOrigin = false, string group = Group) => new()
     {
         Durable = durable,
@@ -1232,14 +1319,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var move = new InstanceMoveOptions
-        {
-            Groups = Groups,
-            Source = await SourceConnectorAsync(),
-            StageSource = new IntFlagStageSource((group, _, _) => ValueTask.FromResult(_flags.GetValueOrDefault(group, Off))),
-            ClockRegressionBound = _options.ClockRegressionBound ?? Bound,
-            SlotIndependent = true,
-        };
+        var move = MoveOptions(await SourceConnectorAsync());
+        var pick = _options.PickMode ? await PickModeAsync(configuration, move.Source, new ManualTimeProvider(Clock.GetUtcNow())) : null;
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(Clock);
         services.AddCaching(
             configuration,
@@ -1266,7 +1347,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(WithScanPace(router)
+            router => WithHashCache(WithStringCaches(WithModePick(WithScanPace(router), pick)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
@@ -1283,6 +1364,48 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await router.KeyMove.Stages.StopAsync();
         await router.KeyMove.StopLeasesAsync();
         return router;
+    }
+
+    private InstanceMoveOptions MoveOptions(IRedisConnector source) => new()
+    {
+        Groups = Groups,
+        Source = source,
+        StageSource = new IntFlagStageSource((group, _, _) => ValueTask.FromResult(_flags.GetValueOrDefault(group, Off))),
+        ClockRegressionBound = _options.ClockRegressionBound ?? Bound,
+        SlotIndependent = true,
+    };
+
+    private IConfiguration KeyMoveConfiguration(string name)
+    {
+        var settings = Connection(_sourceEndpoint);
+        settings[$"{Section}:KeyNamespace"] = App;
+        settings[$"{Section}:SourceUri"] = $"urn:ime-{_id}-{name}";
+        settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
+        settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
+        settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
+        settings[KeyMove + "ClockSkewBound"] = ClockSkewOff;
+        return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+    }
+
+    private async Task<MoveModePick> PickModeAsync(IConfiguration configuration, IRedisConnector source, ManualTimeProvider clock)
+    {
+        var destination = await ConnectionMultiplexer.ConnectAsync(_destinationEndpoint);
+        _sources.Add(destination);
+        return await MoveModePickDriver.PickAsync(
+            new MoveModePickOptions
+            {
+                Configuration = configuration,
+                SectionName = Section,
+                KeyNamespace = App,
+                LibraryKeyPrefix = LibraryPrefix,
+                Source = source,
+                Groups = [Group],
+                Destination = new PrefixingConnector(destination, _options.SharedPrefix ? SourcePrefix : string.Empty),
+                TimeProvider = clock,
+            },
+            clock,
+            Ct);
     }
 
     // Only the builder carries the scan pace; no configuration key sets it.
@@ -1412,10 +1535,38 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>How the earlier format move is left on the source; by default as a finished one leaves it.</summary>
-    internal sealed record FinishedFormatMove(string ClaimStatus = ClaimGrammar.Closed, string? StateId = null, bool Swept = true, string ControlState = KeyMoveStates.Done);
+    internal sealed record FinishedFormatMove(string ClaimStatus = ClaimGrammar.Closed, string? StateId = null, bool Swept = true, string ControlState = KeyMoveStates.Done)
+    {
+        /// <summary>The state names the cache of the fleet as managed, as a router that serves the group at Done needs it.</summary>
+        public bool Managed { get; init; }
+    }
 
     /// <summary>A routed string cache and, given the fleet's library key prefix, its move registration.</summary>
     internal sealed record FleetCache(RouterCacheRegistration<Item> Router, Func<string, KeyMoveCacheRegistration> Move);
+
+    /// <summary>A process whose router runs the key moves on the source.</summary>
+    internal sealed record KeyMoveProcess(ServiceProvider Provider, MoveModePick Pick) : IAsyncDisposable
+    {
+        public Router Router { get; } = (Router)Provider.GetRequiredService<IRouter>();
+
+        public ICache<Item> Cache => Router.Get<Item>(CacheName);
+
+        /// <summary>The process reads the state and writes its entry.</summary>
+        public async Task ApplyAsync()
+        {
+            await Router.KeyMove!.Monitor.StepAsync(Group, Ct);
+            Router.KeyMove.StepAcknowledgement(Group);
+            (await Router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            // As a host does: the router says that it left while the container still gives it its connection.
+            await Router.StopAsync(CancellationToken.None);
+            await Provider.DisposeAsync();
+            await Pick.DisposeAsync();
+        }
+    }
 
     /// <summary>What a cut throws to stop the leader inside its step.</summary>
     internal sealed class LeaderStoppedException : Exception;
@@ -1433,6 +1584,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Turns the broadcast of both servers off, so no group has a stream.</summary>
         public bool WithoutBroadcast { get; init; }
+
+        /// <summary>Each node picks its mode before it builds its container, as a process of the app does.</summary>
+        public bool PickMode { get; init; }
 
         /// <summary>Whether the fleet sends the first-enable event of each group when it starts.</summary>
         public bool Enable { get; init; } = true;
