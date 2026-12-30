@@ -36,6 +36,9 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
         CopyAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
+    /// <summary>Makes the next copy decision wait for a destination scan begun after now. The leader calls it before it goes on with the approval of a copy, since the attempt can write to the destination; one it puts off wrote nothing.</summary>
+    public static void FenceNextCopy(InstanceMoveGateInput input) => input.Destination.RenewInventoryFence?.Invoke();
+
     public static Task<InstanceGateDecision> BeforeCloseAsync(
         InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
         CloseAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
@@ -245,10 +248,10 @@ internal static partial class InstanceMoveGates
         }
 
         var decision = Decide(input, options, window, generations, failures, noOrigin ? "X3" : "X3o");
-        if (decision.Approval is not null)
+        if (decision.Approval is not null && window.Pending is not null)
         {
-            // The next copy decision needs a destination scan begun after this approval.
-            input.Destination.RenewInventoryFence?.Invoke();
+            // A copy that is already pending goes on with its approval at once.
+            FenceNextCopy(input);
         }
 
         return decision;

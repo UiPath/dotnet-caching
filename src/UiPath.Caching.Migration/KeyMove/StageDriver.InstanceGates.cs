@@ -78,7 +78,8 @@ internal sealed partial class StageDriver
     private async Task<SequenceOptions?> ApproveInstanceAsync(string group, StateRecord state, InstanceMoveGateInput gate, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
     {
         var recovering = RecoveringWithReports(gate, InstanceMoveGates.WithRecovery(sequence, gate, options));
-        var check = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name switch
+        var transition = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name;
+        var check = transition switch
         {
             "X1" => InstanceMoveGates.BeforeStartAsync(gate, options, cancellationToken, target),
             "X2" => InstanceMoveGates.BeforeSwitchAsync(gate, options, target, cancellationToken),
@@ -98,7 +99,17 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        return await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false) ? decision.Bind(recovering) : null;
+        if (!await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (transition is "X3" or "X3o")
+        {
+            InstanceMoveGates.FenceNextCopy(gate);
+        }
+
+        return decision.Bind(recovering);
     }
 
     // Past preparing no gate waits for a node of an earlier build, so the leader tells of one that joined.
