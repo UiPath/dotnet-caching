@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -41,6 +42,19 @@ public class RegisteredKeySpaceTests
         apart($"{Library}n:c:k1").Should().Be(InstanceKeyOwnership.Foreign);
         inside($"{Library}n:a:k1").Should().Be(InstanceKeyOwnership.Group, "both owners are caches of the group");
         shared($"{Library}n:a:k1").Should().Be(InstanceKeyOwnership.Shared);
+    }
+
+    [Fact]
+    public void An_instance_move_of_two_groups_gives_a_key_to_the_one_cache_that_owns_it_and_a_shared_key_to_none()
+    {
+        static KeyMoveCache Wide(string name, string group) => RegisteredTraitsTests.Cache(name, group) with { OwnsStandard = k => k.StartsWith(Library + "n:s:", StringComparison.Ordinal) };
+        var space = Space(RegisteredTraitsTests.Cache("a"), RegisteredTraitsTests.Cache("c", group: "g2"), Wide("s", "g1"), Wide("t", "g2"));
+        string? OwnerOf(string key) => InstanceKeyRegistration.FinalDataOwner(space, ["g1", "g2"], Library + key, RedisType.String);
+
+        OwnerOf("n:a:k1").Should().Be("a");
+        OwnerOf("n:c:k1").Should().Be("c");
+        OwnerOf("n:s:k1").Should().BeNull("caches of two groups own the key");
+        OwnerOf("n:x:k1").Should().BeNull("no cache owns the key");
     }
 
     [Fact]

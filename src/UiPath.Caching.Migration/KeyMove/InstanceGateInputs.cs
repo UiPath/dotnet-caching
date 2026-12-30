@@ -45,6 +45,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             time)
         {
             Settings = gates.Settings,
+            OtherCaches = OtherCachesOf(group),
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
             AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) ?? PrefixFleetRefusal(gates.Settings, group, start.Fresh) : null,
             LeftoverFleetRefusal = fresh ? LeftoverFleetRefusalOf(gates.Settings, start.Fresh) : null,
@@ -62,6 +63,10 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     /// <summary>What the gates need to know about the caches of the group.</summary>
     public IReadOnlyList<InstanceMoveCacheRequirements> RequirementsOf(string group) =>
         [.. readers.Caches.Where(cache => cache.Group == group).Select(cache => Requirements(cache, gates.StreamCaches.Contains(cache.Name)))];
+
+    /// <summary>The names of the caches of the other groups of the move.</summary>
+    public IReadOnlySet<string> OtherCachesOf(string group) =>
+        readers.Caches.Where(cache => cache.Group != group && gates.Groups.Contains(cache.Group)).Select(cache => cache.Name).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Reads the source adverts on a leader pass and feeds the source stability tracker, so the time a view has been stable counts from when the leader first saw it and not from the first pass that reaches a gate. The read is one more of a node list per pass, and its adverts go to the planner; null when the read failed.</summary>
     public Task<IReadOnlyList<NodeAdvert>?> ObserveSourceAsync(string group, CancellationToken cancellationToken) =>

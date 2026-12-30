@@ -537,7 +537,7 @@ internal static partial class InstanceMoveGates
         // An unclaimed key has no cache that explains it, so the close reads that kind with this leader's caps: with both at zero it is an invalid key, as before the kind existed, and so blocks the close; with a cap above zero it never fails the close.
         // Either kind only reports growth, and only when this leader's cap for it is above zero and the count passes it.
         window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true, unclaimedCap: input.Settings.UnclaimedCap(inventory.CapBase), foreignAccepted: input.Settings.AcceptForeignKeys, foreignCap: input.Settings.MaxForeignKeys);
-        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        if (inventory.Invalid > 0 || !CloseCachesKnown(input, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -552,10 +552,11 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static bool CloseCachesKnown(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory) =>
-        state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(caches.Select(cache => cache.Cache)) &&
+    // A key that one cache of another registered group owns is left for that group's own move.
+    private static bool CloseCachesKnown(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory) =>
+        state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(input.Caches.Select(cache => cache.Cache)) &&
         state.CacheIds.All(cache => state.Residue?.ContainsKey(cache) == true) &&
-        inventory.Residue.Keys.All(state.CacheIds.Contains) && inventory.Residue.Values.Sum() == inventory.Movable;
+        inventory.Residue.Keys.All(cache => state.CacheIds.Contains(cache) || input.OtherCaches.Contains(cache)) && inventory.Residue.Values.Sum() == inventory.Movable;
 
     private static void CheckCapabilityGenerations(InstanceMoveGateInput input, GenerationPair generations, List<GateFailure> failures)
     {

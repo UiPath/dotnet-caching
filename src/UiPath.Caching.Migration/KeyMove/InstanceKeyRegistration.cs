@@ -57,12 +57,13 @@ internal sealed record InstanceKeyRegistration(
                 continue;
             }
 
-            if (owner is not null || inspection.Owners.Count != 1)
+            // The key space judges the owners over every group, so each group names the same one.
+            if (inspection.Owners is not [var only] || (owner is not null && owner != only))
             {
                 return null;
             }
 
-            owner = inspection.Owners[0];
+            owner = only;
         }
 
         return owner;
