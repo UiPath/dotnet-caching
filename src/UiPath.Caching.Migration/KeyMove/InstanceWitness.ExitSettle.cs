@@ -143,8 +143,7 @@ internal sealed partial class InstanceWitness
             return checkpoints;
         }
 
-        // Given a settle, each key can also write.
-        if (!await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken, atOnce: settle is null ? WitnessReadsAtOnce : WitnessBatchSize).ConfigureAwait(false))
+        if (!await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false))
         {
             return ExitScan.Unread;
         }

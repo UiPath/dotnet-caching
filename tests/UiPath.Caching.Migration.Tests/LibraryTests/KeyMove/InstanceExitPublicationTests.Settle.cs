@@ -1,6 +1,5 @@
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
-using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
@@ -247,44 +246,14 @@ public sealed partial class InstanceExitPublicationTests
         var logical = Enumerable.Range(0, 200).Select(i => (RedisValue)$"{kit.LibraryPrefix}key{i}").ToArray();
         await kit.RawSrc.SetAddAsync(kit.Placement.Names(RecordSide.Src).WitnessIndex(kit.Group, 0), logical);
         var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
-        var (asked, running, most) = (0, 0, 0);
-        var batch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var views = MoveViews.Create(Counting(kit.RawSrc), Counting(kit.RawDst), kit.SrcPrefix);
+        var samples = new HeldSamples(atOnce, Ct);
+        var views = MoveViews.Create(samples.On(kit.RawSrc), samples.On(kit.RawDst), kit.SrcPrefix);
         var placement = new MovePlacement(views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, kit.DstCapabilities, dstCluster: false);
 
         var verdict = await placement.Witnesses(kit.Generations, kit.Time).SettleExitAsync(kit.Group, settle, null, () => true, lease.Fence, Ct);
 
         verdict.Should().Be(ExitSettleVerdict.Settled);
-        most.Should().Be(2 * atOnce, "each key is read on both sides");
-
-        IDatabase Counting(IDatabase database) => InterceptingProxy.Wrap(database, (method, args) =>
-            method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] names, RedisValue[] values, ..] && script == MoveScripts.SampleWitnessScript
-                ? SampleAsync(database, script, names, values)
-                : InterceptingProxy.Proceed);
-
-        async Task<RedisResult> SampleAsync(IDatabase database, string script, RedisKey[] names, RedisValue[] values)
-        {
-            var now = Interlocked.Increment(ref running);
-            for (var seen = Volatile.Read(ref most); now > seen; seen = Volatile.Read(ref most))
-            {
-                Interlocked.CompareExchange(ref most, now, seen);
-            }
-
-            if (Interlocked.Increment(ref asked) == 2 * atOnce)
-            {
-                batch.SetResult();
-            }
-
-            try
-            {
-                await batch.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
-                return await database.ScriptEvaluateAsync(script, names, values, CommandFlags.DemandMaster);
-            }
-            finally
-            {
-                Interlocked.Decrement(ref running);
-            }
-        }
+        samples.MostKeys.Should().Be(atOnce);
     }
 
     [Theory]

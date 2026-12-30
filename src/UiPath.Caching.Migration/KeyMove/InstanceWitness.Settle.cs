@@ -6,7 +6,7 @@ internal sealed partial class InstanceWitness
 
     private const int WitnessBatchSize = 32;
 
-    // For a scan that only reads: the writes of the group can wait for it, and each batch costs a round trip.
+    // For a scan that closed writes wait for. With open writes this many reads at once slow them down.
     private const int WitnessReadsAtOnce = 256;
     private const int WitnessRetireConcurrency = 8;
 
