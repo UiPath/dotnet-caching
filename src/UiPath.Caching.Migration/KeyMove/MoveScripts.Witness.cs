@@ -258,9 +258,9 @@ internal sealed partial class MoveScripts
         return (await TryWriteWitnessAsync(control, witnesses, id, tokens, index, [.. tokens.Where(existing.Contains)]).ConfigureAwait(false)).Code;
     }
 
-    internal async IAsyncEnumerable<RedisValue> ScanWitnessKeysAsync(RedisKey index, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal async IAsyncEnumerable<RedisValue> ScanWitnessKeysAsync(RedisKey index, [EnumeratorCancellation] CancellationToken cancellationToken, int pageSize = 128)
     {
-        await using var entries = _db.SetScanAsync(index, pageSize: 128, flags: Master).GetAsyncEnumerator(cancellationToken);
+        await using var entries = _db.SetScanAsync(index, pageSize: pageSize, flags: Master).GetAsyncEnumerator(cancellationToken);
         while (true)
         {
             bool next;

@@ -141,7 +141,7 @@ internal sealed partial class InstanceWitness
             return checkpoints;
         }
 
-        if (!await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken).ConfigureAwait(false))
+        if (!await VisitWitnessKeysAsync(group, VisitAsync, cancellationToken, atOnce: WitnessReadsAtOnce).ConfigureAwait(false))
         {
             return ExitScan.Unread;
         }

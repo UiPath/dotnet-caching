@@ -112,7 +112,7 @@ internal sealed partial class InstanceWitness
 
         var scope = slots.ToHashSet();
         var names = placement.Names(RecordSide.Dst);
-        return await VisitWitnessKeysAsync(group, VerifyKeyAsync, cancellationToken, slots).ConfigureAwait(false);
+        return await VisitWitnessKeysAsync(group, VerifyKeyAsync, cancellationToken, slots, WitnessReadsAtOnce).ConfigureAwait(false);
 
         Task<bool> VerifyKeyAsync(string key) => scope.Contains(names.SlotOfContractKey(key))
             ? KeyHasNoRollAsync(group, key, id, cancellationToken)
