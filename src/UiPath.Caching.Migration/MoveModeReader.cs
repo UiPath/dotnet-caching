@@ -20,6 +20,7 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
         None,
         InstanceMove,
         Malformed,
+        Unlisted,
     }
 
     /// <summary>
@@ -40,7 +41,7 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
         try
         {
             var evidence = await read.ConfigureAwait(false);
-            return (evidence, evidence == Evidence.Malformed ? MalformedRecord : null);
+            return (evidence, FailureOf(evidence));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -51,6 +52,13 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
             return (Evidence.None, ex.GetType().Name);
         }
     }
+
+    private static string? FailureOf(Evidence evidence) => evidence switch
+    {
+        Evidence.Malformed => MalformedRecord,
+        Evidence.Unlisted => EntryMissing,
+        _ => null,
+    };
 
     // On the pool: a connector may block its caller while it connects.
     private static Task<Evidence> ReadRecordAsync(IRedisConnector connector, RedisKey key, Func<HashEntry[], Evidence> judge, CancellationToken cancellationToken)
@@ -121,14 +129,17 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
     {
         using var late = new CancellationTokenSource(bound, options.TimeProvider);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, late.Token);
-        var own = false;
         var (evidence, failure) = await AnswerAsync(JudgeAsync(), cancellationToken).ConfigureAwait(false);
-        return (evidence == Evidence.InstanceMove, failure ?? (own ? null : EntryMissing));
+        return (evidence == Evidence.InstanceMove, failure);
 
         async Task<Evidence> JudgeAsync()
         {
             var entries = await nodes.ReadEveryFieldAsync(limit.Token).ConfigureAwait(false);
-            own = entries.Any(entry => entry.Field == field);
+            if (entries.All(entry => entry.Field != field))
+            {
+                return Evidence.Unlisted;
+            }
+
             return entries.Any(MayLead) ? Evidence.InstanceMove : Evidence.None;
         }
     }
@@ -155,7 +166,7 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
         }
 
         var unread = new List<string>();
-        await foreach (var read in Task.WhenEach(reads.Keys).ConfigureAwait(false))
+        await foreach (var read in Task.WhenEach(reads.Keys).WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             var (evidence, failure) = await AnswerAsync(read, cancellationToken).ConfigureAwait(false);
             if (evidence == Evidence.InstanceMove)
