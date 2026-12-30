@@ -297,7 +297,7 @@ internal sealed class InstanceInventoryReader(
         }
 
         var foreignSourceKeys = listing?.Keys.Select(entry => entry.PhysicalKey).Order(StringComparer.Ordinal) ?? Enumerable.Empty<string>();
-        return new InstanceInventory(inventory.Movable, inventory.Invalid, [.. foreignSourceKeys], inventory.SlotKeys, [.. inventory.Groups.Order(StringComparer.Ordinal)])
+        return new InstanceInventory(inventory.Movable, inventory.Invalid, [.. foreignSourceKeys], [.. inventory.Groups.Order(StringComparer.Ordinal)])
         {
             Sets = inventory.Sets,
             Streams = inventory.Streams,
@@ -319,17 +319,11 @@ internal sealed class InstanceInventoryReader(
         };
     }
 
-    // The keys the operator allowed were left out when the page was read, before any expiry was asked of them. Any other key is counted, and a data, set or stream key also fills its hash slot.
+    // The keys the operator allowed were left out when the page was read, before any expiry was asked of them. Any other key is counted, and a receiving stream of the move is counted apart.
     private void Tally(InventoryTotals inventory, InventoryEntry entry)
     {
         inventory.Add(entry);
-        if (entry.Class is not (InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) || !side.TryGetLogicalKey(entry.Key, out var logical))
-        {
-            return;
-        }
-
-        inventory.AddSlot(HashSlot.Of(logical));
-        if (entry.Class == InstanceKeyClass.Stream && receivingStreamKeys?.Contains(logical) == true)
+        if (entry.Class == InstanceKeyClass.Stream && side.TryGetLogicalKey(entry.Key, out var logical) && receivingStreamKeys?.Contains(logical) == true)
         {
             inventory.ReceivingStreams++;
         }
@@ -679,8 +673,6 @@ internal sealed class InstanceInventoryReader(
 
         public long DurabilityProbes { get; private set; }
 
-        public Dictionary<int, long> SlotKeys { get; } = [];
-
         public Dictionary<string, long> Residue { get; } = [with(StringComparer.Ordinal)];
 
         public Dictionary<string, long> SlotControlsByGroup { get; } = [with(StringComparer.Ordinal)];
@@ -734,8 +726,6 @@ internal sealed class InstanceInventoryReader(
                 }
             }
         }
-
-        public void AddSlot(int slot) => SlotKeys[slot] = SlotKeys.GetValueOrDefault(slot) + 1;
 
         // FNV-1a over the bytes of the physical name.
         private static ulong NameHash(byte[]? name)

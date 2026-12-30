@@ -134,7 +134,7 @@ public sealed partial class InstanceMoveGateTests
         }
 
         Task<InstanceWaitProof?> ReadWait(RecordSide side) =>
-            Task.FromResult<InstanceWaitProof?>(new InstanceWaitProof(side, side == RecordSide.Src ? current : Generation, input.Time.GetUtcNow() - proofAge, [PlannerKit.UnlimitedPrimary.Endpoint]));
+            Task.FromResult<InstanceWaitProof?>(new InstanceWaitProof(side, side == RecordSide.Src ? current : Generation, input.Time.GetUtcNow() - proofAge, [PlannerKit.Primary]));
     }
 
     [Theory]

@@ -51,8 +51,6 @@ public sealed class InstanceSideTests
             options = options with { ScanCount = count.Value };
         }
 
-        var memory = new PrimaryMemory(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0), 0, 0);
-        var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory]), options, clock);
         var state = new StateRecord(stage, MoverPasses.Forward, 1, Nonce, true, 1, string.Empty, 1, string.Empty, string.Empty, Nonce, string.Empty, string.Empty, string.Empty);
         var mover = new InstanceMover(
             Group,
@@ -60,7 +58,6 @@ public sealed class InstanceSideTests
             sides,
             [new MoveScan(AllKeys, KeyMoveKind.String)],
             _ => Task.FromResult<StateRecord?>(state),
-            guard,
             options,
             FakeAllowedKeyRecords.Empty(Group));
 

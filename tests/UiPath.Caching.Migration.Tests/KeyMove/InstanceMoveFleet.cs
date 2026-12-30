@@ -992,7 +992,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[KeyMove + "ClockSkewBound"] = ClockSkewOff;
         settings[KeyMove + "CloseDelay"] = StableWindow;
         settings[KeyMove + "CloseConfirm"] = StableWindow;
-        settings[KeyMove + "MemoryCapacityBytes"] = (1L << 30).ToString(System.Globalization.CultureInfo.InvariantCulture);
         foreach (var (setting, value) in _options.RouterSettings ?? new Dictionary<string, string>())
         {
             settings[$"{Section}:{setting}"] = value;

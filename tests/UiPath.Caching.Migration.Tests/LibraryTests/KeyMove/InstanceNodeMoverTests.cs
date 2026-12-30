@@ -17,7 +17,6 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReuseFor = new StageDriverOptions().AdvertFresh / 2;
     private static readonly TimeSpan DryRunPace = TimeSpan.FromMilliseconds(50);
-    private static readonly PrimaryMemory Roomy = new(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1), 0, 1L << 30);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -990,8 +989,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, TimeSpan.FromMilliseconds(500)));
         (InstanceMover, InstanceSweeper) Build()
         {
-            var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([Roomy]), options, kit.Time);
-            var mover = new InstanceMover(kit.Group, witness, sides, MoveScan.For(new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), kit.Group, MoveSide.Standard), readState, guard, options, kit.AllowedRecords);
+            var mover = new InstanceMover(kit.Group, witness, sides, MoveScan.For(new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), kit.Group, MoveSide.Standard), readState, options, kit.AllowedRecords);
             return (mover, new InstanceSweeper(kit.Group, mover, witness, kit.Generations, readState, new InstanceSweepStore(kit.Placement.WitnessScripts(RecordSide.Dst), kit.StateKey, null, () => true)));
         }
 

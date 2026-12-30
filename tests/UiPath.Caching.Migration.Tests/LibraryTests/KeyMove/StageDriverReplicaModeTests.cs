@@ -644,7 +644,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             // The plain pair has no replica, so a control write that waits for one gets the side's answer.
             Kit.WaitAcknowledgments = Acknowledge;
             (_node, _connector) = await InstanceNodeTests.StartReadyAsync(
-                Kit, AlertList, _stepped, _ => 1L << 30, topology: side => side == RecordSide.Src ? Source : Destination, modes: modes => new Recording(modes, this), refill: Refill, durable: Durable, advertised: _fleet, seed: seed);
+                Kit, AlertList, _stepped, topology: side => side == RecordSide.Src ? Source : Destination, modes: modes => new Recording(modes, this), refill: Refill, durable: Durable, advertised: _fleet, seed: seed);
 
             // The start of the node sets its own for a durable cache on the plain pair.
             Kit.WaitAcknowledgments = Acknowledge;

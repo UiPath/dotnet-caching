@@ -91,23 +91,6 @@ internal static class StartGates
     public static GateFailure? Server(PreflightResult preflight) =>
         preflight.Ok ? null : new GateFailure(KeyMoveGateIds.StartServerPreflight, string.Join(',', preflight.Failures.Select(f => f.Code).Distinct()));
 
-    public static IEnumerable<GateFailure> Memory(PreflightResult preflight, DryRunStamp dry, StageDriverOptions options, bool sidesOnInstances)
-    {
-        if (preflight.Memory is not { Count: > 0 } primaries)
-        {
-            yield return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "no_primary_memory_readings");
-            yield break;
-        }
-
-        foreach (var primary in primaries)
-        {
-            if (MemoryReason(primary, dry.EstimatedBytes, options.StartMemoryCapacity(sidesOnInstances), options.MemoryHeadroom) is { } reason)
-            {
-                yield return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, $"{reason}:{primary.Endpoint}");
-            }
-        }
-    }
-
     /// <summary>A start requires an empty standard keyspace for the managed caches, or one that holds no more than the capped number of keys with a TTL that <see cref="KeyMoveLeftoverSettings"/> allows; a group on two instances tolerates none.</summary>
     public static async Task<StandardVerdict> StandardEmptyAsync(StepInput i, DryRunStamp dry, KeyMoveLeftoverSettings leftovers)
     {
@@ -212,27 +195,6 @@ internal static class StartGates
         var elapsed = (long)Math.Max(0, stable.TotalSeconds);
         var window = (long)Math.Ceiling(required.TotalSeconds);
         return string.Create(CultureInfo.InvariantCulture, $"view_changed:{(side is null ? string.Empty : side + ":")}stable={elapsed}s/{window}s");
-    }
-
-    private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, long? capacityBytes, decimal headroom)
-    {
-        var limit = capacityBytes ?? primary.MaxBytes;
-        if (limit is null)
-        {
-            return "maxmemory_unknown";
-        }
-
-        if (limit == 0)
-        {
-            return null;
-        }
-
-        if (primary.UsedBytes is not { } used)
-        {
-            return "used_memory_unknown";
-        }
-
-        return used + (decimal)estimatedBytes <= limit.Value * (1 - headroom) ? null : "insufficient_headroom";
     }
 
     private static void AddNodeListFailures(StepInput i, StageDriverOptions options, List<GateFailure> failures, string? side = null)

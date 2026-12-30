@@ -1,4 +1,3 @@
-using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
@@ -118,36 +117,6 @@ public sealed partial class InstanceMoverTests
         steps.Count(step => step.Kind == InstanceMoverStepKind.PassEnded).Should().Be(1, "the confirming pass that moved a key ends without a certificate");
         confirming[^1].Should().Be(new InstanceMoverPass(Confirming: true, Counted: true, Restarts: 0, Moved: 0, Failed: 0));
         (await kit.RawDst.StringGetAsync(kit.LibraryPrefix + "late")).Should().Be((RedisValue)"v-late");
-    }
-
-    [Fact]
-    public async Task The_mover_pauses_while_the_destination_lacks_headroom_and_reads_it_once_per_interval()
-    {
-        await using var kit = await OpenAsync(scripts: true);
-        await AcknowledgeAsync(kit);
-        var logical = kit.LibraryPrefix + "waits";
-        await kit.RawSrc.StringSetAsync(logical, "v1");
-        var endpoint = new DnsEndPoint("dst", 1);
-        IReadOnlyList<PrimaryMemory> reading = [new PrimaryMemory(endpoint, 990L << 20, 1L << 30)];
-        var run = Run(kit, headroom: _ => reading);
-        var interval = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(1))).HeadroomInterval;
-
-        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceHeadroomGuard.LowHeadroom));
-        reading = [new PrimaryMemory(endpoint, 1L << 20, 1L << 30)];
-        kit.Time.Advance(interval - TimeSpan.FromTicks(1));
-        (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceHeadroomGuard.LowHeadroom));
-
-        run.HeadroomReads.Should().Be(1);
-        run.ScanArguments.Should().BeEmpty();
-        (await kit.RawSrc.StringGetAsync(logical)).Should().Be((RedisValue)"v1");
-        run.Reports.Should().ContainSingle(report => report.Kind == InstanceHeadroomGuard.PausedAlert).Which.Detail.Should().Contain("free_bytes=35651584,reserve_bytes=67108864");
-
-        kit.Time.Advance(TimeSpan.FromTicks(1));
-        await run.UntilAsync(InstanceMoverStepKind.Drained);
-
-        run.HeadroomReads.Should().Be(2);
-        run.Reports.Should().ContainSingle(report => report.Kind == InstanceHeadroomGuard.ResumedAlert);
-        (await kit.RawDst.StringGetAsync(logical)).Should().Be((RedisValue)"v1");
     }
 
     private static InstanceWitness Witness(TwoServerKit kit) => new(

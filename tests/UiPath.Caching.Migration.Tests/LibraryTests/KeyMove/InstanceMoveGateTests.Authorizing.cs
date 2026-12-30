@@ -114,7 +114,7 @@ public sealed partial class InstanceMoveGateTests
     [InlineData("source_replica_unhealthy", KeyMoveGateIds.StartServerPreflight, "src:replica_unhealthy")]
     [InlineData("destination_replica_unhealthy", KeyMoveGateIds.StartServerPreflight, "dst:replica_unhealthy")]
     [InlineData("destination_without_streams", "instance.broadcast_durability", "broadcast_unavailable")]
-    [InlineData("stale_source_memory", KeyMoveGateIds.StartMemoryHeadroom, "src:missing_stale_or_mislabelled_memory")]
+    [InlineData("stale_source_reading", KeyMoveGateIds.StartServerPreflight, "src:missing_stale_or_mislabelled_reading")]
     public async Task Copy_checks_the_capabilities_and_server_safety_of_the_current_primaries_without_drain_or_durability(string change, string gate, string reason)
     {
         var (input, target) = CopyCase();
@@ -227,11 +227,11 @@ public sealed partial class InstanceMoveGateTests
 
     [Theory]
     [InlineData("healthy", true, "")]
-    [InlineData("stale_source_memory", false, KeyMoveGateIds.StartMemoryHeadroom)]
+    [InlineData("stale_source_reading", false, KeyMoveGateIds.StartServerPreflight)]
     [InlineData("destination_replica_unhealthy", false, KeyMoveGateIds.StartServerPreflight)]
     [InlineData("no_wait_proof", false, "instance.broadcast_durability")]
     [InlineData("aof_disabled", false, "instance.broadcast_durability")]
-    public async Task Close_checks_memory_age_server_safety_and_durability_like_start_and_copy(string change, bool allowed, string gate)
+    public async Task Close_checks_reading_age_server_safety_and_durability_like_start_and_copy(string change, bool allowed, string gate)
     {
         var (input, target) = CloseCase();
         var source = WithDurability(input.Source, RecordSide.Src);
@@ -242,7 +242,7 @@ public sealed partial class InstanceMoveGateTests
             "destination_replica_unhealthy" => destination with { ReadPreflight = _ => Task.FromResult(Preflight(now, RecordSide.Dst, failures: [new PreflightFailure("replica_unhealthy", "unavailable")])) },
             _ => destination,
         };
-        source = change == "stale_source_memory" ? source with { ReadPreflight = _ => Task.FromResult(Preflight(now - TimeSpan.FromMinutes(2), RecordSide.Src)) } : source;
+        source = change == "stale_source_reading" ? source with { ReadPreflight = _ => Task.FromResult(Preflight(now - TimeSpan.FromMinutes(2), RecordSide.Src)) } : source;
         input = input with { Source = source, Destination = destination, Caches = [new InstanceMoveCacheRequirements("a", Durable: true)] };
 
         var decision = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);

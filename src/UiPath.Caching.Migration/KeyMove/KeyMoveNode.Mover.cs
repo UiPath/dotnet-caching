@@ -29,17 +29,6 @@ internal sealed partial class KeyMoveNode
     internal Task<InstanceMoverStep?> StepMoverAsync(string group, CancellationToken cancellationToken) =>
         _instanceRun?.Movers.GetValueOrDefault(group) is { } mover ? mover.StepAsync(HoldsLease(group) && AllowsEvidence(group), cancellationToken) : Task.FromResult<InstanceMoverStep?>(null);
 
-    private static async Task<IReadOnlyList<PrimaryMemory>> HeadroomAsync(SideConnections connections, RecordSide side, CancellationToken cancellationToken)
-    {
-        var readings = new List<PrimaryMemory>();
-        foreach (var server in ClusterServers.Nodes(connections.Barrier(side).Multiplexer.GetServers()).Where(server => !server.IsReplica))
-        {
-            readings.Add(await PreflightChecker.ReadMemoryAsync(server, cancellationToken).ConfigureAwait(false));
-        }
-
-        return readings;
-    }
-
     // Built once per start, after the leases: the movers keep their passes across a rewire, since they run on the host's connections.
     private InstanceRun? InstanceRunOf()
     {
@@ -104,11 +93,7 @@ internal sealed partial class KeyMoveNode
             Moved = cache => CountMoved?.Invoke(cache, group),
             Pace = InstancePace is { } pace ? new InstanceMoverPace(pace, _time, Setup.State.PollInterval, () => HoldsLease(group)) : null,
         };
-        var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time)
-        {
-            CapacityBytes = Setup.Driver.MemoryCapacityOf,
-        };
-        var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options, new InstanceAllowedKeyRecords(parts.Placement));
+        var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, options, new InstanceAllowedKeyRecords(parts.Placement));
         var store = new InstanceSweepStore(parts.Placement.WitnessScripts(RecordSide.Dst), parts.Placement.State(group).Key, FenceOf(group), () => HoldsLease(group), Report);
         return (mover, new InstanceSweeper(group, mover, moving.Witness, parts.Generations, ReadAsync, store));
     }

@@ -23,7 +23,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Inventory_preserves_binary_foreign_source_keys_and_counts_the_destination_slot()
+    public async Task Inventory_preserves_binary_foreign_source_keys_and_counts_the_data_key()
     {
         await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
         var db = environment.Db;
@@ -54,8 +54,6 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             inventory.Invalid.Should().Be(1);
             inventory.ForeignSourceKeys.Should().Contain(Convert.ToHexString(((byte[]?)foreign)!)).And.NotContain(Convert.ToHexString(((byte[]?)state)!));
             inventory.StateGroups.Should().Contain(group);
-            inventory.SlotKeys.Keys.Should().Equal(HashSlot.Of(logical)).And.NotContain(HashSlot.Of(key.ToString()));
-            inventory.SlotKeys.Values.Single().Should().BePositive();
             (await db.StringGetAsync(key)).Should().Be((RedisValue)"json");
             (await db.StringGetAsync(old)).Should().Be((RedisValue)"old layout");
             (await db.StringGetAsync(foreign)).Should().Be((RedisValue)"other");
@@ -334,7 +332,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     [Fact]
     public void Replacing_a_inventory_listing_recomputes_its_digest()
     {
-        var inventory = new InstanceInventory(0, 0, ["FE"], new Dictionary<int, long>(), []) { ForeignSourceKeysCollected = true };
+        var inventory = new InstanceInventory(0, 0, ["FE"], []) { ForeignSourceKeysCollected = true };
         var updated = inventory with { ForeignSourceKeys = ["FF"] };
 
         updated.ForeignSourceKeyListingSha256.Should().Be(InstanceInventory.HashForeignSourceKeyListing(["FF"]));
@@ -344,7 +342,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     [Fact]
     public void An_inventory_without_a_listing_has_no_digest_while_an_empty_listing_has_one()
     {
-        var notCollected = new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []);
+        var notCollected = new InstanceInventory(0, 0, [], []);
 
         notCollected.ForeignSourceKeyListingSha256.Should().BeNull();
         (notCollected with { ForeignSourceKeysCollected = true }).ForeignSourceKeyListingSha256.Should().Be(InstanceInventory.HashForeignSourceKeyListing([]));
@@ -468,7 +466,6 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 
         inventory.Movable.Should().Be(3);
         inventory.RedisTypes[RedisType.Hash].Should().BeGreaterThanOrEqualTo(3);
-        inventory.SlotKeys.Values.Sum().Should().Be(3);
     }
 
     [Fact]
@@ -650,8 +647,6 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             inventory.Sets.Should().Be(1);
             inventory.Streams.Should().Be(1);
             inventory.TransferRecords.Should().Be(1);
-            inventory.SlotKeys.Values.Sum().Should().Be(3);
-            inventory.SlotKeys.Keys.Should().Contain(HashSlot.Of(set.ToString())).And.Contain(HashSlot.Of(stream.ToString()));
         }
         finally
         {
@@ -699,10 +694,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             actual.Classes.Values.Sum().Should().Be(2 * all.Length + 1);
             actual.RedisTypes.Values.Sum().Should().Be(2 * all.Length + 1);
             actual.Residue.Should().Contain("a", 2);
-            actual.SlotKeys.Values.Sum().Should().Be(6);
             actual.SlotControls.Should().Be(2);
-            var dataSlot = HashSlot.Of(data.ToString());
-            actual.SlotKeys[dataSlot].Should().Be(2 * expected.SlotKeys[dataSlot]);
             actual.ForeignSourceKeyListingSha256.Should().Be(expected.ForeignSourceKeyListingSha256);
             actual.ForeignSourceKeys.Should().Equal(Convert.ToHexString(((byte[]?)foreign)!));
 
@@ -853,7 +845,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task Cluster_inventory_counts_data_on_every_primary_and_in_each_destination_slot()
+    public async Task Cluster_inventory_counts_data_on_every_primary()
     {
         await using var kit = await StateKit.ClusterAsync(useScripts: true);
         var library = $"inventory-{Guid.NewGuid():N}:";
@@ -872,8 +864,6 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             var inventory = await reader.ReadAsync(DefaultBudget, Ct);
 
             inventory.Movable.Should().Be(samples.Length);
-            inventory.SlotKeys.Keys.Should().BeEquivalentTo(samples.Select(HashSlot.Of));
-            inventory.SlotKeys.Values.Should().OnlyContain(count => count == 1);
         }
         finally
         {

@@ -1,5 +1,4 @@
 using System.Diagnostics.Metrics;
-using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -21,9 +20,6 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
     private static readonly TimeSpan OneKeyAtStart = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan LongSlice = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(300);
-    private static readonly TimeSpan HeadroomInterval = TimeSpan.FromMilliseconds(100);
-    private static readonly PrimaryMemory Ample = new(new DnsEndPoint("dst", 1), 1_000, 1L << 40);
-    private static readonly PrimaryMemory Full = new(new DnsEndPoint("dst", 1), 1L << 40, 1L << 40);
 
     // Marks this test's own flow, so a counter raised by a test running beside it is not counted.
     private static readonly AsyncLocal<bool> Mine = new();
@@ -129,21 +125,6 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task Low_headroom_during_a_wait_of_many_slices_stops_the_page_before_the_key_moves()
-    {
-        await using var kit = await OpenAsync();
-        await SeedAsync(kit, 1, "v");
-        var memory = Ample;
-        var mover = Mover(kit, Rate(kit, new SwappableOptions(new KeyMoveMoverOptions { StartKeysPerSecond = 1 })), Slice, memory: () => memory);
-
-        var (step, waits) = await UntilPacedAsync(mover, kit.Time, count => memory = count == 1 ? Full : memory);
-
-        (step.Kind, step.Reason).Should().Be((InstanceMoverStepKind.Waiting, InstanceHeadroomGuard.LowHeadroom));
-        waits.Should().Equal(Slice);
-        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "k0"))).Should().BeFalse();
-    }
-
-    [Fact]
     public async Task A_lease_lost_in_the_last_part_of_a_wait_of_many_slices_stops_the_page_and_the_key_keeps_its_reservation()
     {
         await using var kit = await OpenAsync();
@@ -161,21 +142,6 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         first.Should().Equal(Slice, Slice, Slice, TimeSpan.FromMilliseconds(100));
         step.Ended!.Moved.Should().Be(1);
         rest.Should().BeEmpty("the key's reservation is already waited out");
-    }
-
-    [Fact]
-    public async Task Low_headroom_in_the_last_part_of_a_wait_of_many_slices_stops_the_page_before_the_key_moves()
-    {
-        await using var kit = await OpenAsync();
-        await SeedAsync(kit, 1, "v");
-        var memory = Ample;
-        var mover = Mover(kit, Rate(kit, new SwappableOptions(new KeyMoveMoverOptions { StartKeysPerSecond = 1 })), Slice, memory: () => memory);
-
-        var (step, waits) = await UntilPacedAsync(mover, kit.Time, count => memory = count == LastSlice ? Full : memory);
-
-        (step.Kind, step.Reason).Should().Be((InstanceMoverStepKind.Waiting, InstanceHeadroomGuard.LowHeadroom));
-        waits.Should().Equal(Slice, Slice, Slice, TimeSpan.FromMilliseconds(100));
-        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "k0"))).Should().BeFalse();
     }
 
     [Fact]
@@ -539,7 +505,7 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
     }
 
     private static InstanceMover Mover(
-        TwoServerKit kit, AimdMoveRate rate, TimeSpan slice, Func<bool>? leads = null, KeyMoveKind kind = KeyMoveKind.String, Func<PrimaryMemory>? memory = null, int width = DefaultWidth, SpinGuard? pace = null)
+        TwoServerKit kit, AimdMoveRate rate, TimeSpan slice, Func<bool>? leads = null, KeyMoveKind kind = KeyMoveKind.String, int width = DefaultWidth, SpinGuard? pace = null)
     {
         var rolls = new InstanceRollWatch();
         var witness = new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, rolls.Report);
@@ -550,11 +516,9 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         {
             ScanCount = 100,
             KeyConcurrency = width,
-            HeadroomInterval = HeadroomInterval,
             Pace = new InstanceMoverPace(pace ?? new SpinGuard(new MoveRatePace(rate), kit.Time), kit.Time, slice, leads),
         };
-        var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory?.Invoke() ?? Ample]), options, kit.Time);
-        return new InstanceMover(kit.Group, witness, sides, [new MoveScan(kit.LibraryPrefix + "*", kind)], async _ => await kit.ReadStateAsync(), guard, options, kit.AllowedRecords);
+        return new InstanceMover(kit.Group, witness, sides, [new MoveScan(kit.LibraryPrefix + "*", kind)], async _ => await kit.ReadStateAsync(), options, kit.AllowedRecords);
 
         MoveScripts Scripts(RecordSide side) => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst");
 

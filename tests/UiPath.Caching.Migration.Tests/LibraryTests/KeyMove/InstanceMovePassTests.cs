@@ -232,7 +232,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
             {
                 time.Advance(AdvertFresh);
                 answer = 1;
-                return Task.FromResult(new InstanceMovePreflight([], [new InstanceMemoryReading(RecordSide.Dst, time.GetUtcNow(), new PrimaryMemory(endpoint, 0, 1000), 1, true) { DatasetBytes = 400, DatasetKeys = 40 }]));
+                return Task.FromResult(new InstanceMovePreflight([], [new InstancePrimaryReading(RecordSide.Dst, time.GetUtcNow(), endpoint, 1, true)]));
             },
         };
         var input = ready with { Caches = [new InstanceMoveCacheRequirements("a", Durable: true)], Destination = destination, ReadPlainWritesDrained = _ => Task.FromResult(true) };

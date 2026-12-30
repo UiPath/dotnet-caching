@@ -645,8 +645,8 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             (await gate.Destination.ReadClaim(Ct)).Raw.Should().Contain(new KeyValuePair<string, string>("x:mark", "dst"));
             (await gate.Source.ReadView!(kit.Group, Ct)).Adverts.Select(advert => advert.Node).Should().Equal("on-src");
             (await gate.Destination.ReadView!(kit.Group, Ct)).Adverts.Select(advert => advert.Node).Should().Equal("on-dst");
-            (await gate.Source.ReadPreflight(Ct)).Memory.Select(reading => Port(reading.Memory.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.SrcMux.GetEndPoints()[0]));
-            (await gate.Destination.ReadPreflight(Ct)).Memory.Select(reading => Port(reading.Memory.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.DstMux.GetEndPoints()[0]));
+            (await gate.Source.ReadPreflight(Ct)).Primaries.Select(reading => Port(reading.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.SrcMux.GetEndPoints()[0]));
+            (await gate.Destination.ReadPreflight(Ct)).Primaries.Select(reading => Port(reading.Endpoint)).Should().NotBeEmpty().And.AllBeEquivalentTo(Port(kit.DstMux.GetEndPoints()[0]));
             gate.Source.CapabilityGeneration.Should().Be(probed.Generations!.Value.Src);
             gate.Destination.CapabilityGeneration.Should().Be(probed.Generations!.Value.Dst);
             gate.DestinationClockRegressionBound.Should().Be(TimeSpan.FromSeconds(3));
@@ -937,7 +937,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var alerts = new List<KeyMoveAlert>();
         using var stepped = new SemaphoreSlim(0);
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => 1L << 30, movers: true);
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, movers: true);
         using var _ = connector;
         try
         {
@@ -1155,7 +1155,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var alerts = new List<KeyMoveAlert>();
         using var stepped = new SemaphoreSlim(0);
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => 1L << 30);
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped);
         using var _ = connector;
         try
         {
@@ -1182,7 +1182,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         var settings = new InstanceMoveGateSettings { AcceptForeignKeys = accept, MaxForeignKeys = accept ? 5 : null };
 
-        var (node, connector) = await StartReadyAsync(kit, [], stepped, _ => 1L << 30, settings: settings);
+        var (node, connector) = await StartReadyAsync(kit, [], stepped, settings: settings);
         using var _ = connector;
         try
         {
@@ -1207,13 +1207,13 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
         using var stepped = new SemaphoreSlim(0);
 
-        // The destination's memory limit goes unread once the pend is on the source, so only the bound start gate refuses.
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => kit.RawSrc.HashExists(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group) ? null : 1L << 30);
+        // The destination's eviction policy turns unsafe once the pend is on the source, so only the bound start gate refuses.
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, topology: side => UnsafeWhen(Topology(kit, side), () => side == RecordSide.Dst && kit.RawSrc.HashExists(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group)));
         using var _ = connector;
         try
         {
             alerts.Where(alert => alert.Code == "instance_gate_refused").Select(alert => alert.Detail).Should().ContainSingle()
-                .Which.Should().Contain("capacity_unavailable");
+                .Which.Should().Contain("eviction_policy");
             (await ClaimOf(kit, RecordSide.Src)).Should().BeNull("the refused start dropped its own pend");
             (await ClaimOf(kit, RecordSide.Dst)).Should().BeNull();
             (await kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
@@ -1230,15 +1230,16 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var alerts = new List<KeyMoveAlert>();
         using var stepped = new SemaphoreSlim(0);
-        long? limit = null;
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => limit, durable: true);
+        var evicting = true;
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, durable: true, topology: side =>
+            UnsafeWhen(PlainPair ? Replicated(Topology(kit, side)) : Topology(kit, side), () => side == RecordSide.Dst && evicting));
         using var _ = connector;
         try
         {
-            Alerts(alerts, "instance_gate_refused").Should().ContainSingle().Which.Detail.Should().Contain("capacity_unavailable");
+            Alerts(alerts, "instance_gate_refused").Should().ContainSingle().Which.Detail.Should().Contain("eviction_policy");
             (await kit.RawDst.KeyExistsAsync(kit.Placement.Names(RecordSide.Dst).DurabilityProbe(kit.Group, 0))).Should().BeTrue("the refused start probed the destination");
 
-            limit = 1L << 30;
+            evicting = false;
             kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1));
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
             await node.StepSettledAsync(kit.Group, Ct);
@@ -1261,7 +1262,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         using var stepped = new SemaphoreSlim(0);
         List<NodeAdvert> fleet = [];
         // A durable hash with an origin: its writes on an earlier build skip the wait, so it holds the step and is not told of as refused.
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => 1L << 30, advertised: fleet, refill: true, durableHash: true);
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, advertised: fleet, refill: true, durableHash: true);
         using var _ = connector;
         try
         {
@@ -1325,7 +1326,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var alerts = new List<KeyMoveAlert>();
         using var stepped = new SemaphoreSlim(0);
         List<NodeAdvert> fleet = [];
-        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => 1L << 30, durable: true, advertised: fleet);
+        var (node, connector) = await StartReadyAsync(kit, alerts, stepped, durable: true, advertised: fleet);
         using var _ = connector;
         try
         {
@@ -1485,7 +1486,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
     // The row reads the one pass it steps itself: the loop's own first step ran without the lease, and the long interval keeps the loop from stepping again.
     // With movers the node runs its own dry run on the first step, so no stamp is seeded.
-    internal static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, Func<RecordSide, long?> maxMemory, bool movers = false, bool durable = false, List<NodeAdvert>? advertised = null, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, bool refill = false, bool seed = true, InstanceMoveGateSettings? settings = null, bool durableHash = false)
+    internal static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, bool movers = false, bool durable = false, List<NodeAdvert>? advertised = null, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, bool refill = false, bool seed = true, InstanceMoveGateSettings? settings = null, bool durableHash = false)
     {
         var replicated = durable || durableHash;
         if (seed)
@@ -1504,7 +1505,6 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
 
         await kit.RawSrc.HashSetAsync(kit.Placement.Claim(RecordSide.Src).Key, "rt:" + kit.Group, "closed|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|rt|1:S5");
-        kit.MaxMemory = maxMemory;
         if (replicated && PlainPair)
         {
             kit.WaitAcknowledgments = (_, asked) => asked;
@@ -1624,7 +1624,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return connector;
     }
 
-    // A group that is off whose start gates pass: a closed router move before it, both registration evidence tokens, full capabilities and a destination memory limit.
+    // A group that is off whose start gates pass: a closed router move before it, both registration evidence tokens, and full capabilities.
     // The lead key names another node until the loop's own first step ended, so that step holds no lease and takes nothing whatever the lease loop's timing.
     // The lease loop's refused first attempt has ended too, so it cannot drop the lease the row takes next.
     // The server clocks run on while the test clock stands, so the rows that start this way do not check the skew.
@@ -1645,6 +1645,11 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         Probe = _ => new MasterProbe(1, "noeviction"),
         Info = (_, text) => ScriptedPrimary.Persistence + text,
         Wait = (_, _) => 1,
+    };
+
+    private static HookedTopology UnsafeWhen(IStateTopology real, Func<bool> evicting) => new(real)
+    {
+        Probe = _ => evicting() ? new MasterProbe(1, "allkeys-lru") : null,
     };
 
     private static bool NotYetRead(GateFailure failure) =>

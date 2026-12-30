@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
 
@@ -17,17 +16,10 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     private const string SourceLayoutInvalid = "source_layout_invalid";
     private const string SourceLayoutRequiresScripts = "source_layout_requires_scripts";
 
-    /// <summary>The configured capacity per primary of the side of an instance move; null when only the server can give a limit.</summary>
-    public long? CapacityBytes { get; init; }
-
-    public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
-        CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
-
     /// <summary>With <paramref name="destinationConfirms"/> the server is the destination of an instance move, its replicas are judged by <see cref="JudgeReplicasAsync"/>, and a refused WAIT is no failure.</summary>
-    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false, Func<ValueTask<bool>>? destinationConfirms = null)
+    public async Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false, Func<ValueTask<bool>>? destinationConfirms = null)
     {
         var failures = new List<PreflightFailure>();
-        var memory = new List<PrimaryMemory>();
         var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
         foreach (var master in layout.Masters)
         {
@@ -52,17 +44,12 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 failures.Add(new PreflightFailure(ServerIdentityUnreadable, $"{master.Endpoint}: the run id cannot be read over the application connection, which needs allowAdmin=true or permission to run scripts"));
             }
 
-            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, drainCaches, mayRefuseWait: destinationConfirms is not null, cancellationToken).ConfigureAwait(false);
+            var info = await CheckProtocolAsync(failures, master.Endpoint, sourceLayoutScripts, drainCaches, mayRefuseWait: destinationConfirms is not null, cancellationToken).ConfigureAwait(false);
             CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? MultiplexerTopology.EvictionPolicyFromInfo(info), replicasOnly);
-            if (!replicasOnly)
-            {
-                memory.Add(PrimaryMemory.FromInfo(master.Endpoint, info, limit));
-            }
-
             await CheckClockAsync(failures, master.Endpoint, time ?? TimeProvider.System, cancellationToken).ConfigureAwait(false);
         }
 
-        return new PreflightResult(failures, memory);
+        return new PreflightResult(failures);
     }
 
     /// <summary>Reads one instance without probing WAIT, which is verified separately when a cache opts in to it.</summary>
@@ -80,7 +67,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             return new InstanceMovePreflight([new PreflightFailure("cluster_layout_incomplete", "the primary slot layout is incomplete or moving")], []);
         }
 
-        var memory = new List<InstanceMemoryReading>();
+        var primaries = new List<InstancePrimaryReading>();
         var channels = new List<IMasterChannel>();
         var identities = new List<(EndPoint Master, IServer Server, ServerGeneration? Before)>();
         try
@@ -92,9 +79,9 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
                     var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
                     identities.Add((master.Endpoint, server, await ReadIdentityAsync(side, server, cancellationToken).ConfigureAwait(false)));
-                    var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, CapacityBytes, clock, cancellationToken).ConfigureAwait(false);
+                    var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false);
                     // The gate that has the mode of the side judges the replicas.
-                    memory.Add(reading with { ExpectedReplicas = Known(master.ConfiguredReplicas), ExpectedFromSettings = options.ExpectedReplicasFromSettings });
+                    primaries.Add(reading with { ExpectedReplicas = Known(master.ConfiguredReplicas), ExpectedFromSettings = options.ExpectedReplicasFromSettings });
                     CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? infoPolicy, replicasOnly: false);
                     await CheckClockAsync(failures, master.Endpoint, clock, cancellationToken).ConfigureAwait(false);
                 }
@@ -122,7 +109,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             }
         }
 
-        return new InstanceMovePreflight(failures, memory);
+        return new InstanceMovePreflight(failures, primaries);
     }
 
     /// <summary>The replica verdict on a primary of an instance move; <paramref name="confirms"/> says whether WAIT counts a replica the server does not list, and is asked only then.</summary>
@@ -155,9 +142,9 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     internal static async Task<InstanceMovePreflight> WithReplicaVerdictsAsync(InstanceMovePreflight evidence, Func<ValueTask<bool>> confirms)
     {
         var failures = evidence.Failures.ToList();
-        foreach (var reading in evidence.Memory)
+        foreach (var reading in evidence.Primaries)
         {
-            if (await JudgeReplicasAsync(reading.Memory.Endpoint, reading.ConnectedReplicas, reading.ExpectedReplicas, reading.ExpectedFromSettings, confirms).ConfigureAwait(false) is { } failure)
+            if (await JudgeReplicasAsync(reading.Endpoint, reading.ConnectedReplicas, reading.ExpectedReplicas, reading.ExpectedFromSettings, confirms).ConfigureAwait(false) is { } failure)
             {
                 failures.Add(failure);
             }
@@ -174,14 +161,6 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         ConnectionProof.InfoField(info, "aof_rewrite_in_progress:") == "0" &&
         ConnectionProof.InfoField(info, "aof_rewrite_scheduled:") == "0";
 
-    /// <summary>The used bytes and the limit of one primary, for the mover's headroom guard.</summary>
-    internal static async Task<PrimaryMemory> ReadMemoryAsync(IServer server, CancellationToken cancellationToken)
-    {
-        var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
-        var info = await server.InfoRawAsync("memory", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return PrimaryMemory.FromInfo(server.EndPoint, info, limit);
-    }
-
     private static bool IsUnreadable(Exception ex) => ex is RedisException or RedisCommandException or TimeoutException or FormatException;
 
     private static bool IsSameLayout(ClusterLayout before, ClusterLayout after) =>
@@ -189,57 +168,22 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         before.Masters.All(master => after.MasterAt(master.Endpoint).ConfiguredReplicas == master.ConfiguredReplicas);
 
     // The reading, and the maxmemory-policy the admin INFO memory names: a connection without admin commands probes none.
-    private static async Task<(InstanceMemoryReading Reading, string? Policy)> ReadPrimaryAsync(
-        List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, long? capacityBytes, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<(InstancePrimaryReading Reading, string? Policy)> ReadPrimaryAsync(
+        List<PreflightFailure> failures, RecordSide side, IServer server, MasterProbe probe, TimeProvider clock, CancellationToken cancellationToken)
     {
-        var limit = await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false);
         var info = await server.InfoRawAsync("memory", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
         var at = clock.GetUtcNow();
-        var memory = PrimaryMemory.FromInfo(server.EndPoint, info, limit);
-        if (MemoryRefusal(side, memory, capacityBytes) is { } refusal)
-        {
-            failures.Add(new PreflightFailure("memory_unreadable", $"{server.EndPoint}: {refusal}"));
-        }
-
         var (persistenceRead, appendOnly) = await ReadAppendOnlyAsync(server, cancellationToken).ConfigureAwait(false);
         if (!persistenceRead)
         {
             failures.Add(new PreflightFailure("persistence_unreadable", $"{server.EndPoint}: the persistence state could not be read"));
         }
 
-        var reading = new InstanceMemoryReading(side, at, memory, probe.ConnectedReplicas, appendOnly);
-        var policy = MultiplexerTopology.EvictionPolicyFromInfo(info);
-        if (side != RecordSide.Src)
-        {
-            return (reading, policy);
-        }
-
-        var keyspace = await server.InfoRawAsync("keyspace", CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        // used_memory_dataset is not read, since not every server reports it: this size is never smaller.
-        return (reading with
-        {
-            DatasetBytes = PrimaryMemory.DatasetBytesFromInfo(info),
-            DatasetKeys = InstanceKeyspace.Parse(keyspace).Values.Sum(),
-        }, policy);
+        var reading = new InstancePrimaryReading(side, at, server.EndPoint, probe.ConnectedReplicas, appendOnly);
+        return (reading, MultiplexerTopology.EvictionPolicyFromInfo(info));
     }
 
     private static int? Known(int configured) => configured == MasterLayout.UnknownReplicas ? null : configured;
-
-    private static string? MemoryRefusal(RecordSide side, PrimaryMemory memory, long? capacityBytes)
-    {
-        if (memory.UsedBytes is null)
-        {
-            return "the used memory could not be read";
-        }
-
-        if (memory.MaxBytes is not null || capacityBytes is not null)
-        {
-            return null;
-        }
-
-        var setting = side == RecordSide.Src ? "InstanceMove:Source:MemoryCapacityBytes" : "InstanceMove:Destination:MemoryCapacityBytes or KeyMove:MemoryCapacityBytes";
-        return $"no memory limit could be read from the server; set {setting} in the router's section";
-    }
 
     private static bool IsSafePolicy(string policy) =>
         policy.Equals("noeviction", StringComparison.OrdinalIgnoreCase) || policy.StartsWith("volatile-", StringComparison.OrdinalIgnoreCase);
@@ -255,19 +199,6 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             return (false, null);
-        }
-    }
-
-    private static async Task<long?> ReadMemoryLimitAsync(IServer server, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var setting = await server.ConfigGetAsync("maxmemory").WaitAsync(cancellationToken).ConfigureAwait(false);
-            return long.TryParse(setting.FirstOrDefault().Value, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) ? limit : null;
-        }
-        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
-        {
-            return null;
         }
     }
 
@@ -427,7 +358,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     }
 
     // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote. The destination of an instance move may refuse the WAIT.
-    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, bool drainCaches, bool mayRefuseWait, CancellationToken cancellationToken)
+    private async Task<string?> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, IReadOnlyList<string>? sourceLayoutScripts, bool drainCaches, bool mayRefuseWait, CancellationToken cancellationToken)
     {
         try
         {
@@ -462,14 +393,12 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
             }
 
             await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
-            var limit = readMemoryLimit ? await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false) : null;
-            var info = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
-            return (info, limit);
+            return (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
         {
             failures.Add(new PreflightFailure("wait_unavailable", $"{master}: {ex.Message}"));
-            return (null, null);
+            return null;
         }
     }
 }

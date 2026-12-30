@@ -6,7 +6,7 @@ using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-// A primary that answers INFO, CONFIG GET and the generation read from scripts, so a test can make any of them fail or change between reads.
+// A primary that answers INFO and the generation read from scripts, so a test can make any of them fail or change between reads.
 internal sealed class ScriptedPrimary
 {
     public const string Memory = "# Memory\r\nused_memory:1000\r\nused_memory_startup:200\r\nmaxmemory:0\r\n";
@@ -80,9 +80,6 @@ internal sealed class ScriptedPrimary
     // The MATCH pattern of every SCAN the primary answered; the keys of a page are the ones that match it.
     public List<string> ScanPatterns { get; } = [];
 
-    // The value CONFIG GET maxmemory answers; a throw fails the read.
-    public Func<string> MaxMemory { get; set; } = () => "0";
-
     // The INFO text the generation read gets, given the number of the read (from 1).
     public Func<int, string> Generation { get; set; } = _ => "role:master\r\nrun_id:run1\r\nmaster_replid:replid1\r\n";
 
@@ -113,7 +110,6 @@ internal sealed class ScriptedPrimary
         "get_IsReplica" => false,
         nameof(IServer.ExecuteAsync) when args[0] is int database => Run(() => Task.FromResult(Command(database, (string)args[1]!, (ICollection<object>)args[2]!))),
         nameof(IServer.InfoRawAsync) => Run(() => ReadInfo(((RedisValue)args[0]!).ToString())),
-        nameof(IServer.ConfigGetAsync) => Run(() => Task.FromResult(new[] { new KeyValuePair<string, string>("maxmemory", MaxMemory()) })),
         nameof(IServer.ExecuteAsync) when args[0] is "INFO" => Run(() => Task.FromResult(RedisResult.Create((RedisValue)Generation(Interlocked.Increment(ref _generations))))),
         _ => throw new NotSupportedException(method.Name),
     };

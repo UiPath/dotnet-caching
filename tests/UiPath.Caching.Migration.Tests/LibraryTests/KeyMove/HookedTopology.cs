@@ -60,9 +60,6 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // Rewrites INFO read inside the barrier transaction, to present a different server generation to the controller.
     public Func<EndPoint, string, string>? TransactionInfo { get; set; }
 
-    // A reply to CONFIG GET on the dedicated preflight connection.
-    public Func<RedisValue, Task<KeyValuePair<string, string>[]>>? ConfigGet { get; set; }
-
     // Whether the reply of the EXEC of the barrier's transaction (number from 1) is lost after the server applied it.
     public Func<int, bool>? LoseReply { get; set; }
 
@@ -321,11 +318,6 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
                 if (method.Name == nameof(IServer.ExecuteAsync) && args is ["INFO", ..] && owner.Info is { } rewrite)
                 {
                     return RewrittenInfoAsync(real, rewrite);
-                }
-
-                if (method.Name == nameof(IServer.ConfigGetAsync) && owner.ConfigGet is { } config)
-                {
-                    return config((RedisValue)args[0]!);
                 }
 
                 return InterceptingProxy.Proceed;

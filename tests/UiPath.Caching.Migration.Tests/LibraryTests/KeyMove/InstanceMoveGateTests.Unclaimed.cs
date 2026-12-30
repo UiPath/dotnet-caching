@@ -176,10 +176,10 @@ public sealed partial class InstanceMoveGateTests
 
         foreach (var settings in new[]
         {
-            new InstanceMoveGateSettings(CapacityReserveBytes: 10),
-            new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 1 },
-            new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedKeys = 1 },
-            new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedPercent = 5 },
+            new InstanceMoveGateSettings(),
+            new InstanceMoveGateSettings { MaxInPlaceKeys = 1 },
+            new InstanceMoveGateSettings { MaxUnclaimedKeys = 1 },
+            new InstanceMoveGateSettings { MaxUnclaimedPercent = 5 },
         })
         {
             await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = settings }), new StageDriverOptions(), Ct);
@@ -199,7 +199,7 @@ public sealed partial class InstanceMoveGateTests
     public async Task A_start_reports_the_unclaimed_leftovers_it_leaves_behind_with_counts_and_a_digest_and_no_key_name()
     {
         var inventory = Inventory(movable: 100) with { UnclaimedLeftovers = Leftovers(2, invalid: 2) };
-        var input = WithSource(Ready(), inventory) with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedKeys = 5 } };
+        var input = WithSource(Ready(), inventory) with { Settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = 5 } };
 
         var decision = await InstanceMoveGates.BeforeStartAsync(WithViews(input), new StageDriverOptions(), Ct);
 
@@ -218,7 +218,7 @@ public sealed partial class InstanceMoveGateTests
     [Fact]
     public async Task A_start_with_no_unclaimed_leftover_tells_nothing_of_a_listing()
     {
-        var input = WithSource(Ready(), Inventory(movable: 10) with { InPlaceLeftovers = Leftovers(1) }) with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 5, MaxUnclaimedKeys = 5 } };
+        var input = WithSource(Ready(), Inventory(movable: 10) with { InPlaceLeftovers = Leftovers(1) }) with { Settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 5, MaxUnclaimedKeys = 5 } };
 
         var decision = await InstanceMoveGates.BeforeStartAsync(WithViews(input), new StageDriverOptions(), Ct);
 
@@ -314,7 +314,7 @@ public sealed partial class InstanceMoveGateTests
         input = WithViews(input with
         {
             Start = start,
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: input.Settings.CapacityReserveBytes) { MaxUnclaimedKeys = keys },
+            Settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = keys },
             ReadCanary = (_, state, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
             Destination = input.Destination with
             {
@@ -350,8 +350,8 @@ public sealed partial class InstanceMoveGateTests
         var inventory = Inventory() with { UnclaimedLeftovers = new InstanceLeftovers(keys, keys, new Dictionary<string, long> { [InstanceLeftovers.NoOwner] = 25 }) };
         var input = WithSource(Ready(), inventory);
 
-        var named = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedKeys = 25, LogKeyNames = true } }), new StageDriverOptions(), Ct);
-        var silent = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxUnclaimedKeys = 25 } }), new StageDriverOptions(), Ct);
+        var named = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = 25, LogKeyNames = true } }), new StageDriverOptions(), Ct);
+        var silent = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = 25 } }), new StageDriverOptions(), Ct);
 
         var expected = Enumerable.Range(1, 20).Select(number => $"app:lib:orphan:{number:D2}");
         named.Leftovers!.UnclaimedNames.Should().Equal(expected);
@@ -387,7 +387,7 @@ public sealed partial class InstanceMoveGateTests
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
         var (input, target) = CopyCase();
-        input = Recording(input, requests) with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 1, MaxUnclaimedKeys = 1 } };
+        input = Recording(input, requests) with { Settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 1, MaxUnclaimedKeys = 1 } };
 
         await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
 

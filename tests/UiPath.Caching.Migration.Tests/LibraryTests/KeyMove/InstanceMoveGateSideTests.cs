@@ -198,9 +198,9 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         (await readView(kit.Group, ct)).Flag!.Confirmed.Should().Be(TimeSpan.Zero);
         side.TimeProvider.Should().BeSameAs(kit.Time);
         var preflight = await side.ReadPreflight(ct);
-        preflight.Memory.Should().ContainSingle().Which.At.Should().Be(kit.Time.GetUtcNow());
-        preflight.Memory.Should().OnlyContain(sample => sample.Side == role);
-        (await side.ReadPreflight(ct)).Memory.Should().ContainSingle();
+        preflight.Primaries.Should().ContainSingle().Which.At.Should().Be(kit.Time.GetUtcNow());
+        preflight.Primaries.Should().OnlyContain(sample => sample.Side == role);
+        (await side.ReadPreflight(ct)).Primaries.Should().ContainSingle();
         kit.Topology.Opened.Should().Be(0);
 
         var (firstInventory, reused) = await BackgroundInventory.ReadSettledAsync(() => side.Inventory(null, new(false), ct), side.InventoryFlight!);

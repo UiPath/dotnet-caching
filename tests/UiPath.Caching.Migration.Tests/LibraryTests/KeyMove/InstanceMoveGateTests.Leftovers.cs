@@ -122,7 +122,7 @@ public sealed partial class InstanceMoveGateTests
     public async Task A_start_reports_what_it_leaves_behind_with_counts_and_a_digest_and_no_key_name()
     {
         var inventory = Inventory(movable: 100) with { InPlaceLeftovers = Leftovers(2) };
-        var input = WithSource(Ready(), inventory) with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 5 } };
+        var input = WithSource(Ready(), inventory) with { Settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 5 } };
 
         var decision = await InstanceMoveGates.BeforeStartAsync(WithViews(input), new StageDriverOptions(), Ct);
 
@@ -212,7 +212,7 @@ public sealed partial class InstanceMoveGateTests
         input = WithViews(input with
         {
             Start = start,
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: input.Settings.CapacityReserveBytes),
+            Settings = new InstanceMoveGateSettings(),
             ReadCanary = (_, state, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
             Destination = input.Destination with
             {
@@ -296,8 +296,8 @@ public sealed partial class InstanceMoveGateTests
         var inventory = Inventory() with { InPlaceLeftovers = new InstanceLeftovers(keys, [], new Dictionary<string, long> { ["rows"] = 25 }) };
         var input = WithSource(Ready(), inventory);
 
-        var named = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 25, LogKeyNames = true } }), new StageDriverOptions(), Ct);
-        var silent = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 25 } }), new StageDriverOptions(), Ct);
+        var named = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 25, LogKeyNames = true } }), new StageDriverOptions(), Ct);
+        var silent = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 25 } }), new StageDriverOptions(), Ct);
 
         var expected = Enumerable.Range(1, 20).Select(number => $"app:rows:{number:D2}");
         named.Leftovers!.Names.Should().Equal(expected);
@@ -371,7 +371,7 @@ public sealed partial class InstanceMoveGateTests
     {
         var input = WithSource(Ready(), inventory);
         var state = PlannerKit.State(KeyMoveStates.Copied, residue: new Dictionary<string, long> { ["a"] = 0 });
-        return input with { Start = input.Start with { State = state }, Settings = settings with { CapacityReserveBytes = input.Settings.CapacityReserveBytes } };
+        return input with { Start = input.Start with { State = state }, Settings = settings };
     }
 
     private static InstanceLeftovers Leftovers(int count, int invalid = 0)

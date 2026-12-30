@@ -15,7 +15,7 @@ public sealed partial class InstanceMoveGateTests
         var (input, _) = CloseCase();
         input = Recording(input with { AllowedRecords = Record(StoredSource, StoredDestination) }, requests) with
         {
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10, AllowedSourceKeys: ["from-this-leaders-settings"]),
+            Settings = new InstanceMoveGateSettings(AllowedSourceKeys: ["from-this-leaders-settings"]),
         };
 
         await InstanceMoveGates.CloseInventoryAsync(input, Ct);
@@ -84,7 +84,7 @@ public sealed partial class InstanceMoveGateTests
         var (input, pending) = PendingStart(Record(StoredSource, StoredDestination), requests);
         input = input with
         {
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10, AllowedSourceKeys: ["app:newly-allowed"]),
+            Settings = new InstanceMoveGateSettings(AllowedSourceKeys: ["app:newly-allowed"]),
             AllowedKeyRefusal = new GateFailure(KeyMoveGateIds.StartAllowedKey, "src:cache_pattern:app:newly-allowed"),
         };
 

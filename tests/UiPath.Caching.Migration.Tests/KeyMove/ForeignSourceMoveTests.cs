@@ -2663,7 +2663,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var topology = new MultiplexerTopology(kit.Mux, string.Empty, useScripts: false, version, time: kit.Clock);
         var preflight = new PreflightChecker(topology, new KeyMoveStateOptions(), kit.Clock);
 
-        var result = await preflight.CheckAsync(replicasOnly: false, readMemoryLimit: false, Ct, sourceLayoutScripts: ["return 1"]);
+        var result = await preflight.CheckAsync(replicasOnly: false, Ct, sourceLayoutScripts: ["return 1"]);
 
         result.Failures.Should().Contain(failure => failure.Code == "source_layout_requires_scripts");
     }
@@ -2680,7 +2680,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         var preflight = new PreflightChecker(topology, new KeyMoveStateOptions(), kit.Clock);
         var script = MoveScripts.SourceLayout.ValidationScript(write, new ForeignHash(kit).MoveMatchScript);
 
-        var result = await preflight.CheckAsync(replicasOnly: false, readMemoryLimit: false, Ct, sourceLayoutScripts: [script]);
+        var result = await preflight.CheckAsync(replicasOnly: false, Ct, sourceLayoutScripts: [script]);
 
         result.Failures.Any(failure => failure.Code is "source_layout_invalid" or "source_layout_requires_scripts").Should().Be(!valid);
     }

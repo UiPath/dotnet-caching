@@ -117,7 +117,7 @@ public sealed class InstanceDecommissionTests
     private static NodeAdvert Retired(string node) => new(node, TimeSpan.Zero, ["km", NodeAdvert.SourceRetired(Group)]);
 
     private static InstanceInventory Inventory(long sets = 0, long streams = 0) =>
-        new(0, 0, [], new Dictionary<int, long>(), []) { Sets = sets, Streams = streams };
+        new(0, 0, [], []) { Sets = sets, Streams = streams };
 
     private static InstanceDecommissionReport Reading(bool retired, TimeSpan soaked, params string[] waiting) =>
         new(Group, retired, soaked, waiting);

@@ -13,8 +13,6 @@ public sealed class InstanceMoveGateConfigurationTests
         input.Settings.AllowedForeignSourceKeyCount.Should().Be(0);
         input.Settings.AllowedForeignSourceKeyListingSha256.Should().BeNull();
         input.Settings.ForeignSourceKeyListingMaxBytes.Should().Be(67_108_864);
-        input.Settings.CapacityGrowthFactor.Should().Be(1.25m);
-        input.Settings.CapacityReserveBytes.Should().Be(67_108_864);
     }
 
     [Theory]
@@ -63,7 +61,7 @@ public sealed class InstanceMoveGateConfigurationTests
             },
             Destination = initial.Destination with
             {
-                Inventory = (limit, _, _) => limit is null ? Task.FromResult((new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []), false)) : throw new InvalidOperationException("unexpected budget"),
+                Inventory = (limit, _, _) => limit is null ? Task.FromResult((new InstanceInventory(0, 0, [], []), false)) : throw new InvalidOperationException("unexpected budget"),
                 ReadGeneration = _ => Task.FromResult<ServerGeneration?>(generation),
             },
         };
@@ -145,22 +143,15 @@ public sealed class InstanceMoveGateConfigurationTests
     }
 
     [Theory]
-    [InlineData("1.5", "99", true)]
-    [InlineData("0.5", "99", false)]
-    [InlineData("1.5", "-1", false)]
-    public void The_capacity_margin_binds_inside_the_router_and_rejects_invalid_settings(string growth, string reserve, bool valid)
+    [InlineData("0.5", "-1")]
+    [InlineData("much", "none")]
+    public void Capacity_values_left_in_the_configuration_are_ignored(string growth, string reserve)
     {
         var config = Configuration(growth: growth, reserve: reserve).GetSection("Router");
-        var bind = () => InstanceMoveGateConfiguration.Bind(Input(), config);
-        if (!valid)
-        {
-            bind.Should().Throw<InvalidOperationException>();
-            return;
-        }
 
-        var settings = bind().Settings;
-        settings.CapacityGrowthFactor.Should().Be(1.5m);
-        settings.CapacityReserveBytes.Should().Be(99);
+        var bind = () => InstanceMoveGateConfiguration.Bind(Input(), config);
+
+        bind.Should().NotThrow();
     }
 
     [Fact]
@@ -433,39 +424,6 @@ public sealed class InstanceMoveGateConfigurationTests
         var read = () => InstanceMoveGateConfiguration.Read(router);
 
         read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith($"Router:InstanceMove:{side}:ExpectedReplicasPerMaster ");
-    }
-
-    [Theory]
-    [InlineData("Source", "")]
-    [InlineData("Source", " ")]
-    [InlineData("Source", "0")]
-    [InlineData("Destination", "-1")]
-    [InlineData("Destination", "1.5")]
-    [InlineData("Destination", "4gb")]
-    public void A_capacity_that_is_not_a_positive_whole_number_is_refused_with_its_path(string side, string value)
-    {
-        var router = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            [$"Router:InstanceMove:{side}:MemoryCapacityBytes"] = value,
-        }).Build().GetSection("Router");
-
-        var read = () => InstanceMoveGateConfiguration.Read(router);
-
-        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith($"Router:InstanceMove:{side}:MemoryCapacityBytes must be a positive whole number");
-    }
-
-    [Fact]
-    public void A_capacity_that_also_holds_child_values_is_refused_with_its_path()
-    {
-        var router = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Router:InstanceMove:Source:MemoryCapacityBytes"] = "100",
-            ["Router:InstanceMove:Source:MemoryCapacityBytes:0"] = "50",
-        }).Build().GetSection("Router");
-
-        var read = () => InstanceMoveGateConfiguration.Read(router);
-
-        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith("Router:InstanceMove:Source:MemoryCapacityBytes must be a positive whole number");
     }
 
     private static IConfigurationSection Replicas(string? source, string? destination) =>

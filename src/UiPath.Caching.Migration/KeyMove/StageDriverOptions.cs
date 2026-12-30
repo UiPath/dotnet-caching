@@ -19,15 +19,6 @@ internal sealed record StageDriverOptions
 
     public TimeSpan RequiredNodeListStability => NodeListStableWindow ?? AdvertFresh * 2;
 
-    /// <summary>The operator-supplied capacity per primary, which takes precedence over the limit reported by Redis.</summary>
-    public long? MemoryCapacityBytes { get; init; }
-
-    /// <summary>The capacity per primary of the destination of an instance move (<c>InstanceMove:Destination:MemoryCapacityBytes</c>); null takes <see cref="MemoryCapacityBytes"/>.</summary>
-    public long? DestinationMemoryCapacityBytes { get; init; }
-
-    /// <summary>The capacity per primary of the source of an instance move (<c>InstanceMove:Source:MemoryCapacityBytes</c>); null takes the limit reported by Redis.</summary>
-    public long? SourceMemoryCapacityBytes { get; init; }
-
     /// <summary>The standard keys of registered caches a key move start tolerates (<c>KeyMove:Leftovers</c>); none by default.</summary>
     public KeyMoveLeftoverSettings Leftovers { get; init; } = new();
 
@@ -45,9 +36,6 @@ internal sealed record StageDriverOptions
 
     public TimeSpan DryRunMaxAge { get; init; } = TimeSpan.FromDays(7);
 
-    /// <summary>Headroom the memory plan must keep after the growth of the move.</summary>
-    public decimal MemoryHeadroom { get; init; } = 0.2m;
-
     public long CanaryThreshold { get; init; } = 5;
 
     public TimeSpan StepInterval { get; init; } = TimeSpan.FromSeconds(2);
@@ -58,10 +46,4 @@ internal sealed record StageDriverOptions
 
     /// <summary>The shortest advert lifetime with which an instance move's passes can tell that a node's advert stayed alive from one pass to the next: the step interval for the wait, as much again for the pass and its reads, and one advertise interval, since the latest renewal before a pass can be that far behind it.</summary>
     public TimeSpan MinimumAdvertFresh(TimeSpan advertiseInterval) => (StepInterval * 2) + advertiseInterval;
-
-    /// <summary>The configured capacity per primary of one side of an instance move; only the destination takes <see cref="MemoryCapacityBytes"/>.</summary>
-    public long? MemoryCapacityOf(RecordSide side) => side == RecordSide.Src ? SourceMemoryCapacityBytes : DestinationMemoryCapacityBytes ?? MemoryCapacityBytes;
-
-    /// <summary>The configured capacity per primary a start judges a group by: an instance move group has its destination's, a group that moves its keys in place <see cref="MemoryCapacityBytes"/>.</summary>
-    public long? StartMemoryCapacity(bool sidesOnInstances) => sidesOnInstances ? MemoryCapacityOf(RecordSide.Dst) : MemoryCapacityBytes;
 }

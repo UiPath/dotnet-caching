@@ -1,4 +1,3 @@
-using System.Net;
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
@@ -344,7 +343,6 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         IReadOnlyList<MoveScan>? scans = null,
         Func<Task<StateRecord>>? readState = null,
         IDatabase? dst = null,
-        Func<RecordSide, IReadOnlyList<PrimaryMemory>>? headroom = null,
         string? owned = null,
         Func<int>? units = null,
         int scanCount = 1,
@@ -371,16 +369,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
             CacheOf = cacheOf,
             Moved = moved,
         };
-        var guard = new InstanceHeadroomGuard(
-            (side, _) =>
-            {
-                run.HeadroomSides.Add(side);
-                return Task.FromResult(headroom?.Invoke(side) ?? [new PrimaryMemory(new DnsEndPoint("dst", 1), 1_000, 1L << 40)]);
-            },
-            options,
-            kit.Time);
         scans ??= [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String)];
-        run.Mover = new InstanceMover(kit.Group, witness, sides, scans, async _ => readState is null ? await kit.ReadStateAsync() : await readState(), guard, options, kit.AllowedRecords);
+        run.Mover = new InstanceMover(kit.Group, witness, sides, scans, async _ => readState is null ? await kit.ReadStateAsync() : await readState(), options, kit.AllowedRecords);
         return run;
 
         MoveScripts Scripts(RecordSide side) => side == RecordSide.Src
@@ -447,10 +437,6 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         public List<(string Kind, string Detail)> Reports { get; } = [];
 
         public List<object[]> ScanArguments { get; } = [];
-
-        public List<RecordSide> HeadroomSides { get; } = [];
-
-        public int HeadroomReads => HeadroomSides.Count;
 
         // Drives steps until one of the kind; every step is returned, the last one included.
         public async Task<List<InstanceMoverStep>> UntilAsync(InstanceMoverStepKind kind)

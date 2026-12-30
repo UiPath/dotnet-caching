@@ -169,8 +169,8 @@ internal static partial class InstanceMoveGates
         var srcSide = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
         var dstSide = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         now = input.Time.GetUtcNow();
-        CheckMemoryAge(srcSide.Preflight, input.Source, RecordSide.Src, now, failures);
-        CheckMemoryAge(dstSide.Preflight, input.Destination, RecordSide.Dst, now, failures);
+        CheckReadingAge(srcSide.Preflight, input.Source, RecordSide.Src, now, failures);
+        CheckReadingAge(dstSide.Preflight, input.Destination, RecordSide.Dst, now, failures);
         CheckDurability(input, options, srcSide, dstSide, generations, now, failures);
         window.Include(options, srcSide, dstSide);
 
@@ -294,9 +294,9 @@ internal static partial class InstanceMoveGates
                     Include(proof.At + options.AdvertFresh);
                 }
 
-                foreach (var sample in side.Preflight?.Memory ?? [])
+                foreach (var sample in side.Preflight?.Primaries ?? [])
                 {
-                    Include(sample.At + MemoryMaxAge);
+                    Include(sample.At + ReadingMaxAge);
                 }
             }
         }

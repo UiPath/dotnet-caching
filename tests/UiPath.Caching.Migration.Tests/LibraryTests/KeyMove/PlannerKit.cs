@@ -10,7 +10,7 @@ internal static class PlannerKit
 
     public static readonly StageDriverOptions Defaults = new();
 
-    public static readonly PrimaryMemory UnlimitedPrimary = new(new DnsEndPoint("primary", 6379), 10_000, 0);
+    public static readonly EndPoint Primary = new DnsEndPoint("primary", 6379);
 
     extension(StateRecord state)
     {
@@ -170,7 +170,7 @@ internal static class PlannerKit
             null,
             TimeSpan.FromSeconds(60),
             facts,
-            _ => Task.FromResult(preflight ?? new PreflightResult([], [UnlimitedPrimary])),
+            _ => Task.FromResult(preflight ?? new PreflightResult([])),
             async () =>
             {
                 var found = await data.InspectStandardAsync(Group, CancellationToken.None);
