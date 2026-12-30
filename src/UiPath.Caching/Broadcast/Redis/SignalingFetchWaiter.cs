@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null, TimeSpan? idlePollInterval = null) : IFetchWaiter
+internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null, TimeSpan? idlePollInterval = null, TimeSpan? minReadInterval = null) : IFetchWaiter
 {
     // One late entry may be a doorbell that raced the poll; two in a row, with no doorbell delivering between them, are not.
     private const int MissesToShorten = 2;
@@ -15,6 +15,10 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     private volatile bool _notifyLive;
     // A doorbell of another node arrived since the last observed read.
     private int _rang;
+    // A signal that is no doorbell came since the last read began: no wait is held for the least time between two reads.
+    private int _prompt;
+    // A doorbell is held until the least time has passed; the ones that follow it need no wake-up of their own.
+    private volatile bool _holding;
     // Entries of other nodes arrived unannounced while the doorbell read as live: the waits are the poll interval.
     private volatile bool _shortened;
     // A new subscription ended a fallback; the next observed read reports it.
@@ -22,6 +26,8 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     // Bumped by every new subscription, so a wait that ran under the old one is not counted against it.
     private int _subscription;
     private int _waitSubscription;
+    // The reader's own: when its last read of new entries began; null before the first.
+    private long? _readStarted;
     // The reader's own: whether its last idle wait ran its whole interval, and the unannounced entries it has seen.
     private bool _timedOut;
     private int _misses;
@@ -41,14 +47,31 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     /// <summary>Whether a live doorbell missed entries, so a wait lasts the poll interval all the same.</summary>
     internal bool Shortened => _shortened;
 
+    public void ReadStarting()
+    {
+        if (minReadInterval > TimeSpan.Zero)
+        {
+            _readStarted = _clock.GetTimestamp();
+            // This read answers every signal before it.
+            Interlocked.Exchange(ref _prompt, 0);
+        }
+    }
+
     public async Task WaitAsync(CancellationToken cancellationToken)
     {
         _timedOut = false;
         _waitSubscription = Volatile.Read(ref _subscription);
         // Only a wait that began with the doorbell live counts: one that began before could not have been woken by it.
         var live = _notifyLive && notifiedPollInterval is not null;
-        var woken = await WaitCoreAsync(live && !_shortened ? _liveWait : pollInterval, cancellationToken).ConfigureAwait(false);
+        var interval = live && !_shortened ? _liveWait : pollInterval;
+        var woken = await WaitCoreAsync(interval, cancellationToken).ConfigureAwait(false);
         _timedOut = live && !woken;
+        if (woken && minReadInterval is { } least && _readStarted is { } started)
+        {
+            // Never past the wait in force, so a doorbell does not bring a read later than no doorbell would.
+            await HoldAsync(started, least < interval ? least : interval, cancellationToken).ConfigureAwait(false);
+        }
+
         if (!_timedOut)
         {
             // Woken, or not under a live doorbell: the stream is not known to be idle.
@@ -98,11 +121,15 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         }
     }
 
-    /// <summary>A doorbell of another node: ends the wait like <see cref="Signal"/>, and shows that doorbells arrive.</summary>
+    /// <summary>A doorbell of another node: ends the wait once the least time between two reads has passed, and shows that doorbells arrive.</summary>
     public void Ring()
     {
         Volatile.Write(ref _rang, 1);
-        Signal();
+        // The read at the end of the hold begins after this doorbell's entry was added, so it finds it.
+        if (!_holding)
+        {
+            Wake();
+        }
     }
 
     public DoorbellHealth ObserveRead(bool fromOthers)
@@ -162,6 +189,23 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
 
     public void Signal()
     {
+        // Fenced ahead of the look at the semaphore: a wait that a doorbell already woke must see it.
+        Interlocked.Exchange(ref _prompt, 1);
+        Wake();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        _semaphore.Dispose();
+    }
+
+    private void Wake()
+    {
         // A pending wake-up is the common case under churn; returning here avoids a thrown SemaphoreFullException per signal.
         if (_disposed || _semaphore.CurrentCount != 0)
         {
@@ -181,14 +225,22 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         }
     }
 
-    public void Dispose()
+    /// <summary>Waits until <paramref name="least"/> has passed since <paramref name="started"/>; only a signal that is no doorbell ends it sooner.</summary>
+    private async Task HoldAsync(long started, TimeSpan least, CancellationToken cancellationToken)
     {
-        if (_disposed)
+        _holding = true;
+        try
         {
-            return;
+            while (!_disposed && Volatile.Read(ref _prompt) == 0 && least - _clock.GetElapsedTime(started) is var left && left > TimeSpan.Zero)
+            {
+                // Whole milliseconds, rounded up: the semaphore drops the rest, and the last part would spin.
+                await WaitCoreAsync(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), cancellationToken).ConfigureAwait(false);
+            }
         }
-        _disposed = true;
-        _semaphore.Dispose();
+        finally
+        {
+            _holding = false;
+        }
     }
 
     /// <summary>Twice the wait an idle stream just ran, up to the idle interval; the wait itself when no idle interval is longer.</summary>

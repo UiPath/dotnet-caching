@@ -18,6 +18,7 @@ internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
     private readonly Channel<bool> _idle = Channel.CreateUnbounded<bool>();
 
     private int _requested;
+    private int _reads;
     private Task? _waiting;
 
     public ObservedFetchWaiter(TimeSpan pollInterval, TimeProvider clock)
@@ -38,6 +39,9 @@ internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
             }
         }
     }
+
+    /// <summary>How many reads of new entries the reader began.</summary>
+    public int Reads => Volatile.Read(ref _reads);
 
     /// <summary>How many requests the reader has not answered yet.</summary>
     public int Unanswered
@@ -90,6 +94,12 @@ internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
             _requested = version;
             return BoundedAsync(done.Task, NotIdle);
         }
+    }
+
+    public void ReadStarting()
+    {
+        Interlocked.Increment(ref _reads);
+        _inner.ReadStarting();
     }
 
     public Task WaitAsync(CancellationToken cancellationToken) => BeginWait(() => _inner.WaitAsync(cancellationToken));

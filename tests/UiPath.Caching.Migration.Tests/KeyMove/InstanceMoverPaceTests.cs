@@ -193,8 +193,9 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         cancel.Cancel();
 
         waiting.Should().BeTrue();
-        kit.Time.HasTimerDueIn(TimeSpan.FromSeconds(1)).Should().BeFalse("the wait takes the token, so cancelling removes its timer without the clock");
+        // Ended first: a wait whose timer is counted registers on the token a moment later.
         await step.Awaiting(s => s).Should().ThrowAsync<OperationCanceledException>();
+        kit.Time.HasTimerDueIn(TimeSpan.FromSeconds(1)).Should().BeFalse("the wait takes the token, so cancelling removes its timer without the clock");
         (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "k0"))).Should().BeFalse();
     }
 

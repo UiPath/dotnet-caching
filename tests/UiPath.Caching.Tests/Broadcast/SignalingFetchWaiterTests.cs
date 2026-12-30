@@ -641,7 +641,270 @@ public class SignalingFetchWaiterTests
         sut.Shortened.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task A_doorbell_inside_the_least_time_waits_for_its_end_and_leaves_no_second_read()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        // The read itself took 100 ms: the time counts from its start.
+        clock.Advance(100.Milliseconds());
+        sut.Ring();
+
+        await TimeOutAsync(sut, clock, 400.Milliseconds());
+
+        sut.ReadStarting();
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged);
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task Many_doorbells_inside_the_least_time_end_one_wait()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        sut.Ring();
+        var wait = sut.WaitAsync(CancellationToken.None);
+        for (var i = 0; i < 10; i++)
+        {
+            clock.Advance(40.Milliseconds());
+            sut.Ring();
+            await StillWaitingAsync(wait);
+        }
+
+        clock.Advance(99.Milliseconds());
+        await StillWaitingAsync(wait);
+        clock.Advance(1.Milliseconds());
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+
+        sut.ReadStarting();
+        sut.ObserveRead(fromOthers: true);
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task A_doorbell_that_wakes_a_wait_in_progress_inside_the_least_time_is_held()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        var wait = sut.WaitAsync(CancellationToken.None);
+        clock.Advance(200.Milliseconds());
+
+        sut.Ring();
+
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(300.Milliseconds()));
+        clock.Advance(299.Milliseconds());
+        await StillWaitingAsync(wait);
+        clock.Advance(1.Milliseconds());
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task A_doorbell_after_the_least_time_ends_the_wait_at_once()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        var wait = sut.WaitAsync(CancellationToken.None);
+        clock.Advance(500.Milliseconds());
+        await StillWaitingAsync(wait);
+
+        sut.Ring();
+
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public async Task Without_a_least_time_a_doorbell_ends_the_wait_at_once(int? milliseconds)
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, milliseconds?.Milliseconds());
+        sut.ReadStarting();
+        sut.Ring();
+
+        var wait = sut.WaitAsync(CancellationToken.None);
+
+        wait.IsCompletedSuccessfully.Should().BeTrue();
+        await wait;
+    }
+
+    [Fact]
+    public async Task The_least_time_leaves_the_waits_without_a_doorbell_as_they_are()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, live: false);
+        sut.ReadStarting();
+        await TimeOutAsync(sut, clock, 100.Milliseconds());
+
+        sut.SetNotifyLive(true);
+        foreach (var expected in new[] { 1, 2, 4, 5, 5 })
+        {
+            sut.ReadStarting();
+            await TimeOutAsync(sut, clock, expected.Seconds());
+            sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
+        }
+    }
+
+    [Fact]
+    public async Task A_held_doorbell_counts_as_one_that_arrived_and_a_real_miss_still_counts()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        await MissAsync();
+
+        sut.ReadStarting();
+        sut.Ring();
+        await TimeOutAsync(sut, clock, 500.Milliseconds());
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged);
+
+        (await MissAsync()).Should().Be(DoorbellHealth.Unchanged, "the held doorbell arrived between the two misses");
+        sut.Shortened.Should().BeFalse();
+        (await MissAsync()).Should().Be(DoorbellHealth.Missed, "two entries in a row came unannounced");
+
+        async Task<DoorbellHealth> MissAsync()
+        {
+            sut.ReadStarting();
+            await TimeOutAsync(sut, clock, 1.Seconds());
+            return sut.ObserveRead(fromOthers: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_held_doorbell_brings_an_idle_stream_back_to_the_notified_interval()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        await IdleAsync(sut, clock, 1, 2);
+
+        sut.ReadStarting();
+        sut.Ring();
+        await TimeOutAsync(sut, clock, 500.Milliseconds());
+        sut.ReadStarting();
+        sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_signal_that_is_no_doorbell_ends_a_held_wait_at_once(bool losesTheSubscription)
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        sut.Ring();
+        var wait = sut.WaitAsync(CancellationToken.None);
+        await StillWaitingAsync(wait);
+
+        if (losesTheSubscription)
+        {
+            sut.SetNotifyLive(false);
+        }
+        else
+        {
+            sut.Signal();
+        }
+
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task A_signal_behind_a_pending_doorbell_is_not_held_and_the_read_it_causes_answers_it()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        sut.Ring();
+        sut.Signal();
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        sut.ReadStarting();
+        sut.Ring();
+
+        await TimeOutAsync(sut, clock, 500.Milliseconds());
+    }
+
+    [Fact]
+    public async Task A_doorbell_before_the_first_read_or_in_a_retry_wait_is_not_held()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock);
+        sut.Ring();
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        sut.ReadStarting();
+        sut.Ring();
+        await sut.WaitAsync(30.Seconds(), CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        clock.TimersCreated.Should().Be(0, "a wait that holds a doorbell sets a timer");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_doorbell_is_held_no_longer_than_the_poll_interval_where_that_is_the_wait(bool shortened)
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, live: shortened);
+        for (var i = 0; shortened && i < 2; i++)
+        {
+            await TimeOutAsync(sut, clock, 1.Seconds());
+            sut.ObserveRead(fromOthers: true);
+        }
+
+        sut.Shortened.Should().Be(shortened);
+        sut.ReadStarting();
+        sut.Ring();
+
+        await TimeOutAsync(sut, clock, 100.Milliseconds());
+    }
+
+    [Fact]
+    public async Task A_cancelled_held_wait_throws_at_once()
+    {
+        using var sut = NewSpaced(NewClock());
+        using var cts = new CancellationTokenSource();
+        sut.ReadStarting();
+        sut.Ring();
+        var wait = sut.WaitAsync(cts.Token);
+        await StillWaitingAsync(wait);
+
+        await cts.CancelAsync();
+
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+        thrown.CancellationToken.Should().Be(cts.Token);
+    }
+
+    [Fact]
+    public async Task A_disposed_waiter_holds_nothing()
+    {
+        var clock = NewClock();
+        var sut = NewSpaced(clock);
+        sut.ReadStarting();
+        sut.Ring();
+        sut.Dispose();
+
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        clock.TimersCreated.Should().Be(0, "a wait that holds a doorbell sets a timer");
+    }
+
     private static ManualTimeProvider NewClock() => new(DateTimeOffset.UnixEpoch);
+
+    /// <summary>Polls at 100 ms, 1 s while live and up to 5 s when idle, with 500 ms as the least time between two reads.</summary>
+    private static SignalingFetchWaiter NewSpaced(ManualTimeProvider clock, bool live = true) => NewSpaced(clock, 500.Milliseconds(), live);
+
+    private static SignalingFetchWaiter NewSpaced(ManualTimeProvider clock, TimeSpan? minReadInterval, bool live = true)
+    {
+        var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds(), minReadInterval);
+        sut.SetNotifyLive(live);
+        return sut;
+    }
 
     /// <summary>Runs one idle wait of each of <paramref name="seconds"/>: the wait times out and its read finds no entry of another node.</summary>
     private static async Task IdleAsync(SignalingFetchWaiter sut, ManualTimeProvider clock, params int[] seconds)

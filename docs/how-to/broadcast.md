@@ -131,6 +131,7 @@ See [reference/settings.md](../reference/settings.md) for the full set. The tabl
 | `PollInterval` | `250 ms` | Yes | `XREADGROUP` cadence while the doorbell is not live. |
 | `NotifiedPollInterval` | `1 s`, or `PollInterval` when that is set | Yes | `XREADGROUP` cadence while the doorbell subscription is live; must be at least `PollInterval`. |
 | `IdlePollInterval` | `5 s` when the live cadence is longer than `PollInterval`, otherwise the live cadence | Yes | Longest `XREADGROUP` wait on a stream that stays idle while the doorbell subscription is live. The wait doubles from `NotifiedPollInterval` up to this value, and a doorbell or an entry of another node brings it back. At or below `NotifiedPollInterval` it keeps one cadence. The wait stays within half of `Redis:FormatNegotiation:LivenessWindow`. |
+| `MinReadInterval` | `null` | Yes | Least time between two reads of the stream that a doorbell causes; `null` or zero reads at once. See [Read spacing](#read-spacing-minreadinterval). |
 | `RedisStreamKeyStrategy` | `null` | Yes | Code-only `IRedisStreamKeyStrategy`. |
 | `ConsumerCapacity` | `2048` | Yes | Bounded channel capacity. |
 | `FullMode` | `Wait` | Yes | `BoundedChannelFullMode` for backpressure. |
@@ -314,6 +315,20 @@ At zero the first ring goes out at once, and the rings that arrive while a doorb
 
 Raise it only for a topic with a steady stream of writes where a few milliseconds of staleness is acceptable. There, 5 ms sends far fewer doorbells and uses less CPU on every node. Set it per topic in `Topics[]` so the caches that must stay at zero keep it.
 
+### Read spacing (`MinReadInterval`)
+
+> [!IMPORTANT]
+> Leave `MinReadInterval` unset for any cache where a stale entry is wrong. With a value, this node keeps serving the old value for up to that long after another node's write.
+
+A node reads a stream after each doorbell of another node. With many nodes, many streams and steady writes, these reads can load the Redis server far more than the writes do. `MinReadInterval` sets the least time from the start of one read of a stream to the start of the next. A doorbell that arrives sooner is not lost: the read runs when the time has passed, once, however many doorbells arrived. A doorbell that arrives later is answered at once. At 200 ms, for example, a node reads each busy stream about 5 times a second at most.
+
+- It works on the reading node. `NotifyMinInterval` works on the writing node, and each writer spaces only its own doorbells, so many writers still wake a reader often.
+- It delays only the reads a doorbell causes, and adds none. Without a doorbell the waits stay as described above.
+- These reads do not wait for it: the read after a full batch (`PollBatchSize`), the first read, a retry after a failure, the read after a reconnect or after the doorbell subscription is lost or taken again, and the read this node makes so that a trim does not reach its own entries.
+- It is at most the live cadence: `NotifiedPollInterval`, or 1 s when neither that nor `PollInterval` is set. An app that sets only `PollInterval`, or counts as having set it, can use at most `PollInterval`. A larger value is refused at startup or when the topic is made.
+- While the reader waits at `PollInterval`, because the doorbell is not live or does not deliver, a doorbell is held for at most `PollInterval`.
+- Keep `MaxLength` well above the number of entries all nodes write in that time. Otherwise a trim can remove entries before this node reads them, and it then reports missed events.
+
 ### Channel naming
 
 By default the notify channel name is the stream's Redis key joined with `NotifyChannelName` (default `"notify"`) using `CacheOptions.Separator`. The separator and the name suffix are lowercased at construction time; the stream key itself is not modified by the channel strategy (its casing is controlled by the key strategy). For example, if the stream key is `app:st:topicA` and the separator is `:`, the channel is `app:st:topicA:notify`. Override the channel entirely by assigning a custom `IRedisChannelStrategy` to `NotifyChannelStrategy` (code-only; `IRedisChannelStrategy` instances are not JSON-bindable).
@@ -335,6 +350,7 @@ Stream keys that contain `{`/`}` but do not form a valid non-empty hash tag (e.g
 | --- | --- | --- |
 | `NotifyEnabled` | `true` | `false` polls only. |
 | `NotifyMinInterval` | zero | Least time between two doorbells, at most 1 s. Keep zero where a stale entry is wrong. |
+| `MinReadInterval` | `null` | Least time between two reads that a doorbell causes, at most the live cadence. Leave it unset where a stale entry is wrong. |
 | `NotifyChannelStrategy` | `null` | Code-only `IRedisChannelStrategy` override. When `null`, channel = stream key joined with `NotifyChannelName` via `CacheOptions.Separator`. |
 | `NotifyChannelName` | `"notify"` | Suffix appended to the stream's Redis key by the default strategy. Empty/whitespace falls back to `"notify"`. Ignored when `NotifyChannelStrategy` is set. |
 | `NotifyShardedPubSub` | `false` | When `true`, uses sharded Pub/Sub (`SPUBLISH`/`SSUBSCRIBE`; requires Redis 7.0+). Ignored when `NotifyChannelStrategy` is set. |

@@ -46,6 +46,9 @@ public class RedisStreamsTopicOptions
     /// <summary>Longest poll wait on a stream that stays idle while the doorbell subscription is live. <c>null</c> is 5 s when the live cadence is longer than <see cref="PollInterval"/>, and no back-off when the two are equal. Each wait that ends with no doorbell and no entry of another node doubles the next one, from <see cref="NotifiedPollInterval"/> up to this value; a doorbell or an entry of another node brings the wait back to <see cref="NotifiedPollInterval"/>. A value at or below <see cref="NotifiedPollInterval"/> keeps one cadence. The wait never exceeds half of <c>RedisCacheOptions.FormatNegotiation.LivenessWindow</c>, so the node list keeps seeing the reader.</summary>
     public TimeSpan? IdlePollInterval { get; set; }
 
+    /// <summary>The least time from the start of one read of the stream to the next read that a doorbell causes; <c>null</c> or zero reads at once. The doorbells that arrive sooner cause one read when the time has passed. A read that returns a full batch is followed at once. At most <see cref="NotifiedPollInterval"/>, or its default when unset. Keep it unset where a stale entry is wrong, such as permissions: this node can serve the old value for up to that long.</summary>
+    public TimeSpan? MinReadInterval { get; set; }
+
     public IRedisStreamKeyStrategy? RedisStreamKeyStrategy { get; set; }
 
     public int ConsumerCapacity { get; set; } = 2048;
@@ -145,6 +148,7 @@ public class RedisStreamsTopicOptions
         FieldName                    = FieldName,
         NotifiedPollInterval         = NotifiedPollInterval,
         IdlePollInterval             = IdlePollInterval,
+        MinReadInterval              = MinReadInterval,
         RedisStreamKeyStrategy       = RedisStreamKeyStrategy,
         ConsumerCapacity             = ConsumerCapacity,
         FullMode                     = FullMode,

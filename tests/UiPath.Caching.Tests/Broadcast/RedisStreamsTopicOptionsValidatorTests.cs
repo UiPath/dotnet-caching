@@ -252,6 +252,52 @@ public class RedisStreamsTopicOptionsValidatorTests
         topic.EffectiveNotifiedPollInterval.Should().Be(TimeSpan.FromMilliseconds(liveMilliseconds), "a PollInterval set globally or for the topic counts as set");
     }
 
+    [Theory]
+    [InlineData(null, null, -1, false)]
+    [InlineData(null, null, 0, true)]
+    [InlineData(null, null, 1000, true)]
+    [InlineData(null, null, 1001, false)]
+    [InlineData(100, null, 100, true)]
+    [InlineData(100, null, 101, false)]
+    [InlineData(100, 2000, 2000, true)]
+    [InlineData(100, 2000, 2001, false)]
+    public void The_least_time_between_reads_is_from_zero_to_the_live_cadence(int? poll, int? notified, int milliseconds, bool valid)
+    {
+        var options = new RedisStreamsTopicOptions { NotifiedPollInterval = notified?.Milliseconds(), MinReadInterval = milliseconds.Milliseconds() };
+        if (poll is { } set)
+        {
+            options.PollInterval = set.Milliseconds();
+        }
+
+        var result = Validate(options);
+
+        result.Succeeded.Should().Be(valid);
+        if (!valid)
+        {
+            result.FailureMessage.Should().Contain("MinReadInterval must be");
+        }
+    }
+
+    [Fact]
+    public void A_topic_takes_the_least_time_between_reads_of_the_app_unless_it_sets_its_own()
+    {
+        var registry = new PerTopicOptionsRegistry<RedisStreamsTopicOptions>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Topics:0:Name"] = "orders",
+                ["Topics:0:MinReadInterval"] = "00:00:00.200",
+                ["Topics:1:Name"] = "users",
+                ["Topics:1:MaxLength"] = "10",
+            })
+            .Build()
+            .GetSection("Topics"));
+        var app = new RedisStreamsTopicOptions { MinReadInterval = TimeSpan.FromMilliseconds(500) };
+
+        new RedisStreamsTopicOptions().MinReadInterval.Should().BeNull();
+        registry.Resolve(new TopicKey("orders"), app.Clone)!.MinReadInterval.Should().Be(TimeSpan.FromMilliseconds(200));
+        registry.Resolve(new TopicKey("users"), app.Clone)!.MinReadInterval.Should().Be(TimeSpan.FromMilliseconds(500));
+    }
+
     [Fact]
     public void AddRedisStreams_refuses_an_invalid_notified_interval()
     {

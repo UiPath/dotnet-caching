@@ -88,6 +88,7 @@ public class RedisStreamsShardedFallbackTests : IAsyncLifetime
         _fixture.Inject<ILogger<RedisStreamsTopic<ICacheEvent>>>(new RecordedLogger<RedisStreamsTopic<ICacheEvent>>(_recorded, () => _changes.Writer.TryWrite(true)));
         _options = _fixture.Create<RedisStreamsTopicOptions>();
         _options.NotifiedPollInterval = null;
+        _options.MinReadInterval = null;
         _options.NotifyEnabled = true;
         _options.NotifyShardedPubSub = true;
         _options.NotifyChannelStrategy = null;

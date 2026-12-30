@@ -25,7 +25,7 @@ internal sealed class RedisStreamsTopicOptionsValidator : IValidateOptions<Redis
         }
         if (options.NotifiedPollInterval is not { } notified)
         {
-            return ValidateOptionsResult.Success;
+            return ValidateMinReadInterval(options);
         }
         if (notified <= TimeSpan.Zero)
         {
@@ -39,7 +39,7 @@ internal sealed class RedisStreamsTopicOptionsValidator : IValidateOptions<Redis
         {
             return ValidateOptionsResult.Fail($"{nameof(RedisStreamsTopicOptions.NotifiedPollInterval)} must be greater than or equal to {nameof(RedisStreamsTopicOptions.PollInterval)}.");
         }
-        return ValidateOptionsResult.Success;
+        return ValidateMinReadInterval(options);
     }
 
     internal static void ThrowIfInvalid(RedisStreamsTopicOptions options)
@@ -50,4 +50,10 @@ internal sealed class RedisStreamsTopicOptionsValidator : IValidateOptions<Redis
             throw new OptionsValidationException(nameof(RedisStreamsTopicOptions), typeof(RedisStreamsTopicOptions), result.Failures);
         }
     }
+
+    // Checked last: the limit is an interval that is valid by then.
+    private static ValidateOptionsResult ValidateMinReadInterval(RedisStreamsTopicOptions options) =>
+        options.MinReadInterval is { } least && (least < TimeSpan.Zero || least > options.EffectiveNotifiedPollInterval)
+            ? ValidateOptionsResult.Fail($"{nameof(RedisStreamsTopicOptions.MinReadInterval)} must be between zero and {nameof(RedisStreamsTopicOptions.NotifiedPollInterval)}, which is {options.EffectiveNotifiedPollInterval} here.")
+            : ValidateOptionsResult.Success;
 }
