@@ -49,6 +49,23 @@ public sealed class StageDriverScanViewTests(TwoServerFixture fixture)
         (await run.Kit.StateAsync()).Should().Match<StateRecord>(state => state.Durable && state.State == "S1" && state.Direction == "rev");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_node_list_that_changed_while_only_the_generations_were_read_puts_the_way_back_off(bool changes)
+    {
+        await using var run = await RunAsync(fixture, MoverPasses.Forward);
+        run.ScanLasts(tick => run.Disturb(joined: false, tick == 2));
+        await run.StepUntilScannedAsync();
+        run.Probe.Calls.Should().BeEmpty();
+        run.KeptLasts(tick => run.Disturb(joined: true, changes && tick == 2));
+
+        await run.StepUntilKeptAsync();
+
+        run.Probe.Prefenced.Should().ContainSingle();
+        (await run.Kit.StateAsync()).State.Should().Be(changes ? "S4" : "S1", "the step plans again on what it saw during the reads");
+    }
+
     [Fact]
     public async Task A_scan_before_an_exit_that_outlasts_an_advert_does_not_start_the_stable_time_over()
     {
@@ -133,19 +150,12 @@ public sealed class StageDriverScanViewTests(TwoServerFixture fixture)
         // Every scan takes longer than an advert lives, and the first ones end with no pair.
         public void ScanLasts(Action<int>? during = null, int failed = 0) => probe.PrefenceLasts = async number =>
         {
-            for (var tick = 1; tick <= Ticks; tick++)
-            {
-                during?.Invoke(tick);
-
-                // The step waits for the scan, looks at the node lists once the clock moved, and waits again.
-                await TimeSteps.ArmedAsync(kit.Kit.Time);
-                var created = kit.Kit.Time.TimersCreated;
-                kit.Kit.Time.Advance(Tick);
-                await kit.Kit.Time.WaitForTimersAsync(created + 1);
-            }
-
+            await LastAsync(during);
             probe.Prefence = number > failed ? Pair : null;
         };
+
+        // The generation reads that let the scan stand take as long.
+        public void KeptLasts(Action<int> during) => probe.KeptLasts = () => LastAsync(during);
 
         public void Disturb(bool joined, bool now)
         {
@@ -165,6 +175,8 @@ public sealed class StageDriverScanViewTests(TwoServerFixture fixture)
 
         public Task<int> StepUntilScannedAsync() => StepUntilAsync(() => probe.Prefenced.Count > 0);
 
+        public Task<int> StepUntilKeptAsync() => StepUntilAsync(() => probe.Kept > 0);
+
         public Task<int> StepUntilRunAsync() => StepUntilAsync(() => probe.Calls.Count > 0);
 
         public async Task<TimeSpan> StableAsync() => gates.ObserveDestination(kit.Group, await kit.Fleet.ReadAsync(TestContext.Current.CancellationToken));
@@ -173,6 +185,20 @@ public sealed class StageDriverScanViewTests(TwoServerFixture fixture)
         {
             await kit.DisposeAsync();
             await two.DisposeAsync();
+        }
+
+        private async Task LastAsync(Action<int>? during)
+        {
+            for (var tick = 1; tick <= Ticks; tick++)
+            {
+                during?.Invoke(tick);
+
+                // The step waits for the reads, looks at the node lists once the clock moved, and waits again.
+                await TimeSteps.ArmedAsync(kit.Kit.Time);
+                var created = kit.Kit.Time.TimersCreated;
+                kit.Kit.Time.Advance(Tick);
+                await kit.Kit.Time.WaitForTimersAsync(created + 1);
+            }
         }
 
         private async Task<int> StepUntilAsync(Func<bool> reached)

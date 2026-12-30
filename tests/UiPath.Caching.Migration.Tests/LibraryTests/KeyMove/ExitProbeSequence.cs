@@ -43,6 +43,12 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     /// <summary>What the probe's exit witness scan waits for, given its number from 1, for a scan that lasts while the driver goes on.</summary>
     public Func<int, Task>? PrefenceLasts { get; set; }
 
+    /// <summary>How often the probe gave back what an earlier scan found.</summary>
+    public int Kept { get; private set; }
+
+    /// <summary>What the generation reads wait for that let an earlier scan stand.</summary>
+    public Func<Task>? KeptLasts { get; set; }
+
     /// <summary>Clears the pending sweep field of the Off state with this id; the sweep reports it ran under one generation when set.</summary>
     public Func<string, Task>? ClearSweep { get; set; }
 
@@ -83,6 +89,8 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     {
         if (kept is { } known && known.Pair == (Prefence ?? LostUnder))
         {
+            Kept++;
+            await (KeptLasts?.Invoke() ?? Task.CompletedTask);
             return kept;
         }
 

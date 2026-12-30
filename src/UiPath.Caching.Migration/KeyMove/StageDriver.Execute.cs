@@ -513,6 +513,7 @@ internal sealed partial class StageDriver
     // With many keys the scan takes longer than an advert lives. Two reads of a node list that far apart do not show that it stayed the same, so the step reads the lists on until the scan ends.
     // The gate of a close judges how long both node lists have shown its flag, in a history of its own, so that one goes on too.
     // A failover since the last clean scan of the state makes its pair useless for good, so then the keys are scanned again here and not behind closed writes.
+    // Reads of the generations alone can take that long as well, and what the step saw meanwhile asks for a new plan just as after a scan.
     private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, InstanceMoveGateInput? gate, GroupMemory memory, CancellationToken cancellationToken)
     {
         var known = memory.ExitPrefence is { } last && last.Identity == state.Identity ? memory.ExitPrefence : null;
@@ -520,8 +521,10 @@ internal sealed partial class StageDriver
 
         // The scan ends with the token too, so a stopped driver leaves none behind.
         var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken, kept);
+        var looked = false;
         while (!await PendingRecheck.EndAsync(scan, options.AdvertFresh / 3, time, CancellationToken.None).ConfigureAwait(false))
         {
+            looked = true;
             try
             {
                 await (gate is null ? Task.CompletedTask : PendingRecheck.ObserveViewsAsync(gate, group, cancellationToken)).ConfigureAwait(false);
@@ -540,7 +543,7 @@ internal sealed partial class StageDriver
 
         // A lost write stays lost until the settle, and a scan of it on every attempt would outlast the evidence of the gate each time. A write in flight can look lost once, so the second scan decides.
         memory.ExitPrefence = (state.Identity, found, found.Clean || known?.Found == found);
-        return (kept != found, found.CleanPair);
+        return (looked || kept != found, found.CleanPair);
     }
 
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
