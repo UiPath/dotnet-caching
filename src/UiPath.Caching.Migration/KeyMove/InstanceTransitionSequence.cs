@@ -182,7 +182,7 @@ internal sealed partial class InstanceTransitionSequence(
         Detail: episode.GateFailures.Count == 0 ? GateBlockedDetail : $"{GateBlockedDetail}: {string.Join(',', episode.GateFailures)}",
         NeedsGateEvidence: true)
     {
-        RetriesAtOnce = episode.GateFailures.Count == 0 ? ranOut : PendingRecheck.LacksOnlyScans(episode.GateFailures),
+        RetriesAtOnce = episode.GateFailures.Count == 0 ? ranOut : PendingRecheck.ComesByItself(episode.GateFailures),
     };
 
     private static TransitionResult AdminRequired() =>

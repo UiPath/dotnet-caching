@@ -40,9 +40,13 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(KeyMoveGateIds.StartNodeList, "stale:n2", false)]
-    [InlineData(KeyMoveGateIds.CloseInventory, InstanceInventoryCache.Pending, true)]
-    public async Task A_renewal_the_gate_refuses_leaves_the_state_pending_and_is_not_asked_again(string gate, string reason, bool retriesAtOnce)
+    [InlineData(new[] { "stale:n2" }, false)]
+    [InlineData(new[] { InstanceInventoryCache.Pending }, true)]
+    [InlineData(new[] { InstanceMoveGates.EvidenceExpired }, true)]
+    [InlineData(new[] { InstanceInventoryCache.Pending, InstanceMoveGates.EvidenceExpired }, true)]
+    [InlineData(new[] { InstanceInventoryCache.Pending, "stale:n2" }, false)]
+    [InlineData(new[] { InstanceMoveGates.EvidenceExpired, "stale:n2" }, false)]
+    public async Task A_renewal_the_gate_refuses_leaves_the_state_pending_and_is_not_asked_again(string[] reasons, bool retriesAtOnce)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (prior, target) = await SeedAsync(kit, KeyMoveStates.Off, KeyMoveStates.Preparing, 0);
@@ -51,12 +55,12 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
         var result = await RunAsync(kit, prior, target, 3, Spending(kit), (_, _) =>
         {
             checks++;
-            return new InstanceGateDecision([new GateFailure(gate, reason)]);
+            return new InstanceGateDecision([.. reasons.Select(reason => new GateFailure("instance.gate", reason))]);
         });
 
         result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence);
-        result.RetriesAtOnce.Should().Be(retriesAtOnce, "only a scan ends by itself");
-        result.Detail.Should().Contain(reason);
+        result.RetriesAtOnce.Should().Be(retriesAtOnce, "a scan ends by itself, and evidence that ran out is read again");
+        result.Detail.Should().ContainAll(reasons);
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && !state.Durable);
         checks.Should().Be(1);
     }

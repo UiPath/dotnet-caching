@@ -2,9 +2,10 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal static partial class InstanceMoveGates
 {
+    internal const string EvidenceExpired = "gate_evidence_expired";
+
     private const string OwnEntryMissing = "own_entry_missing";
     private const string ScopeMismatch = "gate_scope_mismatch";
-    private const string EvidenceExpired = "gate_evidence_expired";
     private const string CanaryUnbound = "missing_or_unbound_canary_evidence";
     private const string CanaryExpired = "canary_evidence_expired";
 
