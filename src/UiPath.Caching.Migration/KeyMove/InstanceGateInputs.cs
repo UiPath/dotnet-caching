@@ -46,6 +46,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         {
             Settings = gates.Settings,
             OtherCaches = OtherCachesOf(group),
+            OwnNode = gates.OwnNode,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
             AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) ?? PrefixFleetRefusal(gates.Settings, group, start.Fresh) : null,
             LeftoverFleetRefusal = fresh ? LeftoverFleetRefusalOf(gates.Settings, start.Fresh) : null,

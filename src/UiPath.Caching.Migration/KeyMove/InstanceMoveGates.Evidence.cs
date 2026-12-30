@@ -123,12 +123,23 @@ internal static partial class InstanceMoveGates
     private static bool SameFlags(IReadOnlyList<NodeAdvert> before, NodeAdvert[] now, string group) =>
         before.Count == now.Length && now.All(node => node.FlagOf(group) is { } flag && before.FirstOrDefault(previous => previous.Node == node.Node)?.FlagOf(group) == flag);
 
+    // The lease of a leader does not depend on its entry, so it could start a move no other process can tell it leads. Its next refresh writes the entry again.
+    // A pending start is past that: its state is there to be read, and the group refuses writes until a leader completes it.
+    private static void CheckOwnEntry(InstanceMoveGateInput input, StepInput current, string label, GateWindow window, List<GateFailure> failures)
+    {
+        if (window.Pending is null && input.OwnNode is { } own && current.Advertised.All(node => node.Node != own))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, $"{label}:{OwnEntryMissing}"));
+        }
+    }
+
     private static void CheckStartView(InstanceMoveGateInput input, StageDriverOptions options, ViewReading? sample, StateRecord? authoritative, RecordSide role, DateTimeOffset now, GateWindow window, List<GateFailure> failures)
     {
         if (CurrentView(input, options, sample, authoritative, role, now, window, failures) is { } current)
         {
             var label = SideCapabilities.Label(role);
             failures.AddRange(StartGates.Readiness(current, options, sidesOnInstances: true, side: label));
+            CheckOwnEntry(input, current, label, window, failures);
 
             // The views are read after the inventories and a fresh node may have joined or restarted since the first look, so the caps are compared here as well, whichever side shows the difference.
             if (input.CompareLeftoverCaps && window.Pending is null && InstanceGateInputs.LeftoverFleetRefusalOf(input.Settings, current.Fresh) is { } disagreement && !failures.Contains(disagreement))

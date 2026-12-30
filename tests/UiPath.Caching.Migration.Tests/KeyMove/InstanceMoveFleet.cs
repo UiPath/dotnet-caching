@@ -464,6 +464,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await LeaderNode.StepDriverAsync(Moving, Ct);
     }
 
+    /// <summary>Removes the leader's entry from the node list of both instances, as a server that lost it does; its next write brings it back.</summary>
+    public async Task LoseLeaderEntryAsync()
+    {
+        var field = Leader.Advertiser!.Field;
+        await Leader.Advertiser.Mirror!.RemoveAsync(field, Ct);
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        (await dst.GetDatabase().HashDeleteAsync((_options.SharedPrefix ? SourcePrefix : string.Empty) + NodeList, field)).Should().BeTrue();
+    }
+
     /// <summary>Each node reads the state without acknowledging it, so its gate stays where it was.</summary>
     public async Task ReadStateAsync()
     {

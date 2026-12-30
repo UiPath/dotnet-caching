@@ -1226,6 +1226,7 @@ public static partial class RouterServiceCollectionExtensions
         builder.InstanceMove is not null && gateSettings is not null && setup?.SourceStore is { } source && streams is not null
             ? new InstanceHostGates(new RouterAdvertSource(source) { ShowsStarting = true }, source.Key.ToString(), gateSettings, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
+                OwnNode = setup.NodeId + RouterAdvertisement.FieldSuffix,
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
                 RouterAckName = name => RedisCutoverStore.IsAckRecordName(setup.Scope, name),

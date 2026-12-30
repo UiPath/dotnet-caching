@@ -19,6 +19,9 @@ internal sealed record InstanceMoveGateInput(
     /// <summary>The caches of <see cref="OtherGroups"/>. Only one of these can take a key for another group.</summary>
     public IReadOnlySet<string> OtherCaches { get; init; } = new HashSet<string>();
 
+    /// <summary>The name of this node's own entry in the node list of each instance; the start is refused while it is missing from one.</summary>
+    public string? OwnNode { get; init; }
+
     /// <summary>The first operator-allowed key a cache could own or scan, or a library name, which refuses the start; null when every allowed key is one the move can never select.</summary>
     public GateFailure? AllowedKeyRefusal { get; init; }
 
