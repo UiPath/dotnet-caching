@@ -44,20 +44,23 @@ internal static partial class SideProbe
     {
         for (var attempt = 1; ; attempt++)
         {
-            // A command of an earlier try can still run on the server, so each try has keys of its own.
+            // A command of an earlier try can still run on the server, so no try shares keys with another check.
             var suffix = $":{attempt}";
-            RedisKey[] own = attempt == 1 ? keys : [.. keys.Take(ScriptKeyCount).Select(key => key.Append(suffix))];
+            RedisKey[] own = [.. keys.Take(ScriptKeyCount).Select(key => key.Append(suffix))];
             try
             {
-                var scripts = await ScriptsAsync(database, server, own[..ScriptKeyCount], denied).ConfigureAwait(false);
+                var scripts = await ScriptsAsync(database, server, own, denied).ConfigureAwait(false);
                 await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
-                var atomic = scripts && canDelete && await ScriptAtomicAsync(database, peer, server, own[..ScriptKeyCount], denied).ConfigureAwait(false);
-                await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
+                var atomic = scripts && canDelete && await ScriptAtomicAsync(database, peer, server, own, denied).ConfigureAwait(false);
                 return (scripts, atomic);
             }
             catch (Exception ex) when (attempt < ScriptTries && Unanswered(ex))
             {
                 await peer.PauseAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                // After the pause, when a late command of this try has most likely run.
                 await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
             }
         }
@@ -105,19 +108,20 @@ internal static partial class SideProbe
 
     private static async Task<bool> ScriptAtomicAsync(IDatabase database, ProbePeer probePeer, IServer server, RedisKey[] keys, List<string> denied)
     {
+        // A server that says no has answered, so it needs no second connection.
+        if (!probePeer.Available || await LuaTransactionModeAsync(server).ConfigureAwait(false) == false)
+        {
+            return false;
+        }
+
         var peer = await probePeer.DatabaseAsync().ConfigureAwait(false);
-        if (peer is null || ReferenceEquals(database.Multiplexer, peer.Multiplexer))
+        if (ReferenceEquals(database.Multiplexer, peer.Multiplexer))
         {
             return false;
         }
 
         try
         {
-            if (await LuaTransactionModeAsync(server).ConfigureAwait(false) == false)
-            {
-                return false;
-            }
-
             for (var round = 0; round < 8; round++)
             {
                 await database.KeyDeleteAsync(keys, CommandFlags.DemandMaster).ConfigureAwait(false);
@@ -201,15 +205,19 @@ internal static partial class SideProbe
 
         public TimeProvider Clock => clock;
 
-        /// <summary>Null when there is no second client to ask with; throws when its connection does not open.</summary>
-        public async Task<IDatabase?> DatabaseAsync()
+        /// <summary>Whether there is a second client to ask with; opens nothing.</summary>
+        public bool Available => given is not null || (options is not null && ConnectorKeyPrefix.TryRead(database, out _));
+
+        /// <summary>Call only when <see cref="Available"/>; throws when its connection does not open.</summary>
+        public async Task<IDatabase> DatabaseAsync()
         {
-            if (given is not null || options is null || !ConnectorKeyPrefix.TryRead(database, out var prefix))
+            if (given is not null)
             {
                 return given;
             }
 
-            _connection ??= await OpenProbePeerAsync(options, clock, cancellationToken).ConfigureAwait(false);
+            _ = ConnectorKeyPrefix.TryRead(database, out var prefix);
+            _connection ??= await OpenProbePeerAsync(options!, clock, cancellationToken).ConfigureAwait(false);
             var raw = _connection.GetDatabase(database.Database);
             return prefix.Length == 0 ? raw : raw.WithKeyPrefix(prefix);
         }

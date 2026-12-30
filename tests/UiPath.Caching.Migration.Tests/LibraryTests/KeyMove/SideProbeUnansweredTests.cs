@@ -1,5 +1,6 @@
 using System.Net;
 using StackExchange.Redis;
+using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -105,6 +106,70 @@ public sealed class SideProbeUnansweredTests
         await stop.CancelAsync();
 
         await FluentActions.Awaiting(() => probing).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task No_try_shares_a_key_with_another_check()
+    {
+        var (source, peer) = Sides(() => Reply(1));
+
+        await ProbeAsync(source, peer);
+
+        // The first deletion is the preflight, which names every key of the other checks.
+        peer.WrittenKeys.Should().NotBeEmpty().And.NotIntersectWith(source.Deletions[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_keys_of_the_last_try_are_deleted_when_the_probe_gives_up_or_stops(bool stopped)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        FakeSide? source = null;
+        var deletions = 0;
+        (source, var peer) = Sides(() =>
+        {
+            deletions = source!.Deletions.Count;
+            return Task.FromException<RedisResult>(Fault("timeout"));
+        });
+
+        var probing = SideProbe.ProbeAsync(source.Database, "move:", "move:*", timeProvider: _clock, competingDatabase: peer.Database, cancellationToken: stop.Token);
+        await _clock.WhenTimersCreatedAsync(0);
+        _clock.Advance(Pause);
+        await _clock.WhenTimersCreatedAsync(1);
+        if (stopped)
+        {
+            await stop.CancelAsync();
+            await FluentActions.Awaiting(() => probing).Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            _clock.Advance(Pause);
+            await FluentActions.Awaiting(() => probing).Should().ThrowAsync<RedisTimeoutException>();
+        }
+
+        source.Deletions.Skip(deletions).SelectMany(static keys => keys).Should().Contain(peer.WrittenKeys.TakeLast(3));
+    }
+
+    [Fact]
+    public async Task A_server_with_transactional_Lua_off_is_answered_without_a_second_connection()
+    {
+        var source = new FakeSide(new FakePrimary(new DnsEndPoint("redis", 6379)) { LuaTransactionMode = "no" });
+        var options = ConfigurationOptions.Parse("127.0.0.1:1");
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        options.BeforeSocketConnect = (_, _, _) =>
+        {
+            connecting.TrySetResult();
+            throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "peer connect failed", null, CommandStatus.WaitingToBeSent);
+        };
+
+        // A prefixed view is one the probe can open a second connection for.
+        var probing = SideProbe.ProbeAsync(source.Database.WithKeyPrefix("app:"), "move:", "move:*", timeProvider: _clock, peerOptions: options, cancellationToken: Ct);
+
+        (await Task.WhenAny(connecting.Task, probing).WaitAsync(Ct)).Should().BeSameAs(probing, "the server has already answered");
+        var caps = await probing;
+        caps.Scripts.Should().BeFalse();
+        caps.Masters.Single().Scripts.Should().BeTrue();
     }
 
     private static (FakeSide Source, FakeSide Peer) Sides(Func<Task<RedisResult>> script)
