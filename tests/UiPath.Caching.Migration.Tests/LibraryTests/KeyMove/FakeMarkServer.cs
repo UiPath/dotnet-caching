@@ -45,16 +45,19 @@ internal sealed class FakeMarkServer
         {
             (nameof(IDatabase.IdentifyEndpointAsync), _) => Answer("OWNER", () => Owner),
             (nameof(IDatabase.ScriptEvaluateAsync), _) => Answer("ROUTED", () => RedisResult.Create([(RedisValue)("m" + new string('0', 32)), "1", 0])),
-            (nameof(IDatabase.ExecuteAsync), ["ECHO", ICollection<object> echoed, _]) => Task.FromResult(RedisResult.Create((RedisValue)(Prefix + echoed.Single()))),
+            (nameof(IDatabase.ExecuteAsync), ["ECHO", ICollection<object> echoed, _]) => EchoAsync(echoed.Single()),
             (nameof(IDatabase.HashGetAsync), _) => Answer("LOOK", () => (RedisValue)_mark.GetValueOrDefault("t")),
             _ => InterceptingProxy.Proceed,
         });
         Mark = new MarkRecord(marked, "lib:mg:mark");
+        Proof = new MarkProof(marked, "lib:mg:mark");
     }
 
     public IServer Server { get; }
 
     public MarkRecord Mark { get; }
+
+    public MarkProof Proof { get; }
 
     public string RunId { get; set; }
 
@@ -73,6 +76,9 @@ internal sealed class FakeMarkServer
 
     /// <summary>What each command waits for before its answer.</summary>
     public Task Held { get; set; } = Task.CompletedTask;
+
+    /// <summary>What the answer to the read of the connection's prefix waits for.</summary>
+    public Task PrefixHeld { get; set; } = Task.CompletedTask;
 
     public List<string> Commands { get; } = [];
 
@@ -105,6 +111,12 @@ internal sealed class FakeMarkServer
         var server = Substitute.For<IServer>();
         server.EndPoint.Returns(endpoint);
         return server;
+    }
+
+    private async Task<RedisResult> EchoAsync(object echoed)
+    {
+        await PrefixHeld;
+        return RedisResult.Create((RedisValue)(Prefix + echoed));
     }
 
     private async Task<T> Answer<T>(string command, Func<T> answer)

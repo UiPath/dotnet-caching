@@ -18,6 +18,12 @@ internal sealed class MarkProof(IDatabase database, RedisKey mark)
     {
         try
         {
+            // The first raise of a connection waits until its prefix is known, and a read sent meanwhile would run before the raise.
+            if (!await CanCloseAsync().ConfigureAwait(false))
+            {
+                return null;
+            }
+
             // The reads follow the raise on the same connection, so the server runs them after it.
             var raising = _record.RaiseHeldAsync(server, sent.RunId, sent.ReplicationId, CancellationToken.None);
             var reads = Reads.Send(server, roleDenied);
