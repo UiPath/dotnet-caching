@@ -42,8 +42,11 @@ internal static partial class SideProbe
     /// <summary>Whether the server runs the checked script, and as a single step. Only its answer decides: a try with none is made again after a pause, and the last one throws.</summary>
     private static async Task<(bool Scripts, bool Atomic)> AskScriptsAsync(IDatabase database, ProbePeer peer, IServer server, RedisKey[] keys, bool canDelete, List<string> denied, List<EndPoint> uncleaned)
     {
-        for (var attempt = 1; ; attempt++)
+        var attempt = 0;
+        while (true)
         {
+            attempt++;
+
             // A command of an earlier try can still run on the server, so no try shares keys with another check.
             var suffix = $":{attempt}";
             RedisKey[] own = [.. keys.Take(ScriptKeyCount).Select(key => key.Append(suffix))];
