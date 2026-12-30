@@ -33,6 +33,46 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_kept_scan_runs_again_after_a_failover_so_the_checkpoint_reads_no_key(bool marked, bool failedOver)
+    {
+        await using var kit = await CopiedAsync(marked);
+        var copied = (await kit.ReadStateAsync())!;
+        await WriteBothAsync(kit.Placement.Witnesses(kit.Generations, kit.Time), kit, copied.Id, kit.LibraryPrefix + "kept");
+        var kept = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        if (failedOver)
+        {
+            kit.ChangeServer(RecordSide.Src);
+        }
+
+        var samples = 0;
+        kit.BeforeScript = (_, script) => samples += script == MoveScripts.SampleWitnessScript ? 1 : 0;
+
+        var scan = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, kept);
+
+        samples.Should().Be(failedOver ? 2 : 0, "one key on both sides");
+        scan.Should().NotBeNull();
+        samples = 0;
+        (await BackAsync(kit, copied, scan)).Outcome.Should().Be(TransitionOutcome.Completed);
+        samples.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_kept_scan_stands_while_a_server_does_not_answer()
+    {
+        await using var kit = await CopiedAsync(marked: false);
+        var copied = (await kit.ReadStateAsync())!;
+        var kept = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        kit.Generations.Unknown(RecordSide.Src, true);
+
+        (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct, kept)).Should().Be(kept, "the checkpoint compares it with the generations of its own time");
+        (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct)).Should().BeNull();
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(false, false)]
     [InlineData(true, true)]

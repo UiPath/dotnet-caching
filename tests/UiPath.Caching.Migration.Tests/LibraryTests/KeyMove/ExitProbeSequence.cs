@@ -19,7 +19,7 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
 
     public TransitionResult? Abandon { get; set; }
 
-    /// <summary>The pair the probe's exit witness scan returns.</summary>
+    /// <summary>The pair the probe's exit witness scan returns, and the one its servers show.</summary>
     public GenerationPair? Prefence { get; set; }
 
     /// <summary>The identity of each state the driver scanned before an exit, in order.</summary>
@@ -76,8 +76,13 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         return inner.ResumeAsync(group, sequence, cancellationToken);
     }
 
-    public async Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken)
+    public async Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken, GenerationPair? kept = null)
     {
+        if (kept is not null && kept == Prefence)
+        {
+            return kept;
+        }
+
         Prefenced.Add(copied.Identity);
         DuringPrefence?.Invoke();
         if (PrefenceLasts is { } lasts)

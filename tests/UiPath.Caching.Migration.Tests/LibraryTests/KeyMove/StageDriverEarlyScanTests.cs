@@ -57,6 +57,32 @@ public class StageDriverEarlyScanTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).Should().Match<StateRecord>(state => state.Durable && state.Id == copied.Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_way_back_that_was_put_off_scans_again_only_after_a_failover(bool failedOver)
+    {
+        var (kit, probe, copied) = await CopiedAsync();
+        await using var _ = kit;
+        var now = failedOver ? Pair with { Dst = new ServerGeneration("new-run", "new-replication") } : Pair;
+        probe.Prefence = Pair;
+        probe.DuringPrefence = () => kit.Fleet.All(n => n.Fl = 4);
+        for (var step = 0; step < 20 && probe.Prefenced.Count == 0; step++)
+        {
+            await kit.StepAsync(Ten);
+        }
+
+        probe.Calls.Should().BeEmpty();
+        probe.DuringPrefence = null;
+        probe.Prefence = now;
+        kit.Fleet.All(n => n.Fl = 2);
+
+        await kit.StepUntilAsync("S1", "rev", advance: Ten);
+
+        probe.Prefenced.Should().Equal(failedOver ? [copied.Identity, copied.Identity] : [copied.Identity]);
+        probe.Scans.Should().Equal(now);
+    }
+
     private async Task<(DriverKit Kit, ExitProbeSequence Probe, StateRecord Copied)> CopiedAsync()
     {
         ExitProbeSequence? probe = null;

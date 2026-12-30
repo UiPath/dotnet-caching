@@ -13,11 +13,18 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; the generation pair of a clean, bracketed pass, else null.</summary>
-    internal async Task<GenerationPair?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken)
+    /// <remarks>A clean pass from before, <paramref name="kept"/>, stands for this one until a server shows another generation. The caller compares it with the generations of its own write anyway.</remarks>
+    internal async Task<GenerationPair?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken, GenerationPair? kept = null)
     {
         try
         {
-            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
+            var now = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
+            if (kept is not null && (now is null || now == kept))
+            {
+                return kept;
+            }
+
+            return now is { } before &&
                 await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false) == ExitScan.Clean &&
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
                     ? before

@@ -79,6 +79,27 @@ public class StageDriverExitTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task An_exit_step_scans_the_witnesses_again_after_a_failover()
+    {
+        ExitProbeSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, wrapSequence: inner => probe = new ExitProbeSequence(inner));
+        var copied = await ToCopiedAsync(kit);
+        var pair = new GenerationPair(new ServerGeneration("src-run", "src-replication"), new ServerGeneration("dst-run", "dst-replication"));
+        var failedOver = pair with { Src = new ServerGeneration("new-run", "new-replication") };
+        probe!.Prefence = pair;
+        probe.Publication = new TransitionResult(TransitionOutcome.ExitNotPublished, Detail: "not published");
+        probe.Calls.Clear();
+
+        await StepUntilCalledAsync(kit, probe, "publish");
+        probe.Calls.Clear();
+        probe.Prefence = failedOver;
+        await StepUntilCalledAsync(kit, probe, "publish");
+
+        probe.Prefenced.Should().Equal(copied.Identity, copied.Identity);
+        probe.PublishedPrefences.Should().Equal(pair, failedOver);
+    }
+
+    [Fact]
     public async Task An_exit_scan_without_a_pair_runs_again_on_the_next_attempt()
     {
         ExitProbeSequence? probe = null;

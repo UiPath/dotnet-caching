@@ -478,15 +478,9 @@ internal sealed partial class StageDriver
             return (false, null);
         }
 
-        if (memory.ExitPrefence is { } known && known.Identity == state.Identity)
-        {
-            return (false, known.Pair);
-        }
-
         // One read that failed among many keys is no reason to scan them all behind closed writes.
-        var pair = await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false)
-            ?? await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false);
-        return (true, pair);
+        var (ran, pair) = await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false);
+        return pair is null ? (true, (await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false)).Pair) : (ran, pair);
     }
 
     // The exit's witness scan grows with the key count and would spend the gate approval, so it runs before the approval, once per Copied identity.
@@ -498,20 +492,18 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        if (memory.ExitPrefence is { } known && known.Identity == state.Identity)
-        {
-            return known.Pair;
-        }
-
         // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
-        return await ScanKeysAsync(exits, group, state, memory, cancellationToken).ConfigureAwait(false);
+        return (await ScanKeysAsync(exits, group, state, memory, cancellationToken).ConfigureAwait(false)).Pair;
     }
 
     // With many keys the scan takes longer than an advert lives. Two reads of a node list that far apart do not show that it stayed the same, so the step reads the lists on until the scan ends.
-    private async Task<GenerationPair?> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    // A failover since the last clean scan of the state makes its pair useless for good, so then the keys are scanned again here and not behind closed writes.
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
+        GenerationPair? kept = memory.ExitPrefence is { } known && known.Identity == state.Identity ? known.Pair : null;
+
         // The scan ends with the token too, so a stopped driver leaves none behind.
-        var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken);
+        var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken, kept);
         while (!await PendingRecheck.EndAsync(scan, options.AdvertFresh / 3, time, CancellationToken.None).ConfigureAwait(false))
         {
             try
@@ -530,7 +522,7 @@ internal sealed partial class StageDriver
             memory.ExitPrefence = (state.Identity, clean);
         }
 
-        return pair;
+        return (kept is null || pair != kept, pair);
     }
 
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.

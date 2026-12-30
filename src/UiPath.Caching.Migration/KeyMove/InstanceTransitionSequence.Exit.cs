@@ -21,8 +21,8 @@ internal sealed partial class InstanceTransitionSequence
     private static readonly TimeSpan ExitFenceReserve = TimeSpan.FromMilliseconds(500);
 
     /// <summary>Runs the witness scan the exit settle may skip; the caller runs it before the gate approval, since the scan grows with the key count.</summary>
-    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken) =>
-        placement.Witnesses(generations, time).ExitPrefenceAsync(group, copied.Id, cancellationToken);
+    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken, GenerationPair? kept = null) =>
+        placement.Witnesses(generations, time).ExitPrefenceAsync(group, copied.Id, cancellationToken, kept);
 
     /// <summary>Checks the gate, fences the Src and then the Dst, and publishes the exit with its settle record; it never enters, commits or completes the exit.</summary>
     /// <remarks>The settle skips its own scan only when both fences carry the generation pair of a clean <paramref name="prefence"/> scan.</remarks>
