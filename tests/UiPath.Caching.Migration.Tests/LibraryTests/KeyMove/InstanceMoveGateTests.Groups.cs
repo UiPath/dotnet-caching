@@ -37,6 +37,94 @@ public sealed partial class InstanceMoveGateTests
         (await InstanceMoveGates.CloseInventoryAsync(input, Ct)).Should().Equal(new GateFailure(KeyMoveGateIds.CloseInventory, reason));
     }
 
+    [Theory]
+    [InlineData("done_and_swept", false)]
+    [InlineData("done_and_swept", true)]
+    [InlineData("enabled_only", false)]
+    public async Task A_start_or_a_copy_passes_on_a_destination_that_holds_the_keys_and_records_of_another_registered_group(string peer, bool copy)
+    {
+        var state = peer == "enabled_only" ? PlannerKit.State() : PlannerKit.State(KeyMoveStates.Done, swept: "id10");
+        var destination = PeerDestination(peer == "enabled_only" ? 0 : 5);
+        var (copying, target) = CopyCase();
+
+        var failures = copy
+            ? (await InstanceMoveGates.BeforeCopyAsync(BesidePeer(copying, destination, state), PlannerKit.Defaults, Ct, target)).Failures
+            : await CheckAsync(BesidePeer(Ready(), destination, state));
+
+        failures.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("own_key", "standard_keys:1")]
+    [InlineData("own_unknown_control", "standard_keys:1")]
+    [InlineData("transfer_record", "standard_keys:1")]
+    [InlineData("checkpoint", "standard_keys:1")]
+    [InlineData("lock", "standard_keys:1")]
+    [InlineData("foreign_key", "standard_keys:1")]
+    [InlineData("unregistered_cache", "standard_keys:1")]
+    [InlineData("unregistered_slot_control", "standard_keys:1")]
+    [InlineData("unregistered_control", "standard_keys:1")]
+    [InlineData("key_with_no_owner", "unowned_standard_keys")]
+    public async Task A_start_beside_a_finished_group_still_refuses_what_is_not_that_groups(string condition, string reason)
+    {
+        var finished = PeerDestination(5);
+        InstanceInventory With(InstanceKeyClass kind) =>
+            finished with { Classes = finished.Classes.Append(new(kind, finished.Classes.GetValueOrDefault(kind) + 1)).GroupBy(entry => entry.Key).ToDictionary(entry => entry.Key, entry => entry.Last().Value) };
+        var destination = condition switch
+        {
+            "own_key" => finished with { Movable = 6, Residue = new Dictionary<string, long> { ["a"] = 1, [PeerCache] = 5 } },
+            "own_unknown_control" => With(InstanceKeyClass.Control) with { TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6, [Group] = 1 } },
+            "transfer_record" => finished with { TransferRecords = 1 },
+            "checkpoint" => With(InstanceKeyClass.Control) with { CheckpointsByGroup = new Dictionary<string, long> { [Peer] = 1 } },
+            "lock" => With(InstanceKeyClass.Lock),
+            "foreign_key" => With(InstanceKeyClass.ForeignSource),
+            "unregistered_cache" => finished with { Movable = 6, Residue = new Dictionary<string, long> { [PeerCache] = 5, ["c"] = 1 } },
+            "unregistered_slot_control" => With(InstanceKeyClass.SlotControl) with { SlotControlsByGroup = new Dictionary<string, long> { [Peer] = 2, ["gone"] = 1 } },
+            "unregistered_control" => With(InstanceKeyClass.Control) with { TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6, ["gone"] = 1 } },
+            "key_with_no_owner" => finished with { Invalid = 1 },
+            _ => throw new ArgumentOutOfRangeException(nameof(condition)),
+        };
+
+        var failures = await CheckAsync(BesidePeer(Ready(), destination, PlannerKit.State(KeyMoveStates.Done, swept: "id10")));
+
+        failures.Should().Equal(new GateFailure("instance.destination_empty", reason));
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Done)]
+    [InlineData(KeyMoveStates.Copied)]
+    public async Task A_start_waits_for_another_group_whose_sweep_is_not_stored(string stage)
+    {
+        var failures = await CheckAsync(BesidePeer(Ready(), PeerDestination(5), PlannerKit.State(stage)));
+
+        failures.Should().Equal(new GateFailure("instance.other_groups", Peer));
+    }
+
+    // The keys, the slot controls and the control records a group has on the destination.
+    private static InstanceInventory PeerDestination(long keys) => Inventory(movable: keys, groups: [Peer]) with
+    {
+        Residue = new Dictionary<string, long> { [PeerCache] = keys },
+        Classes = Classes((InstanceKeyClass.Data, keys), (InstanceKeyClass.SlotControl, 2), (InstanceKeyClass.Control, 6)),
+        SlotControlsByGroup = new Dictionary<string, long> { [Peer] = 2 },
+        AdmissionControlsByGroup = new Dictionary<string, long> { [Peer] = 4 },
+        TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6 },
+    };
+
+    private static InstanceMoveGateInput BesidePeer(InstanceMoveGateInput input, InstanceInventory destination, StateRecord peer)
+    {
+        var read = input.Destination.ReadState;
+        return input with
+        {
+            OtherGroups = [Peer],
+            OtherCaches = new HashSet<string> { PeerCache },
+            Destination = input.Destination with
+            {
+                Inventory = (_, _, _) => Task.FromResult((destination, false)),
+                ReadState = (group, cancellationToken) => group == Peer ? Task.FromResult<StateRecord?>(peer) : read(group, cancellationToken),
+            },
+        };
+    }
+
     private static InstanceMoveGateInput Closing(InstanceInventory source)
     {
         var input = WithSource(Ready(), source);

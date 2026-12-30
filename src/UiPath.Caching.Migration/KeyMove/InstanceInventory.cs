@@ -32,6 +32,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public IReadOnlyDictionary<string, long> AdmissionControlsByGroup { get; init; } = new Dictionary<string, long>();
 
+    /// <summary>The control records whose hash tag is the name of a group, its admission controls included.</summary>
+    public IReadOnlyDictionary<string, long> TaggedControlsByGroup { get; init; } = new Dictionary<string, long>();
+
     /// <summary>The records of a group's witness checkpoint on a destination, among the control and transfer records.</summary>
     public IReadOnlyDictionary<string, long> CheckpointsByGroup { get; init; } = new Dictionary<string, long>();
 

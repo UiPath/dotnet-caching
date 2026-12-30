@@ -202,6 +202,21 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
+    /// <summary>The group in the hash tag of a move's control record, or null. The tag of a witness or durability record is a slot's, which can read like a group's name, so such a record has none.</summary>
+    public static string? TagGroup(string library, string logical)
+    {
+        var prefix = library + MoveKeyNames.Keyspace + ":{";
+        var close = logical.StartsWith(prefix, StringComparison.Ordinal) ? logical.IndexOf("}:", prefix.Length, StringComparison.Ordinal) : -1;
+        if (close < 0)
+        {
+            return null;
+        }
+
+        var record = logical.AsSpan(close + 2);
+        var group = logical[prefix.Length..close];
+        return !record.StartsWith("witness", StringComparison.Ordinal) && !record.StartsWith("durable:", StringComparison.Ordinal) && ClaimGrammar.ValidGroup(group) ? group : null;
+    }
+
     /// <summary>The group whose witness checkpoint on the destination the key belongs to, or null.</summary>
     public static string? DestinationCheckpointGroup(string library, string logical)
     {

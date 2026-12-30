@@ -104,6 +104,47 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Theory]
+    [InlineData("state", "hash")]
+    [InlineData("state:enrollment", "hash")]
+    [InlineData("dry", "hash")]
+    [InlineData("dry:rev", "hash")]
+    [InlineData("allowed", "hash")]
+    [InlineData("lead", "string")]
+    [InlineData("prog", "hash")]
+    public async Task A_control_record_tagged_with_another_registered_group_is_left_out(string record, string type)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"lib:mg:{{other}}:{record}"] = type };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["other"]).Should().BeNull();
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["another"])!.Reason.Should().Be("standard_keys:1", "the group is not registered");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_evidence_of_another_registered_group_still_counts_also_when_its_slot_tag_reads_like_that_group(bool cluster)
+    {
+        const int slot = 5000;
+        var names = new MoveKeyNames(string.Empty, Library, cluster);
+        var other = cluster ? SlotTags.For(slot) : "other";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [names.Control(other, slot).ToString()] = "hash",
+            [names.WitnessIndex(other, slot).ToString()] = "set",
+            [names.WitnessShardKey(other, slot, "checkpoint").ToString()] = "set",
+            [names.WitnessRecords(RecordSide.Dst, other, "lib:c:k").Effect.Tokens.ToString()] = "set",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: [other])!.Reason.Should().Be("standard_keys:3", "only the slot control is left out");
+    }
+
+    [Theory]
     [InlineData("lib:mg:witness:index:g")]
     [InlineData("lib:mg:witness-key:tokens:g")]
     [InlineData("lib:mg:witness:checkpoint")]

@@ -16,7 +16,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 {
     public const string NodeList = "caching:nodes";
     public const string Group = "g1";
+    public const string SecondGroup = "g2";
     public const string CacheName = "items";
+    public const string SecondCacheName = "orders";
     public const string HashCacheName = "fields";
     public const string LocalCacheName = "local";
     public const string FactoryCacheName = "units";
@@ -65,7 +67,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private readonly FleetOptions _options;
     private readonly bool _marked;
     private readonly System.Threading.Channels.Channel<TimeSpan> _stepTimers = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
-    private int _flag = Off;
+    private readonly ConcurrentDictionary<string, int> _flags = new(StringComparer.Ordinal);
     private RedisKey[] _filler = [];
     private string _sourceEndpoint = string.Empty;
     private string _destinationEndpoint = string.Empty;
@@ -90,6 +92,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ManualTimeProvider Clock { get; }
 
+    /// <summary>The group the calls of the fleet move and read; the other one keeps its stage and flag.</summary>
+    public string Moving { get; set; } = Group;
+
     /// <summary>How long the cache named <see cref="LocalCacheName"/> keeps a local copy; zero when the fleet has none.</summary>
     public TimeSpan LocalCap => _options.LocalCap;
 
@@ -112,13 +117,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private string[] Groups => _options.TwoGroups ? [Group, SecondGroup] : [Group];
+
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
 
     private string User => "ime" + _id;
 
-    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false) => new(
-        new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
-        libraryPrefix => MoveCache(name, libraryPrefix, durable, noOrigin));
+    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false, string group = Group) => new(
+        new RouterCacheRegistration<Item> { Name = name, Group = group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
+        libraryPrefix => MoveCache(name, libraryPrefix, durable, noOrigin, group));
 
     public static async Task ClearNodeListAsync(string endpoint)
     {
@@ -226,8 +233,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
             if (fleet._options.Enable)
             {
-                (await fleet.EnableAsync()).Code.Should().Be(MoveScripts.StateCreated, fleet.Diagnostics());
-                await fleet.RecordClosedFormatMoveAsync();
+                foreach (var group in fleet.Groups.Reverse())
+                {
+                    fleet.Moving = group;
+                    (await fleet.EnableAsync()).Code.Should().Be(MoveScripts.StateCreated, fleet.Diagnostics());
+                    await fleet.RecordClosedFormatMoveAsync();
+                }
             }
 
             return fleet;
@@ -244,7 +255,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         // The first state is written under a lease of its own, so no node may hold the group's lease then.
         await ReleaseLeaseAsync();
-        var result = await LeaderNode.Runtime!.Store.EnableInstanceMoveAsync(Group, Ct);
+        var result = await LeaderNode.Runtime!.Store.EnableInstanceMoveAsync(Moving, Ct);
         await ApplyAsync();
         return result;
     }
@@ -253,7 +264,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task RecordClosedFormatMoveAsync()
     {
         var (db, key) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
-        await db.HashSetAsync(key, FormatMoveField + Group, $"{ClaimGrammar.Closed}|{Guid.NewGuid():N}|rt|1:{KeyMoveStates.Done}");
+        await db.HashSetAsync(key, FormatMoveField + Moving, $"{ClaimGrammar.Closed}|{Guid.NewGuid():N}|rt|1:{KeyMoveStates.Done}");
     }
 
     /// <summary>Leaves the group's earlier format move on the source as it ends: its state under no prefix, its claim field and its control record.</summary>
@@ -264,15 +275,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var stateId = move.StateId ?? id;
         await using var src = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
         await src.GetDatabase().WithKeyPrefix(SourcePrefix).HashSetAsync(
-            new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group),
+            new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving),
             [
                 new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Ep, 3), new(StateFields.Id, stateId),
                 new(StateFields.Durable, "1"), new(StateFields.NPop, 0), new(StateFields.Swept, move.Swept ? stateId : string.Empty), new(StateFields.Claim, token),
             ]);
         var placement = LeaderNode.InstanceParts!.Placement;
         var (db, claim) = placement.Claim(RecordSide.Src);
-        await db.HashSetAsync(claim, FormatMoveField + Group, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
-        var (_, control) = placement.Control(RecordSide.Src, Group)[0];
+        await db.HashSetAsync(claim, FormatMoveField + Moving, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
+        var (_, control) = placement.Control(RecordSide.Src, Moving)[0];
         await db.HashSetAsync(control, [new(StateFields.Ep, 3), new(StateFields.Id, id), new(StateFields.State, move.ControlState), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, 0)]);
     }
 
@@ -326,10 +337,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public IHashCache<Item> HashCache(int node) => _nodes[node].GetHash<Item>(HashCacheName);
 
     /// <summary>The state <paramref name="node"/> acts under.</summary>
-    public StateRecord? Followed(int node) => _nodes[node].KeyMove!.Monitor.FollowedState(Group);
+    public StateRecord? Followed(int node) => _nodes[node].KeyMove!.Monitor.FollowedState(Moving);
 
     /// <summary>What <paramref name="node"/> writes the caches of the move with.</summary>
-    public InstanceWriter WriterOf(int node) => _nodes[node].Library!.InstanceMoves!(Group)!.Writer;
+    public InstanceWriter WriterOf(int node) => _nodes[node].Library!.InstanceMoves!(Moving)!.Writer;
 
     /// <summary>Moves the clock at the pace of a server's until <paramref name="work"/> ends, for writes that wait on the clock for a state.</summary>
     public async Task WithRunningClockAsync(Task work)
@@ -389,19 +400,16 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return (byte[]?)await dst.GetDatabase().StringGetAsync(FactoryCacheKey(key));
     }
 
-    public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
+    public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Moving, Ct);
 
     public async Task<StateRecord> StateAsync() =>
-        await LeaderNode.Runtime!.Store.ReadAsync(Group, Ct) ?? throw new InvalidOperationException("The state record is absent.");
+        await LeaderNode.Runtime!.Store.ReadAsync(Moving, Ct) ?? throw new InvalidOperationException("The state record is absent.");
 
     /// <summary>Sets the stage flag every node reads, and has each node read it.</summary>
     public async Task SetFlagAsync(int stage)
     {
-        Volatile.Write(ref _flag, stage);
-        foreach (var node in _nodes)
-        {
-            await node.KeyMove!.Stages.StepAsync(Group, Ct);
-        }
+        _flags[Moving] = stage;
+        await ReadFlagsAsync();
 
         await ApplyAsync();
     }
@@ -409,14 +417,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>One step of the leader's driver after every node applied the state and wrote its entry.</summary>
     public async Task<StepOutcome?> StepAsync()
     {
-        foreach (var node in _nodes)
-        {
-            await node.KeyMove!.Stages.StepAsync(Group, Ct);
-        }
+        await ReadFlagsAsync();
 
         await ApplyAsync();
         await LeadAsync();
-        var step = await LeaderNode.StepDriverAsync(Group, Ct);
+        var step = await LeaderNode.StepDriverAsync(Moving, Ct);
         await ApplyAsync();
         return step;
     }
@@ -424,13 +429,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>Steps the leader's driver once, without the nodes reading the state it wrote.</summary>
     public async Task StepLeaderAsync()
     {
-        foreach (var node in _nodes)
-        {
-            await node.KeyMove!.Stages.StepAsync(Group, Ct);
-        }
+        await ReadFlagsAsync();
 
         await LeadAsync();
-        await LeaderNode.StepDriverAsync(Group, Ct);
+        await LeaderNode.StepDriverAsync(Moving, Ct);
     }
 
     /// <summary>Each node reads the state without acknowledging it, so its gate stays where it was.</summary>
@@ -438,7 +440,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         foreach (var node in _nodes)
         {
-            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
+            await node.KeyMove!.Monitor.StepAsync(Moving, Ct);
         }
     }
 
@@ -449,7 +451,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task StoreDurableAsync(bool durable)
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        await dst.GetDatabase().HashSetAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group), StateFields.Durable, durable ? "1" : "0");
+        await dst.GetDatabase().HashSetAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving), StateFields.Durable, durable ? "1" : "0");
     }
 
     /// <summary>Stores a pending form of the next state, as a transition writes it before its control records commit; returns the record it replaced. <paramref name="previousId"/> defaults to the stored identity.</summary>
@@ -457,7 +459,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         var state = await StateAsync();
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving);
         var held = await dst.GetDatabase().HashGetAllAsync(key);
         await dst.GetDatabase().HashSetAsync(key,
         [
@@ -471,7 +473,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public (IDatabase Db, RedisKey Key) ControlRecord(RecordSide side)
     {
         var placement = LeaderNode.InstanceParts!.Placement;
-        return (placement.Claim(side).Db, placement.Control(side, Group).Should().ContainSingle().Which.Key);
+        return (placement.Claim(side).Db, placement.Control(side, Moving).Should().ContainSingle().Which.Key);
     }
 
     /// <summary>Has each node give the leader lease up, so that any of them can take it.</summary>
@@ -479,7 +481,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         foreach (var node in _nodes)
         {
-            await node.KeyMove!.ReleaseLeaseAsync(Group);
+            await node.KeyMove!.ReleaseLeaseAsync(Moving);
         }
     }
 
@@ -487,20 +489,20 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task DropStateAsync()
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        (await dst.GetDatabase().KeyDeleteAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group))).Should().BeTrue();
+        (await dst.GetDatabase().KeyDeleteAsync(new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving))).Should().BeTrue();
     }
 
     /// <summary>The state record as it stands, for <see cref="RestoreStateAsync"/>.</summary>
     public async Task<HashEntry[]> CopyStateAsync()
     {
-        var (destination, key) = LeaderNode.InstanceParts!.Placement.State(Group);
+        var (destination, key) = LeaderNode.InstanceParts!.Placement.State(Moving);
         return await destination.HashGetAllAsync(key);
     }
 
     public async Task RestoreStateAsync(HashEntry[] held)
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving);
         await dst.GetDatabase().KeyDeleteAsync(key);
         await dst.GetDatabase().HashSetAsync(key, held);
     }
@@ -508,10 +510,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>Each node reads the state and acknowledges it.</summary>
     public async Task ApplyAsync()
     {
-        foreach (var node in _nodes)
+        foreach (var (node, group) in _nodes.SelectMany(_ => Groups, (node, group) => (node, group)))
         {
-            await node.KeyMove!.Monitor.StepAsync(Group, Ct);
-            node.KeyMove.StepAcknowledgement(Group);
+            await node.KeyMove!.Monitor.StepAsync(group, Ct);
+            node.KeyMove.StepAcknowledgement(group);
         }
 
         foreach (var node in _nodes)
@@ -526,9 +528,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
         var placement = LeaderNode.InstanceParts!.Placement;
-        var destination = placement.Control(RecordSide.Dst, Group).Should().ContainSingle().Which.Key;
-        var source = placement.Control(RecordSide.Src, Group).Should().ContainSingle().Which.Key.Prepend(SourcePrefix);
-        var stateKey = placement.State(Group).Key;
+        var destination = placement.Control(RecordSide.Dst, Moving).Should().ContainSingle().Which.Key;
+        var source = placement.Control(RecordSide.Src, Moving).Should().ContainSingle().Which.Key.Prepend(SourcePrefix);
+        var stateKey = placement.State(Moving).Key;
         StateRecord? stuck = null;
 
         void Look()
@@ -672,7 +674,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var seen = new List<string>();
         for (var i = 0; i < steps; i++)
         {
-            var step = await LeaderNode.StepMoverAsync(Group, Ct);
+            var step = await LeaderNode.StepMoverAsync(Moving, Ct);
             seen.Add($"{step?.Kind}{step?.Ended}");
             if (step?.Kind == kind)
             {
@@ -685,7 +687,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>One upkeep pass of the leader, which closes the claim of a swept move. The leader's own loop runs beside it.</summary>
-    public Task StepUpkeepAsync() => LeaderNode.StepUpkeepAsync(Group, Ct);
+    public Task StepUpkeepAsync() => LeaderNode.StepUpkeepAsync(Moving, Ct);
 
     /// <summary>Steps the leader's driver and mover until the sweep marker is stored. The mover's own loop runs beside them and can store it too.</summary>
     public async Task StepUntilSweptAsync(int steps = 60)
@@ -694,7 +696,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         for (var i = 0; i < steps && state.Swept != state.Id; i++)
         {
             await StepUntilAsync(_ => true);
-            while (InstanceGroupMover.GoesOnAtOnce(await LeaderNode.StepMoverAsync(Group, Ct)))
+            while (InstanceGroupMover.GoesOnAtOnce(await LeaderNode.StepMoverAsync(Moving, Ct)))
             {
                 // The next page of the pass.
             }
@@ -722,7 +724,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             for (var i = 0; i < steps; i++)
             {
-                var step = LeaderNode.StepMoverAsync(Group, Ct);
+                var step = LeaderNode.StepMoverAsync(Moving, Ct);
                 while (await Task.WhenAny(timer, step) == timer)
                 {
                     waits.Add(await timer);
@@ -794,7 +796,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var prev = StateRecord.FormatPrev(done.State, done.Direction, done.NPop, done.Ep, done.Id);
         var at = Clock.GetUtcNow().ToUnixTimeMilliseconds();
         var target = new StateTarget(KeyMoveStates.Off, "none", 0, done.Ep + 1, MoveScripts.NewNonce(), prev, at, Clear: [StateFields.Fg, StateFields.Rg]);
-        var flip = await LeaderNode.Sequence!.RunAsync(Group, StateExpectation.Holding(done.Ep, done.Id, 1), target, new SequenceOptions(HoldsLease: () => true, Fence: LeaderNode.FenceOf(Group)), Ct);
+        var flip = await LeaderNode.Sequence!.RunAsync(Moving, StateExpectation.Holding(done.Ep, done.Id, 1), target, new SequenceOptions(HoldsLease: () => true, Fence: LeaderNode.FenceOf(Moving)), Ct);
         flip.Outcome.Should().Be(TransitionOutcome.Completed, Diagnostics());
     }
 
@@ -815,7 +817,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         var (source, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
         var (destination, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
-        return [(await source.HashGetAsync(sourceKey, "im:" + Group)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Group)).ToString()];
+        return [(await source.HashGetAsync(sourceKey, "im:" + Moving)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Moving)).ToString()];
     }
 
     /// <summary>Writes the group's instance claim on the source and its mirror on the destination, or deletes the one that is null.</summary>
@@ -823,8 +825,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         var (src, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
         var (dst, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
-        await PutAsync(src, sourceKey, "im:" + Group, source);
-        await PutAsync(dst, destinationKey, "imd:" + Group, mirror);
+        await PutAsync(src, sourceKey, "im:" + Moving, source);
+        await PutAsync(dst, destinationKey, "imd:" + Moving, mirror);
 
         static Task PutAsync(IDatabase database, RedisKey key, string field, string? value) =>
             value is null ? database.HashDeleteAsync(key, field) : database.HashSetAsync(key, field, value);
@@ -848,7 +850,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         var scripts = new MoveScripts(_options.SharedPrefix ? dst.GetDatabase().WithKeyPrefix(SourcePrefix) : dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
-        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
+        var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Moving);
         (await scripts.FieldsAsync(key, id, [(field, value)], [])).Should().Be(MoveScripts.Written);
     }
 
@@ -945,7 +947,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
     public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
     {
-        var stream = Leader.InstanceStreams!.KeysOf(Group)[0];
+        var stream = Leader.InstanceStreams!.KeysOf(Moving)[0];
         await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
         var database = mux.GetDatabase();
         await database.StreamCreateConsumerGroupAsync(SourcePrefix + stream, consumerGroup, "0-0", createStream: false);
@@ -969,13 +971,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Dst!);
     }
 
-    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false, bool noOrigin = false) => new()
+    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false, bool noOrigin = false, string group = Group) => new()
     {
         Durable = durable,
         NoOrigin = noOrigin,
         AcceptRefill = noOrigin,
         Name = name,
-        Group = Group,
+        Group = group,
         InPlacePattern = name + ":*",
         ParseInPlaceKey = key => key,
         StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
@@ -1104,18 +1106,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
+    private async Task ReadFlagsAsync()
+    {
+        foreach (var (node, group) in _nodes.SelectMany(_ => Groups, (node, group) => (node, group)))
+        {
+            await node.KeyMove!.Stages.StepAsync(group, Ct);
+        }
+    }
+
     private async Task LeadAsync()
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (await LeaderNode.HoldLeaseAsync(Group))
+            if (await LeaderNode.HoldLeaseAsync(Moving))
             {
                 return;
             }
 
             foreach (var node in _nodes.Skip(1))
             {
-                await node.KeyMove!.ReleaseLeaseAsync(Group);
+                await node.KeyMove!.ReleaseLeaseAsync(Moving);
             }
         }
 
@@ -1130,6 +1140,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
+        if (_options.WithoutBroadcast)
+        {
+            settings[$"{Section}:BroadcastEnabled"] = "false";
+            settings["Caching:BroadcastEnabled"] = "false";
+        }
+
         if (!_options.UnsetReplicaCount)
         {
             settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
@@ -1167,9 +1183,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions
         {
-            Groups = [Group],
+            Groups = Groups,
             Source = await SourceConnectorAsync(),
-            StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _flag))),
+            StageSource = new IntFlagStageSource((group, _, _) => ValueTask.FromResult(_flags.GetValueOrDefault(group, Off))),
             ClockRegressionBound = _options.ClockRegressionBound ?? Bound,
             SlotIndependent = true,
         };
@@ -1203,7 +1219,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
-                .UseInstanceMove(move, moves => WithFactoryCache(WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true))))),
+                .UseInstanceMove(move, moves => WithFactoryCache(WithHashMove(WithMoveCaches(WithGroups(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue)))))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -1232,6 +1248,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private IEnumerable<FleetCache> StringCaches()
     {
         var caches = _options.Caches ?? [StringCache(CacheName)];
+        caches = _options.TwoGroups ? [.. caches, StringCache(SecondCacheName, group: SecondGroup)] : caches;
         return _options.LocalCap > TimeSpan.Zero ? caches.Append(StringCache(LocalCacheName, localCap: _options.LocalCap)) : caches;
     }
 
@@ -1243,6 +1260,16 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
 
         return router;
+    }
+
+    private KeyMoveBuilder WithGroups(KeyMoveBuilder moves)
+    {
+        foreach (var group in Groups)
+        {
+            moves.AddGroup(group, listed: true);
+        }
+
+        return moves;
     }
 
     private KeyMoveBuilder WithMoveCaches(KeyMoveBuilder moves)
@@ -1347,7 +1374,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         public int Nodes { get; init; } = 2;
 
-        /// <summary>Whether the fleet sends the first-enable event when it starts.</summary>
+        /// <summary>Adds <see cref="SecondGroup"/> with the cache <see cref="SecondCacheName"/>.</summary>
+        public bool TwoGroups { get; init; }
+
+        /// <summary>Turns the broadcast of both servers off, so no group has a stream.</summary>
+        public bool WithoutBroadcast { get; init; }
+
+        /// <summary>Whether the fleet sends the first-enable event of each group when it starts.</summary>
         public bool Enable { get; init; } = true;
 
         /// <summary>The source runs no scripts and no WAIT for this fleet's connections.</summary>
