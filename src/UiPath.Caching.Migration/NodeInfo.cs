@@ -31,17 +31,18 @@ internal sealed record NodeInfo(string Unit, bool IsReplica, long UsedMemory, lo
     {
         string Text(string name) => fields.TryGetValue(name, out var v) && v.Length > 0 ? v : throw new FormatException($"INFO of {unit} has no {name}.");
         long Long(string name) => long.TryParse(Text(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 0 ? n : throw new FormatException($"INFO of {unit} has an unreadable {name}.");
+        long? Reported(string name) => fields.ContainsKey(name) ? Long(name) : null;
         double Double(string name) => double.TryParse(Text(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) && n >= 0 ? n : throw new FormatException($"INFO of {unit} has an unreadable {name}.");
         var offset = isReplica ? "slave_repl_offset" : "master_repl_offset";
         bool? link = isReplica ? string.Equals(Text("master_link_status"), "up", StringComparison.Ordinal) : null;
 
-        // The lag is judged from both offsets, so each is required; the one of a replica whose link is down is not, since that replica reads red on the link alone.
-        long? replOffset = link == false ? OptionalOffset(fields, offset) : Long(offset);
+        // A managed service can leave out the offset or the limit: the lag is then not judged, and there is no ceiling. One that is there but unreadable still throws, except the offset of a replica whose link is down, which reads red on the link alone.
+        long? replOffset = link == false ? OptionalOffset(fields, offset) : Reported(offset);
         return new NodeInfo(
             unit,
             isReplica,
             Long("used_memory"),
-            Long("maxmemory"),
+            Reported("maxmemory") ?? 0,
             Text("maxmemory_policy"),
             Long("evicted_keys"),
             Double("used_cpu_sys") + Double("used_cpu_user"),

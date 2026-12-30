@@ -23,6 +23,11 @@ public sealed class InfoHealthTests(RedisFixture fixture)
 
     private static string ReplicaText => "# Server\r\nredis_version:7.2.4\r\n# Memory\r\nused_memory:1048576\r\nmaxmemory:2097152\r\nmaxmemory_policy:noeviction\r\n# Stats\r\nevicted_keys:12\r\n# Replication\r\nrole:slave\r\nmaster_link_status:down\r\nslave_repl_offset:400\r\n# CPU\r\nused_cpu_sys:1.50\r\nused_cpu_user:2.25\r\n";
 
+    // The two managed services leave fields out: one the replication offset, the other the memory limit.
+    private static string NoOffsetText => "# Server\r\nredis_version:6.0.14\r\n# Memory\r\nused_memory:119344032\r\nmaxmemory:1100000000\r\nmaxmemory_policy:volatile-lru\r\n# Stats\r\nevicted_keys:425419\r\n# Replication\r\nrole:master\r\n# CPU\r\nused_cpu_sys:5447.937500\r\nused_cpu_user:8098.359375\r\n";
+
+    private static string NoLimitText => "# Server\r\nredis_version:7.4.3\r\n# Memory\r\nused_memory:222154480\r\nmaxmemory_policy:volatile-lru\r\n# Stats\r\nevicted_keys:0\r\n# Replication\r\nrole:master\r\nconnected_slaves:1\r\nmaster_repl_offset:0\r\n# CPU\r\nused_cpu_sys:0.00\r\nused_cpu_user:0.00\r\n";
+
     [Fact]
     [Trait(CategoryTrait, IntegrationCategory)]
     public async Task INFO_of_a_real_primary_and_replica_is_parsed_and_the_replication_lag_is_computed()
@@ -65,30 +70,58 @@ public sealed class InfoHealthTests(RedisFixture fixture)
     }
 
     [Fact]
-    public void A_maxmemory_of_zero_is_no_ceiling_only_when_the_field_is_there()
+    public void INFO_of_a_service_that_leaves_a_field_out_is_read()
     {
-        var present = NodeInfo.Parse("u", false, PrimaryText);
-
-        present.MaxMemory.Should().Be(0);
-        new MemoryRules().Evaluate([present with { UsedMemory = long.MaxValue / 2 }], TimeSpan.Zero, new KeyMoveMoverOptions()).Should().BeNull();
-        var absent = () => NodeInfo.Parse("u", false, Without(PrimaryText, "maxmemory"));
-        absent.Should().Throw<FormatException>();
+        NodeInfo.Parse("u", false, NoOffsetText).Should().Be(new NodeInfo("u", false, 119344032, 1100000000, "volatile-lru", 425419, 5447.9375 + 8098.359375, null, null));
+        NodeInfo.Parse("u", false, NoLimitText).Should().Be(new NodeInfo("u", false, 222154480, 0, "volatile-lru", 0, 0, 0, null));
     }
 
     [Theory]
-    [InlineData("used_memory")]
-    [InlineData("maxmemory")]
-    [InlineData("maxmemory_policy")]
-    [InlineData("evicted_keys")]
-    [InlineData("used_cpu_sys")]
-    [InlineData("used_cpu_user")]
-    public void A_primary_INFO_without_a_required_field_throws_and_so_does_one_where_it_cannot_be_read(string field)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_service_that_leaves_a_field_out_does_not_pause_the_mover(bool noOffset)
+    {
+        var rig = new Rig { Read = () => [NodeInfo.Parse("u", false, noOffset ? NoOffsetText : NoLimitText)] };
+        var rate = new AimdMoveRate(rig.Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
+
+        (await rate.PauseReasonAsync("u", Ct)).Should().BeNull();
+        (await rig.Health.GetHealthAsync(Ct)).State.Should().Be(KeyMoveHealthState.Green);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_maxmemory_that_is_zero_or_not_reported_is_no_ceiling(bool reported)
+    {
+        var info = NodeInfo.Parse("u", false, reported ? PrimaryText : Without(PrimaryText, "maxmemory"));
+
+        info.MaxMemory.Should().Be(0);
+        new MemoryRules().Evaluate([info with { UsedMemory = long.MaxValue / 2 }], TimeSpan.Zero, new KeyMoveMoverOptions()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("used_memory", true)]
+    [InlineData("maxmemory", false)]
+    [InlineData("maxmemory_policy", true)]
+    [InlineData("evicted_keys", true)]
+    [InlineData("used_cpu_sys", true)]
+    [InlineData("used_cpu_user", true)]
+    [InlineData("master_repl_offset", false)]
+    public void A_primary_INFO_without_a_required_field_throws_and_so_does_one_where_a_field_cannot_be_read(string field, bool required)
     {
         var missing = () => NodeInfo.Parse("u", false, Without(PrimaryText, field));
         var garbled = () => NodeInfo.Parse("u", false, Garble(PrimaryText, field));
         var empty = () => NodeInfo.Parse("u", false, PrimaryText.Replace(field + ":", field + ":\r\n#", StringComparison.Ordinal));
 
-        missing.Should().Throw<FormatException>().WithMessage("*" + field + "*");
+        if (required)
+        {
+            missing.Should().Throw<FormatException>().WithMessage("*" + field + "*");
+        }
+        else
+        {
+            missing.Should().NotThrow();
+        }
+
         garbled.Should().Throw<FormatException>().WithMessage("*" + field + "*");
         empty.Should().Throw<FormatException>();
     }
@@ -111,7 +144,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task A_missing_replication_offset_on_either_side_reads_red_while_the_link_is_up(bool primaryMissing, bool replicaMissing)
+    public async Task A_replication_offset_that_is_not_reported_on_either_side_leaves_the_lag_unjudged(bool primaryMissing, bool replicaMissing)
     {
         var rig = new Rig();
         var primary = primaryMissing ? Without(PrimaryText, "master_repl_offset") : PrimaryText;
@@ -119,19 +152,20 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         rig.Read = () => [NodeInfo.Parse("u", false, primary), NodeInfo.Parse("u", true, replica, "r1")];
         var rate = new AimdMoveRate(rig.Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), rig.Time, rig.Latency);
 
-        (await rate.PauseReasonAsync("u", Ct)).Should().Be(RedPause, "a lag that cannot be judged is not green");
+        (await rate.PauseReasonAsync("u", Ct)).Should().BeNull();
+        (await rig.Watch.ReadAsync(Ct)).Loads.Single(l => l.IsReplica).LagBytes.Should().BeNull();
     }
 
     [Theory]
     [InlineData("master_repl_offset", false)]
     [InlineData(ReplicaOffsetField, true)]
-    public void A_malformed_replication_offset_throws_and_a_down_replica_may_lack_its_own(string field, bool replica)
+    public void A_malformed_replication_offset_throws_while_the_link_is_up(string field, bool replica)
     {
         var text = replica ? UpReplicaText(100) : PrimaryText;
         var garbled = () => NodeInfo.Parse("u", replica, Garble(text, field), "r1");
 
         garbled.Should().Throw<FormatException>().WithMessage("*" + field + "*");
-        NodeInfo.Parse("u", true, Without(ReplicaText, ReplicaOffsetField), "r1").ReplOffset.Should().BeNull("its link is down, which reads red on its own");
+        NodeInfo.Parse("u", true, Garble(ReplicaText, ReplicaOffsetField), "r1").ReplOffset.Should().BeNull("its link is down, which reads red on its own");
     }
 
     [Theory]

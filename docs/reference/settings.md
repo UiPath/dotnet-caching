@@ -433,7 +433,7 @@ The health limits and move windows bind from the same `KeyMove:Mover` section. E
 | `KeyMove:Mover:MoverP99Window` | `00:01:00` | Positive, at most 1 hour. The age after which a sample leaves the p99, so a pause that stops the samples still ends. |
 | `KeyMove:Mover:TimeoutsAmber` | `1` | 0 or more. Timeouts the mover met since the last health reading at which the health turns amber. |
 | `KeyMove:Mover:TimeoutsRed` | `5` | 0 or more, at least `TimeoutsAmber`. Timeouts at which the health turns red. |
-| `KeyMove:Mover:MemoryCeilingFraction` | `0.95` | Above 0, at most 1. The share of `maxmemory` at which the mover pauses. |
+| `KeyMove:Mover:MemoryCeilingFraction` | `0.95` | Above 0, at most 1. The share of `maxmemory` at which the mover pauses. A server whose `INFO` shows no `maxmemory` has no ceiling. |
 | `KeyMove:Mover:MemoryGrowthWindow` | `00:01:00` | Positive, at most 1 hour, at least twice `EvaluationInterval`. The window of the memory growth rule. |
 | `KeyMove:Mover:MaxMemoryGrowthBytesPerSecond` | `10485760` | Finite. The growth of `used_memory`, in bytes per second, above which the mover pauses. Zero or less turns the rule off. |
 | `KeyMove:Mover:OomBackoff` | `00:05:00` | Positive, at most 1 day. How long every unit of the node stops after an out-of-memory reply to a publish. |
