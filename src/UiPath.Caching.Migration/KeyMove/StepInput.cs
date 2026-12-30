@@ -36,6 +36,9 @@ internal sealed record StepInput(
     /// <summary>The text that goes with <see cref="Conflict"/> when the conflict has a known cause and fix; null for a plain one.</summary>
     public string? ConflictDetail { get; init; }
 
+    /// <summary>Whether an attempt of this leader left the pending transition only for gate evidence it lacked, and no scan of the gate runs any more.</summary>
+    public bool RetriesOwnTransition { get; init; }
+
     /// <summary>Why a side's view cannot count its stable time because it holds other nodes than the planner's read, such as <c>differs_from_dst</c>; null when it holds the same.</summary>
     public string? ViewDiffers { get; init; }
 }

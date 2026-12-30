@@ -338,7 +338,9 @@ internal sealed partial class StageDriver
         }
         else if (LeavesPending(result.Outcome))
         {
-            memory.Seed($"{ep}:{target.Id}", time);
+            var pending = $"{ep}:{target.Id}";
+            memory.Seed(pending, time);
+            memory.LacksEvidence = result.NeedsGateEvidence ? pending : null;
         }
 
         return result;

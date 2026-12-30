@@ -6,13 +6,27 @@ internal sealed partial class StageDriver
     private const string InstanceGatesUnavailable = "instance.gates:unavailable";
     private const string RefillAcceptedAlert = "refill_accepted";
     private const string OlderNodeAlert = "older_node_refuses_writes";
+    private const string EvidenceTooOld = KeyMoveGateIds.TransitionBarrier + ":gate_evidence_too_old";
+    private const int ShortReadings = 3;
+
+    // From the pending state to the durable one, with 15 ms to each server and back.
+    private static readonly TimeSpan AttemptTime = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether a gate decision lets the step go on: a bound transition also needs the approval.</summary>
     internal static bool Accepts(InstanceGateDecision decision, bool bound) => decision.Failures.Count == 0 && (!bound || decision.Approval is not null);
 
     // A gate that only waits for its inventory scans is pending, not refused.
     internal static string GateAlert(InstanceGateDecision decision) =>
-        decision.Failures.Count > 0 && decision.Failures.All(failure => failure.Reason == InstanceInventoryCache.Pending) ? StagePending : InstanceGateRefusedAlert;
+        PendingRecheck.LacksOnlyScans(decision) ? StagePending : InstanceGateRefusedAlert;
+
+    /// <summary>Whether the evidence of an approval outlives an attempt, or at least half of the longest life its adverts and readings allow. A close checks its gate once more past the pending state, so its source scan must still count then.</summary>
+    internal static bool LastsForAttempt(InstanceGateApproval approval, StateTarget target, InstanceMoveGateInput gate, StageDriverOptions options, TimeProvider time)
+    {
+        var longest = options.AdvertFresh < InstanceMoveGates.ReadingMaxAge ? options.AdvertFresh : InstanceMoveGates.ReadingMaxAge;
+        var half = (longest - approval.ClockRegressionBound) / 2;
+        return approval.Outlasts(half < AttemptTime ? half : AttemptTime) &&
+            (target.State != KeyMoveStates.Done || gate.Source.InventorySpan?.Invoke() is not { Ended: { } ended } || time.GetElapsedTime(ended) + AttemptTime < InventoryMoverStatus.ReuseFor);
+    }
 
     // The recheck a leader runs when it resumes a pending transition, followed by a report of what its decision found.
     internal static Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> Reporting(
@@ -23,6 +37,22 @@ internal sealed partial class StageDriver
             report(group, decision);
             return decision;
         };
+
+    // The writes of the group wait from the pending state on, so evidence that would run out within the attempt is read again before that state is written.
+    // With a short advert lifetime a later reading may be no better, so the transition starts after a few of them, and the attempt renews what it lacks.
+    internal bool StartsWithLastingEvidence(string group, StateRecord state, StateTarget target, InstanceMoveGateInput gate, InstanceGateApproval approval)
+    {
+        var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
+        var (identity, readings) = memory.ShortEvidence;
+        if (LastsForAttempt(approval, target, gate, options, time) || (identity == state.Identity && readings >= ShortReadings))
+        {
+            memory.ShortEvidence = default;
+            return true;
+        }
+
+        memory.ShortEvidence = (state.Identity, identity == state.Identity ? readings + 1 : 1);
+        return false;
+    }
 
     // An instance group checks its start before the claim, so no claim is taken while the start is refused, and no node whose claim scripts refuse the instance fields sees one.
     private async Task<bool> InstanceStartAllowedAsync(string group, StateRecord state, StepInput input, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
@@ -47,7 +77,7 @@ internal sealed partial class StageDriver
     // The approval binds the gated transition to the evidence the gate read; any other transition keeps only the recovery gate.
     private async Task<SequenceOptions?> ApproveInstanceAsync(string group, StateRecord state, InstanceMoveGateInput gate, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
     {
-        var recovering = RecoveringWithReports(InstanceMoveGates.WithRecovery(sequence, gate, options));
+        var recovering = RecoveringWithReports(gate, InstanceMoveGates.WithRecovery(sequence, gate, options));
         var check = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name switch
         {
             "X1" => InstanceMoveGates.BeforeStartAsync(gate, options, cancellationToken, target),
@@ -62,6 +92,12 @@ internal sealed partial class StageDriver
         }
 
         var decision = await check.ConfigureAwait(false);
+        if (Accepts(decision, bound: true) && !StartsWithLastingEvidence(group, state, target, gate, decision.Approval!))
+        {
+            await RecordGateAsync(group, state, StagePending, EvidenceTooOld).ConfigureAwait(false);
+            return null;
+        }
+
         return await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false) ? decision.Bind(recovering) : null;
     }
 
@@ -91,11 +127,19 @@ internal sealed partial class StageDriver
         IsInstanceGroup(group) && services.Gates is { } gates ? await gates.ForAsync(input, cancellationToken).ConfigureAwait(false) : null;
 
     private async Task<SequenceOptions> RecoveringAsync(string group, SequenceOptions sequence, StepInput input, CancellationToken cancellationToken) =>
-        await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false) is { } gate ? RecoveringWithReports(InstanceMoveGates.WithRecovery(sequence, gate, options)) : sequence;
+        await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false) is { } gate ? RecoveringWithReports(gate, InstanceMoveGates.WithRecovery(sequence, gate, options)) : sequence;
 
     // A leader that resumes a pending transition reads the gates again, and what that read finds of leftovers is told as every other decision is.
-    private SequenceOptions RecoveringWithReports(SequenceOptions recovering) =>
-        recovering with { RecheckInstanceGate = Reporting(recovering.RecheckInstanceGate!, (decided, decision) => ReportLeftovers(decided, decision, bound: true)) };
+    private SequenceOptions RecoveringWithReports(InstanceMoveGateInput gate, SequenceOptions recovering)
+    {
+        var (recheck, waiting) = (recovering.RecheckInstanceGate!, new PendingRecheck(gate, options, time));
+        return recovering with
+        {
+            RecheckInstanceGate = Reporting(
+                (group, pending, cancellationToken) => waiting.RunAsync(recheck, group, pending, cancellationToken),
+                (decided, decision) => ReportLeftovers(decided, decision, bound: true)),
+        };
+    }
 
     // What a gate found of leftover keys is told on every decision, whether it passes or not: the gauges follow the last inventory, and the alerts repeat at most once a minute.
     private void ReportLeftovers(string group, InstanceGateDecision decision, bool bound)

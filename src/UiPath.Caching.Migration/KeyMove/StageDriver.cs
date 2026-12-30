@@ -63,7 +63,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         Task.WhenAll(
             _standard.InFlight(group),
             services.Mover is InventoryMoverStatus drain ? drain.Flight(group) : Task.CompletedTask,
-            services.Gates?.InventoryFlights(group) ?? Task.CompletedTask,
+            GateScans(group),
             services.Sets?.Flights(group) ?? Task.CompletedTask);
 
     /// <summary>Whether an in-place inventory of the group runs or finished unread, for tests.</summary>
@@ -160,6 +160,11 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
+        if (plan.Kind == StepKind.Resume)
+        {
+            memory.LacksEvidence = result is { NeedsGateEvidence: true } ? state.Identity : null;
+        }
+
         await FollowEvidenceAsync(group, state, result, memory, cancellationToken).ConfigureAwait(false);
         await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
 
@@ -394,7 +399,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
                     return;
                 }
 
-                await Task.Delay(options.StepInterval, time, cancellationToken).ConfigureAwait(false);
+                await NextStepAsync(group, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -402,6 +407,29 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             // Cancellation is the normal way a group's loop stops (a cancelled delay), so it ends quietly.
         }
     }
+
+    // The writes of the group wait while a transition is pending, so the step that tries this leader's own one again comes when the scans it lacked have ended.
+    private async Task NextStepAsync(string group, CancellationToken cancellationToken)
+    {
+        if (_memory.TryGetValue(group, out var memory) && memory.LacksEvidence is not null)
+        {
+            if (GateScans(group) is { IsCompleted: false } scans)
+            {
+                await PendingRecheck.EndAsync(scans, options.StepInterval, time, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (memory.ZeroFor(time) < options.DurRetry)
+            {
+                await Task.Delay(options.AckInterval, time, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        await Task.Delay(options.StepInterval, time, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task GateScans(string group) => services.Gates?.InventoryFlights(group) ?? Task.CompletedTask;
 
     // The start reads the standard count, then the receiving sets, then the instance scans; each stays usable while the next carries the round on.
     private (bool Standard, bool Sets) StartHolds(string group, string stateId)
@@ -458,6 +486,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             EarlierGroup = EarlierGroupOf(group, cancellationToken),
             SourceAdvertised = source,
             Evidence = services.Evidence?.Start,
+            RetriesOwnTransition = memory.LacksEvidence == state.Identity && GateScans(group).IsCompleted,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
@@ -629,20 +658,29 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         /// <summary>The exit witness scan of one Copied identity, so the step pays for it once and not on each gate attempt.</summary>
         public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
 
+        /// <summary>The pending transition an attempt of this leader left only because gate evidence was missing; that one does not wait for the retry time.</summary>
+        public string? LacksEvidence { get; set; }
+
+        /// <summary>The durable state whose next transition was put off because its gate evidence would run out within the attempt, and how often.</summary>
+        public (string? Identity, int Readings) ShortEvidence { get; set; }
+
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());
+
+        /// <summary>How long the last pending transition seen has been pending.</summary>
+        public TimeSpan ZeroFor(TimeProvider time) => time.GetElapsedTime(_zeroSince);
 
         public TimeSpan? DurZeroFor(StateRecord state, TimeProvider time)
         {
             if (state.Durable)
             {
-                _zeroIdentity = null;
+                (_zeroIdentity, LacksEvidence) = (null, null);
                 return null;
             }
 
             if (_zeroIdentity != state.Identity)
             {
-                (_zeroIdentity, _zeroSince) = (state.Identity, time.GetTimestamp());
+                (_zeroIdentity, _zeroSince, LacksEvidence) = (state.Identity, time.GetTimestamp(), null);
             }
 
             return time.GetElapsedTime(_zeroSince);
