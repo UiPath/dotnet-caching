@@ -26,6 +26,44 @@ public sealed class MarkedGenerationSourceTests
         generation.Value.Includes("run1", server.Id!).Should().BeTrue();
     }
 
+    // A stage change reads many pairs while writes wait for it, so each round trip here is a part of that wait.
+    [Fact]
+    public async Task A_pair_takes_two_round_trips_once_the_owners_are_known()
+    {
+        var servers = new[] { new FakeMarkServer(_time, "run1", "src"), new FakeMarkServer(_time, "run2", "dst") };
+        IGenerationSource source = new MarkedGenerationSource(side => servers[(int)side].Mark, "n1", _time);
+        var expected = await source.ReadPairAsync(Ct);
+        Array.ForEach(servers, server => server.Commands.Clear());
+        var answer = Hold(servers);
+
+        var read = source.ReadPairAsync(Ct);
+
+        // The connection and the process, then the raise with everything that closes the bracket behind it. Nothing is answered until the whole trip is out.
+        foreach (var sent in new[] { 2, 7 })
+        {
+            await UntilAsync(() => servers.All(server => server.Commands.Count == sent), $"{sent} commands to each server");
+            var trip = answer;
+            answer = Hold(servers);
+            trip.SetResult();
+        }
+
+        (await read).Should().Be(expected).And.NotBeNull();
+        servers[0].Commands.Should().Equal("CLIENT ID", "INFO server", "RAISE", "CLIENT ID", "INFO server", "ROLE", "OWNER");
+    }
+
+    [Fact]
+    public async Task A_failover_to_another_address_is_read_there_at_once()
+    {
+        var (first, second) = (new FakeMarkServer(_time, "run1", "first"), new FakeMarkServer(_time, "run2", "second"));
+        var source = Source(first);
+        await source.ReadAsync(RecordSide.Dst, Ct);
+
+        first.FailOverTo(second);
+
+        (await source.ReadAsync(RecordSide.Dst, Ct)).Should().Be(new ServerGeneration("run2", second.Id!));
+        (await source.ReadAsync(RecordSide.Dst, Ct)).Should().Be(new ServerGeneration("run2", second.Id!), "the new owner is the known one now");
+    }
+
     [Fact]
     public async Task A_healthy_server_reads_the_same_from_every_node()
     {
@@ -144,7 +182,7 @@ public sealed class MarkedGenerationSourceTests
         second!.Token.Should().NotBe(first.Token);
         server.Fields[first.Field].Should().Be(second.Token, "a new receipt replaces the last one of the node and the group");
         server.Fields[other!.Field].Should().Be(other.Token, "the receipts of two groups are apart");
-        server.Commands.Take(8).Should().Equal("OWNER", "CLIENT ID", "INFO server", "RAISE", "CLIENT ID", "INFO server", "ROLE", "OWNER");
+        server.Commands.Take(7).Should().Equal("CLIENT ID", "INFO server", "RAISE", "CLIENT ID", "INFO server", "ROLE", "OWNER");
     }
 
     [Theory]
@@ -304,6 +342,24 @@ public sealed class MarkedGenerationSourceTests
         };
 
         (await Source(server).ReadPrimaryAsync(RecordSide.Dst, other.Server, Ct)).Should().BeNull();
+    }
+
+    private static TaskCompletionSource Hold(FakeMarkServer[] servers)
+    {
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Array.ForEach(servers, server => server.Held = held.Task);
+        return held;
+    }
+
+    private static async Task UntilAsync(Func<bool> condition, string what)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        bound.CancelAfter(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            bound.IsCancellationRequested.Should().BeFalse($"{what} are expected");
+            await Task.Yield();
+        }
     }
 
     private static void Change(FakeMarkServer server, string change)

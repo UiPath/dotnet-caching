@@ -15,6 +15,7 @@ internal sealed class FakeMarkServer
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, string> _mark = [];
     private int _ids;
+    private FakeMarkServer? _next;
 
     public FakeMarkServer(TimeProvider clock, string runId = "run1", string host = "primary")
     {
@@ -36,7 +37,7 @@ internal sealed class FakeMarkServer
             _ => InterceptingProxy.Proceed,
         });
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => Equals(call.Arg<EndPoint>(), address) ? Server : Elsewhere(call.Arg<EndPoint>()));
+        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => Equals(call.Arg<EndPoint>(), address) ? Server : _next is { } next && Equals(call.Arg<EndPoint>(), next.Server.EndPoint) ? next.Server : Elsewhere(call.Arg<EndPoint>()));
         var database = Substitute.For<IDatabase>();
         database.Multiplexer.Returns(multiplexer);
         database.Database.Returns(Database);
@@ -85,6 +86,9 @@ internal sealed class FakeMarkServer
     public IReadOnlyDictionary<string, string> Fields => _mark;
 
     public void Delete() => _mark.Clear();
+
+    /// <summary>Makes another server the owner of the mark, as the client of this one sees it.</summary>
+    public void FailOverTo(FakeMarkServer next) => (_next, Owner) = (next, next.Server.EndPoint);
 
     /// <summary>Takes the mark of another server as replication brings it.</summary>
     public void Replicate(FakeMarkServer from)

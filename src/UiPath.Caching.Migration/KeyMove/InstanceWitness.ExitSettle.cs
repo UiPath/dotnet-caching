@@ -81,8 +81,12 @@ internal sealed partial class InstanceWitness
             return default;
         }
 
-        var (src, srcReason) = await fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
-        var (dst, dstReason) = await fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        // Both sides hold their fence since before the exit was written, so the order carries no meaning here.
+        var source = fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp);
+        var destination = fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp);
+        await Task.WhenAll(source, destination).ConfigureAwait(false);
+        var (src, srcReason) = await source.ConfigureAwait(false);
+        var (dst, dstReason) = await destination.ConfigureAwait(false);
         return src is not null && dst is not null
             ? new Refence((src.LiveGeneration, dst.LiveGeneration), false)
             : new Refence(null, srcReason == MoveScripts.ExitFenceControlRefused || dstReason == MoveScripts.ExitFenceControlRefused);

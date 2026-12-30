@@ -27,6 +27,9 @@ internal sealed class FakeMark(Func<EndPoint?> owner, Func<int, string> raisedId
     /// <summary>The id each raise was bound to; empty for one that may make a new id.</summary>
     public List<string> BoundIds { get; } = [];
 
+    /// <summary>What the reply of a raise waits for.</summary>
+    public Task RaiseHeld { get; set; } = Task.CompletedTask;
+
     /// <summary>What the server and the transaction ran, in order.</summary>
     public List<string> Commands { get; } = [];
 
@@ -87,6 +90,12 @@ internal sealed class FakeMark(Func<EndPoint?> owner, Func<int, string> raisedId
             Held = id;
         }
 
-        return Task.FromResult(RedisResult.Create([(RedisValue)id, "0", 0]));
+        return ReplyAsync();
+
+        async Task<RedisResult> ReplyAsync()
+        {
+            await RaiseHeld;
+            return RedisResult.Create([(RedisValue)id, "0", 0]);
+        }
     }
 }

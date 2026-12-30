@@ -387,8 +387,7 @@ internal static partial class InstanceMoveGates
 
         var plainWritesDrained = await ReadAsync(OffGate, ReadPlainWritesAsync, failures).ConfigureAwait(false);
         input = input with { PlainWritesDrained = plainWritesDrained };
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, sourceConfirms, failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, destinationConfirms, failures, cancellationToken).ConfigureAwait(false);
+        var (src, dst) = await ReadStartSidesAsync(input, sourceConfirms, destinationConfirms, failures, cancellationToken).ConfigureAwait(false);
         var (srcView, dstView) = await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (!await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
         {
@@ -459,8 +458,7 @@ internal static partial class InstanceMoveGates
             await CheckAuthoritativeStateAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         }
 
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
+        var (src, dst) = await ReadStartSidesAsync(input, token => WritesWaitAsync(input, RecordSide.Src, token), token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         var drain = InstanceCapabilityGates.NeedsDrain(input, source);
         var checkFleet = window.AuthorizesTransition || drain;
         var (srcView, dstView) = checkFleet ? await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false) : default;
