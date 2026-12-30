@@ -606,10 +606,16 @@ internal sealed class InstanceInventoryReader(
         // By name, not by class alone: a group called tokens or contract makes its probe key read as a transfer record.
         var probe = category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord && InstanceKeyRegistration.IsDurabilityProbe(side.LibraryPrefix, logical, type);
         var checkpoint = side.IsDestination && category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord ? InstanceKeyRegistration.DestinationCheckpointGroup(side.LibraryPrefix, logical) : null;
-        var setGroup = type == RedisType.Set && category is InstanceKeyClass.Set or InstanceKeyClass.ForeignSource or InstanceKeyClass.Invalid ? rules.GroupOfSet(side, logical) : null;
-        var streamGroup = category == InstanceKeyClass.Stream ? rules.GroupOfStream(side, logical) : null;
+        var (setGroup, streamGroup) = OwnGroups(category, type, logical, rules);
         return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe, CheckpointGroup: checkpoint, SetGroup: setGroup, StreamGroup: streamGroup);
     }
+
+    private (string? SetGroup, string? StreamGroup) OwnGroups(InstanceKeyClass category, RedisType type, string logical, InstanceKeyRegistration rules) => category switch
+    {
+        InstanceKeyClass.Stream => (null, rules.GroupOfStream(side, logical)),
+        InstanceKeyClass.Set or InstanceKeyClass.ForeignSource or InstanceKeyClass.Invalid when type == RedisType.Set => (rules.GroupOfSet(side, logical), null),
+        _ => (null, null),
+    };
 
     private (string? Group, string? AdmissionGroup) RecordGroups(InstanceKeyClass category, RedisType type, string logical)
     {
