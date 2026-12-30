@@ -167,6 +167,12 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         SwitchGate(group);
     }
 
+    public TimeSpan WriteWait(string group)
+    {
+        var rules = _node.Monitor.RulesFor(group);
+        return rules.Writes == WriteRule.FailClosed ? TimeSpan.Zero : rules.WriteWait ?? _node.Setup.State.TransitionWait;
+    }
+
     // The control records are sampled by the driver of the move, which this node does not run yet.
     public bool ControlsAgree(string group, string id) => false;
 

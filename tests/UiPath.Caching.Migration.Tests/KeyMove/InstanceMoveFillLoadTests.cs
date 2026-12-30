@@ -114,7 +114,7 @@ public sealed class InstanceMoveFillLoadTests(TwoServerFixture fixture)
             finally
             {
                 await arrived.CancelAsync();
-                await running;
+                await fleet.WithRunningClockAsync(running);
             }
         }
 

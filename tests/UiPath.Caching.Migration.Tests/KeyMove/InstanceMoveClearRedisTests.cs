@@ -210,6 +210,8 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
 
         public Task CatchUpAsync(string group, CancellationToken cancellationToken) => inner.CatchUpAsync(group, cancellationToken);
 
+        public TimeSpan WriteWait(string group) => inner.WriteWait(group);
+
         public InstanceAdmission? Admit(string group) => inner.Admit(group);
 
         public IAsyncEnumerable<string> KeysAsync(string group, string cacheId, RecordSide side, CancellationToken cancellationToken) =>

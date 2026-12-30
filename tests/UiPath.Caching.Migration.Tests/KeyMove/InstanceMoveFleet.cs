@@ -44,6 +44,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // Past the stable windows in one step and well inside the lease, so the leader keeps it; the lowered flag's hold takes a few steps.
     private static readonly TimeSpan StepPause = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ClockTick = TimeSpan.FromMilliseconds(5);
 
     // Marks the flow of a timed mover step, so the timers it sets are told apart from those of the fleet's background loops.
     private static readonly AsyncLocal<bool> Stepping = new();
@@ -316,6 +317,46 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
     public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
+
+    /// <summary>The hash cache of <see cref="FleetOptions.HashCache"/> on <paramref name="node"/>.</summary>
+    public IHashCache<Item> HashCache(int node) => _nodes[node].GetHash<Item>(HashCacheName);
+
+    /// <summary>The state <paramref name="node"/> acts under.</summary>
+    public StateRecord? Followed(int node) => _nodes[node].KeyMove!.Monitor.FollowedState(Group);
+
+    /// <summary>Whether a control record left <paramref name="state"/> or has the exit fence that comes before.</summary>
+    public async Task<bool> LeftAsync(StateRecord state)
+    {
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var (db, key) = ControlRecord(side);
+            var fields = await db.HashGetAsync(key, [StateFields.Id, MoveScripts.ExitFenceEpochField]);
+            if (fields[0] != state.Id || !fields[1].IsNull)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Moves the clock at the pace of a server's until <paramref name="work"/> ends, for writes that wait on the clock for a state.</summary>
+    public async Task WithRunningClockAsync(Task work)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var last = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
+        while (!work.IsCompleted)
+        {
+            var now = await KeyMoveKit.ServerTimeAsync(mux.GetDatabase());
+            if (now - last >= ClockTick)
+            {
+                Clock.Advance(now - last);
+                last = now;
+            }
+        }
+
+        await work;
+    }
 
     /// <summary>The cache the app's factory builds on <paramref name="node"/> from the cache definition; it reads and writes the destination.</summary>
     public ICache<Item> FactoryCache(int node) => _providers[node].GetRequiredService<ICacheFactory>().CreateCacheFrom(FactoryCacheDefinition);
@@ -596,7 +637,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var state = await StateAsync();
         for (var i = 0; i < steps && !At(state, target, direction); i++)
         {
-            Clock.Advance(_options.StepPause ?? StepPause);
+            var pause = _options.StepPause ?? StepPause;
+            Clock.Advance(state.Durable ? pause : _options.PendingPause ?? pause);
             // A pass stands for the drain only once every node acknowledged the state, which the driver records.
             if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
             {
@@ -1330,6 +1372,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Adds the cache named <see cref="LocalCacheName"/> to the group, which keeps a local copy this long.</summary>
         public TimeSpan LocalCap { get; init; }
+
+        /// <summary>How far a step of <see cref="AdvanceAsync"/> moves the clock while the state is pending; a shorter one leaves a waiting write its time.</summary>
+        public TimeSpan? PendingPause { get; init; }
 
         /// <summary>No node sets how many replicas a primary has.</summary>
         public bool UnsetReplicaCount { get; init; }

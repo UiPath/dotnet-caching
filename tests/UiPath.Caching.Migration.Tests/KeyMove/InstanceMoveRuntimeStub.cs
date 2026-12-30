@@ -32,6 +32,9 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     // The node has not read the group's state yet.
     public bool NoAnswer { get; set; }
 
+    // How long a refused write may wait for a pending state.
+    public TimeSpan WaitLeft { get; set; } = TimeSpan.FromSeconds(10);
+
     public int CatchUps { get; private set; }
 
     // The node's state reads: a catch-up reads the state, and a test may count a poll.
@@ -76,6 +79,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     public bool Unanswered(string group) => NoAnswer;
 
     public InstanceCommitCheck CommitCheck(string group) => _commits ??= new InstanceCommitCheck(Time, () => StateReads);
+
+    public TimeSpan WriteWait(string group) => WaitLeft;
 
     public InstanceAdmission? Admit(string group)
     {

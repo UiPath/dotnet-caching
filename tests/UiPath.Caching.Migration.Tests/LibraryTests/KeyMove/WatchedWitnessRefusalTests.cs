@@ -37,4 +37,8 @@ public sealed class WatchedWitnessRefusalTests
         fenced.Should().Be(new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.ExitFenced));
         refused.LostContract.Should().BeTrue();
     }
+
+    [Fact]
+    public void A_token_check_that_meets_a_newer_identity_keeps_the_contract() =>
+        InstanceWitness.Unverified(MoveScripts.IdentityMismatch, Reason).Should().Be(new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.IdentityChanged));
 }

@@ -84,7 +84,7 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
         rig.Runtime.Gate.Switch(rig.Kit.Group, state.Ep + 1, "next");
 
         var read = await rig.Client.ReadAsync("k", Ct);
-        var write = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+        var write = await rig.EndsAsync(rig.Client.SetAsync("k", new Item("v"), null, Ct));
 
         read.Kind.Should().Be(ReadOutcome.Unavailable);
         write.Outcome.Should().Be(WriteOutcome.NotSent);
@@ -154,13 +154,16 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
             runtime.Current = next;
         }
 
-        var early = await rig.Client.SetAsync("k", new Item("v"), null, Ct);
-        var sentEarly = Volatile.Read(ref sent);
-        runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
-        runtime.Current = next;
-        await rig.Client.SetAsync("k", new Item("v"), null, Ct);
+        var sentEarly = -1;
+        runtime.CatchingUp = () =>
+        {
+            sentEarly = sentEarly < 0 ? Volatile.Read(ref sent) : sentEarly;
+            runtime.Gate.Switch(rig.Kit.Group, next.Ep, next.Id);
+            runtime.Current = next;
+            return Task.CompletedTask;
+        };
+        await rig.EndsAsync(rig.Client.SetAsync("k", new Item("v"), null, Ct));
 
-        early.Outcome.Should().Be(WriteOutcome.NotSent);
         sentEarly.Should().Be(0);
         Volatile.Read(ref sent).Should().BeGreaterThan(0, "once the gate and the state agree the write is admitted");
     }

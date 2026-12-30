@@ -447,6 +447,8 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);
 
+        public TimeSpan WriteWait(string group) => inner.WriteWait(group);
+
         public InstanceAdmission? AdmitRead(string group) => inner.AdmitRead(group);
 
         public Task CatchUpAsync(string group, CancellationToken cancellationToken) => inner.CatchUpAsync(group, cancellationToken);
