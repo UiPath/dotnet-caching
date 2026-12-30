@@ -228,6 +228,23 @@ public class RedisStreamsTopicProviderTests : IAsyncLifetime
         resolved.PollInterval.Should().Be(_redisStreamsTopicOptions.PollInterval, "unspecified fields inherit");
     }
 
+    [Theory]
+    [InlineData("IdlePollInterval", "00:00:07", 7000, "a set idle interval applies")]
+    [InlineData("PollInterval", "00:00:00.250", 250, "a set PollInterval is also the live cadence, so nothing is rarer than it")]
+    public void The_reader_takes_the_group_position_from_the_server_at_the_idle_interval(string key, string value, int milliseconds, string because)
+    {
+        _redisStreamsTopicOptions.IdlePollInterval = null;
+        InjectConfiguration(new Dictionary<string, string?>
+        {
+            ["Broadcast:RedisStreams:Topics:0:Name"] = "orders",
+            [$"Broadcast:RedisStreams:Topics:0:{key}"] = value,
+        });
+
+        var topic = (RedisStreamsTopic<ICacheEvent>)Sut.Create("orders");
+
+        topic.GetContextForTests().PositionCheckInterval.Should().Be(TimeSpan.FromMilliseconds(milliseconds), because);
+    }
+
     [Fact]
     public void Create_with_code_override_wins_over_config()
     {

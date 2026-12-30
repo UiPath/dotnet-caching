@@ -4,7 +4,7 @@ namespace UiPath.Caching.Broadcast.Redis;
 
 internal static class StreamIds
 {
-    /// <summary>The entries past the group's last delivery that were removed, if any; <paramref name="known"/> keeps the last read count found, for the checks where Redis cannot tell it.</summary>
+    /// <summary>The entries past the group's last delivery that were removed, if any; <paramref name="known"/> keeps the last read count found, for the checks where Redis cannot tell it. A stream made again that had exactly as many entries removed as that count, or whose ids do not go past the last id read, is found only by the timed check with <c>XINFO GROUPS</c>.</summary>
     public static StreamGap? Gap(StreamState stream, RedisValue lastDelivered, long? entriesRead, ref ReadCount? known, long? maxLength = null) =>
         Gap(stream.Length, stream.Oldest, stream.LastGenerated, stream.MaxDeleted, stream.EntriesAdded, lastDelivered, entriesRead, ref known, maxLength);
 
@@ -112,9 +112,10 @@ internal static class StreamIds
             return PreRedis7Gap(length, oldest, lastDelivered, delivered, first, maxLength);
         }
 
-        // XDEL records the entry it removed; a trim shows only in the counts, so with none known one is assumed.
+        // XDEL records the entry it removed; a trim shows only in the counts, so with none known one is assumed. With the oldest
+        // entry past the group, exactly the entries read are gone: more is a loss, fewer means the count is of another stream.
         var removed = entriesAdded - length;
-        var trimmed = pastOldest && (entriesRead is not { } read || entriesAdded - read > length);
+        var trimmed = pastOldest && (entriesRead is not { } read || removed != read);
         return trimmed || deleted.CompareTo(delivered) > 0 ? new StreamGap(lastDelivered, maxDeleted, removed) : null;
     }
 

@@ -635,11 +635,12 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         Volatile.Read(ref scripts).Should().Be(3);
     }
 
-    /// <summary>The group at 1-0 (from the check before). A trim shows in the counts: a loss when more was added past 1-0 than the stream holds. An XDEL of unread 2-0 shows in the newest id deleted, whatever the counts.</summary>
+    /// <summary>The group at 1-0 (from the check before). A trim, or another stream, shows in the counts: a loss when not exactly the one entry read is gone. An XDEL of unread 2-0 shows in the newest id deleted, whatever the counts.</summary>
     [Theory]
     [InlineData(3, 2, "3-0", "0-0", 0)]
     [InlineData(4, 2, "3-0", "0-0", 1)]
     [InlineData(3, 1, "3-0", "0-0", 1)]
+    [InlineData(3, 3, "2-0", "0-0", 1)]
     [InlineData(3, 2, "1-0", "2-0", 1)]
     public async Task A_doorbell_read_reports_entries_removed_past_the_group_without_asking_the_server_for_its_position(long entriesAdded, long length, string first, string maxDeleted, int lost)
     {
@@ -670,7 +671,52 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         await _clock.WhenTimerAsync(() => _clock.HasTimers);
         _clock.Advance(TimeSpan.FromMilliseconds(300));
         await _clock.WhenTimerAsync(() => _clock.HasTimers);
-        Volatile.Read(ref missed).Should().Be(lost, "the wake read compares the stream with the position it knows: more unread entries added than the stream holds is a loss, exactly as many is not");
+        Volatile.Read(ref missed).Should().Be(lost, "the wake read compares the stream with the position it knows: more or fewer entries removed than were read is a loss, exactly as many is not");
+    }
+
+    /// <summary>The stream of 1-0 is replaced by one with 3 entries and a group at 0-0 that has read none, so an unread entry of the old stream is lost. The check with XINFO GROUPS (250 ms) sees it in the group's position, the one against the stream alone (5 s) in the count known, 1, of which nothing was removed.</summary>
+    [Theory]
+    [InlineData(250)]
+    [InlineData(5000)]
+    public async Task A_stream_replaced_between_two_reads_a_second_apart_is_reported(int checkEveryMilliseconds)
+    {
+        var reads = 0;
+        var missed = 0;
+        var replaced = false;
+        var delivered = false;
+        _database.StreamReadGroupAsync(_context.Topic, _context.ConsumerGroup, _context.ConsumerName, ">", _context.PollBatchSize)
+            .ReturnsForAnyArgs(StreamReads.NewOnly(_ =>
+            {
+                Interlocked.Increment(ref reads);
+                return Task.FromResult(Array.Empty<StreamEntry>());
+            }));
+        _database.Configure().ScriptEvaluateAsync(Arg.Is<string>(script => !IsHeadScript(script)), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(ci =>
+            {
+                if (!Volatile.Read(ref replaced))
+                {
+                    return Task.FromResult(UntrimmedReply());
+                }
+
+                var reply = ReplacedReply(FullCheck(ci) == 1, delivered);
+                delivered = true;
+                return Task.FromResult(reply);
+            });
+        using var waiter = new ObservedFetchWaiter(TimeSpan.FromSeconds(30), _clock);
+
+        using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: () => Interlocked.Increment(ref missed), waiter: waiter, context: _context with { PollInterval = TimeSpan.FromMilliseconds(checkEveryMilliseconds) });
+        (await WaitUntil(() => Volatile.Read(ref reads) == 1)).Should().BeTrue();
+        sut.MarkSubscribed();
+        await waiter.ReadAsync();
+        Volatile.Read(ref missed).Should().Be(0);
+
+        Volatile.Write(ref replaced, true);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await waiter.ReadAsync();
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        await waiter.ReadAsync();
+
+        Volatile.Read(ref missed).Should().Be(1, "a check against the stream alone must not let the read move the group past a loss that no later check can find");
     }
 
     [Fact]
@@ -2746,6 +2792,25 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             : RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)"stream"), RedisResult.Create([.. entries.Select(id => RedisResult.Create([RedisResult.Create((RedisValue)id), RedisResult.Create(["f", "v"])]))])])]),
     ]);
 
+    /// <summary>The reply for a stream made anew with 2-0, 3-0 and 4-0, its group at 0-0 with no count until the read that delivers them.</summary>
+    private RedisResult ReplacedReply(bool full, bool delivered)
+    {
+        var stream = WakeReply(entriesAdded: 3, length: 3, first: "2-0", maxDeleted: "0-0", ["2-0", "3-0", "4-0"]);
+        var parts = (RedisResult[])stream!;
+        var group = RedisResult.Create(
+        [
+            RedisResult.Create((RedisValue)"name"), RedisResult.Create(_consumerGroup),
+            RedisResult.Create((RedisValue)"last-delivered-id"), RedisResult.Create((RedisValue)(delivered ? "4-0" : "0-0")),
+            RedisResult.Create((RedisValue)"entries-read"), RedisResult.Create(delivered ? (RedisValue)3 : RedisValue.Null),
+        ]);
+        return RedisResult.Create(
+        [
+            parts[0],
+            full ? RedisResult.Create([group]) : RedisResult.Create(Array.Empty<RedisResult>()),
+            delivered ? RedisResult.Create(RedisValue.Null) : parts[2],
+        ]);
+    }
+
     private async Task<bool> WaitUntil(Func<bool> condition)
     {
         await await Task.WhenAny(_operations.WhenAsync(condition), _clock.WhenTimerAsync(condition));
@@ -2925,6 +2990,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public bool ObservesReads => false;
 
+        public bool DoorbellLive => false;
+
         public TimeSpan[] Timeouts => [.. _timeouts];
 
         public int PlainWaits => Volatile.Read(ref _plainWaits);
@@ -2978,6 +3045,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public bool ObservesReads => false;
 
+        public bool DoorbellLive => false;
+
         public int Waits => Volatile.Read(ref _waits);
 
         public int Mismatches => Volatile.Read(ref _mismatches);
@@ -3029,6 +3098,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         private int _held;
 
         public bool ObservesReads => inner.ObservesReads;
+
+        public bool DoorbellLive => inner.DoorbellLive;
 
         public void ReadStarting() => inner.ReadStarting();
 

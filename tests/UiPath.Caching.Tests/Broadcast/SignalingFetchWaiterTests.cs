@@ -269,6 +269,7 @@ public class SignalingFetchWaiterTests
         sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Missed);
 
         sut.Shortened.Should().BeTrue();
+        sut.DoorbellLive.Should().BeFalse("it is subscribed, but does not deliver");
         await TimeOutAsync(sut, clock, 100.Milliseconds());
     }
 
@@ -288,6 +289,7 @@ public class SignalingFetchWaiterTests
 
         sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged, "the misses were not in a row");
         sut.Shortened.Should().BeFalse();
+        sut.DoorbellLive.Should().BeTrue();
     }
 
     [Fact]

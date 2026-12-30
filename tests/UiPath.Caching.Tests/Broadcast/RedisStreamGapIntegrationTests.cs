@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
@@ -205,6 +206,85 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
         Volatile.Read(ref _missed).Should().Be(1, "the recreated group is read again before another loss counts");
     }
 
+    /// <summary>Reads one second apart, the stream replaced between two of them by one whose group starts at 0-0. Once a read has moved the group on, no later check can find the loss, so the check of that read must, with XINFO GROUPS (250 ms) and against the stream alone (5 s).</summary>
+    [Theory]
+    [InlineData(250)]
+    [InlineData(5000)]
+    public async Task An_unread_entry_of_a_stream_replaced_between_two_reads_is_reported(int checkEveryMilliseconds)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        Assert.SkipWhen(fixture.ServerVersion.Major < 7, "Before Redis 7.0 a group at 0-0 is taken for one that never delivered, and the check against the stream alone compares ids, not counts.");
+        var checkEvery = TimeSpan.FromMilliseconds(checkEveryMilliseconds);
+        var last = await AddAsync(10);
+        StartWriter(checkEvery);
+        await _waiter!.ReadAsync();
+        _clock.Advance(checkEvery);
+        await _waiter.ReadAsync();
+        (await LastDeliveredAsync()).Should().Be(last);
+        Volatile.Read(ref _missed).Should().Be(0, "every entry so far was read");
+
+        // One script, so no read lands between the steps. The ids go on from the last one read, as ids made from the clock do.
+        var ms = long.Parse(((string)last!).Split('-')[0], CultureInfo.InvariantCulture);
+        await Db.ScriptEvaluateAsync(
+            """
+            redis.call('XADD', KEYS[1], ARGV[2], 'f', 'unread')
+            redis.call('DEL', KEYS[1])
+            redis.call('XGROUP', 'CREATE', KEYS[1], ARGV[1], '0', 'MKSTREAM')
+            for i = 2, 4 do redis.call('XADD', KEYS[1], ARGV[i], 'f', 'v') end
+            """,
+            [_stream],
+            [_group, $"{ms + 1}-0", $"{ms + 2}-0", $"{ms + 3}-0"]);
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await _waiter.ReadAsync();
+        (await LastDeliveredAsync()).Should().Be($"{ms + 3}-0", "the read took what the new stream holds");
+
+        // The next check with XINFO GROUPS is due by now, whichever the interval.
+        _clock.Advance(checkEvery);
+        await _waiter.ReadAsync();
+        Volatile.Read(ref _missed).Should().Be(1, "the entry added before the stream was replaced was never read");
+    }
+
+    /// <summary>What normal work removes from a stream of 10 entries read, each followed by one new entry. The counts a server keeps, and the count of the last read, must agree with it on a check with XINFO GROUPS (250 ms) as on one against the stream alone (5 s).</summary>
+    [Theory]
+    [InlineData("'XTRIM', KEYS[1], 'MAXLEN', 0", 250)]
+    [InlineData("'XTRIM', KEYS[1], 'MAXLEN', 0", 5000)]
+    [InlineData("'XTRIM', KEYS[1], 'MAXLEN', '~', 3", 250)]
+    [InlineData("'XTRIM', KEYS[1], 'MAXLEN', '~', 3", 5000)]
+    [InlineData("'XDEL', KEYS[1], ARGV[1]", 250)]
+    [InlineData("'XDEL', KEYS[1], ARGV[1]", 5000)]
+    [InlineData("'XDEL', KEYS[1], ARGV[2]", 250)]
+    [InlineData("'XDEL', KEYS[1], ARGV[2]", 5000)]
+    [InlineData("'XADD', KEYS[1], 'MAXLEN', 1, '*', 'f', 'v'", 250)]
+    [InlineData("'XADD', KEYS[1], 'MAXLEN', 1, '*', 'f', 'v'", 5000)]
+    public async Task Entries_read_that_are_trimmed_or_deleted_are_never_a_loss(string removal, int checkEveryMilliseconds)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        Assert.SkipWhen(fixture.ServerVersion.Major < 7, "Counts entries with ENTRIESREAD and max-deleted-entry-id, which Redis 7.0 added.");
+        var first = await AddAsync(1);
+        var last = await AddAsync(9);
+        StartWriter(TimeSpan.FromMilliseconds(checkEveryMilliseconds));
+        await _waiter!.ReadAsync();
+        (await LastDeliveredAsync()).Should().Be(last);
+
+        // The second and third rounds remove what the rounds before them read, after the entry deleted is behind the group.
+        for (var round = 0; round < 3; round++)
+        {
+            await Db.ScriptEvaluateAsync($"redis.call({removal})", [_stream], [first, last]);
+            await AddAsync(1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            await _waiter.ReadAsync();
+            await Db.StreamTrimAsync(_stream, maxLength: 0);
+            var next = await AddAsync(1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            await _waiter.ReadAsync();
+            (await LastDeliveredAsync()).Should().Be(next);
+        }
+
+        Volatile.Read(ref _missed).Should().Be(0, "every entry was read before it was removed");
+    }
+
     [Fact]
     public async Task A_group_removed_while_in_use_is_reported_once()
     {
@@ -352,10 +432,12 @@ public sealed class RedisStreamGapIntegrationTests(RedisContainerFixture fixture
         _sut!.MarkSubscribed();
     }
 
-    private void StartWriter()
+    private void StartWriter() => StartWriter(PollInterval);
+
+    private void StartWriter(TimeSpan pollInterval)
     {
-        var context = new RedisStreamContext(_stream, "f", _group, _group, new Uri("urn:node"), 100, PollInterval, false, false);
-        _waiter = new ObservedFetchWaiter(PollInterval, _clock);
+        var context = new RedisStreamContext(_stream, "f", _group, _group, new Uri("urn:node"), 100, pollInterval, false, false);
+        _waiter = new ObservedFetchWaiter(pollInterval, _clock);
         _sut = new RedisStreamSubjectWriter<ICacheEvent>(
             context,
             _state,
