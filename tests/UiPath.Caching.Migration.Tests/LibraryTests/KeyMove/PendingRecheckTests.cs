@@ -43,6 +43,68 @@ public sealed class PendingRecheckTests
     }
 
     [Fact]
+    public async Task No_node_list_is_read_once_the_time_of_a_step_is_over()
+    {
+        var reads = 0;
+
+        var run = RunAsync(_ => [Scan], Reading(_ =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.CompletedTask;
+        }));
+        await Time.WaitForTimerAsync(Ct);
+        Time.Advance(Options.StepInterval);
+
+        await run.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        reads.Should().Be(2, "both sides are read once, before the first check");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(null)]
+    public async Task Slow_reads_of_the_node_lists_do_not_make_the_wait_longer_than_a_step(int? seconds)
+    {
+        var began = Time.GetUtcNow();
+        var reads = 0;
+        var cancelled = 0;
+        var gate = Reading(token =>
+        {
+            // The reads before the first check answer at once.
+            if (Interlocked.Increment(ref reads) <= 2)
+            {
+                return Task.CompletedTask;
+            }
+
+            var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            token.Register(() =>
+            {
+                if (answer.TrySetCanceled(token))
+                {
+                    Interlocked.Increment(ref cancelled);
+                }
+            });
+            if (seconds is { } lasts)
+            {
+                Time.CreateTimer(_ => answer.TrySetResult(), null, TimeSpan.FromSeconds(lasts), Timeout.InfiniteTimeSpan);
+            }
+
+            return answer.Task;
+        });
+
+        var run = RunAsync(_ => [Scan], gate, options: Options with { AdvertFresh = TimeSpan.FromSeconds(1.5) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        stop.CancelAfter(TimeSpan.FromSeconds(10));
+        for (var step = 0; step < 20 && await Task.WhenAny(run, Time.WaitForTimerAsync(stop.Token)) != run; step++)
+        {
+            Time.TryAdvanceToNextTimer();
+        }
+
+        (await run.WaitAsync(TimeSpan.FromSeconds(1), Ct)).Failures.Should().Equal(Scan);
+        (Time.GetUtcNow() - began).Should().Be(Options.StepInterval);
+        cancelled.Should().Be(seconds is null ? 2 : 0, "a read is given up only when the time is over");
+    }
+
+    [Fact]
     public async Task A_check_that_lacks_more_than_a_scan_answers_at_once()
     {
         var changed = new GateFailure(KeyMoveGateIds.StartNodeList, "src:view_changed");
@@ -134,7 +196,14 @@ public sealed class PendingRecheckTests
         }
     }
 
-    private Task<InstanceGateDecision> RunAsync(Func<int, IReadOnlyList<GateFailure>> decide, InstanceMoveGateInput? gate = null, CancellationToken? cancellationToken = null)
+    private InstanceMoveGateInput Reading(Func<CancellationToken, Task> read) => _gate with
+    {
+        Source = _gate.Source with { ObserveCloseFlags = (_, token) => read(token) },
+        Destination = _gate.Destination with { ObserveCloseFlags = (_, token) => read(token) },
+    };
+
+    private Task<InstanceGateDecision> RunAsync(
+        Func<int, IReadOnlyList<GateFailure>> decide, InstanceMoveGateInput? gate = null, CancellationToken? cancellationToken = null, StageDriverOptions? options = null)
     {
         var input = gate ?? _gate;
         input = input with
@@ -142,7 +211,7 @@ public sealed class PendingRecheckTests
             Source = input.Source with { InventoryFlight = () => _source.Task },
             Destination = input.Destination with { InventoryFlight = () => _destination.Task },
         };
-        return new PendingRecheck(input, Options, Time).RunAsync(
+        return new PendingRecheck(input, options ?? Options, Time).RunAsync(
             (_, _, _) => Task.FromResult(new InstanceGateDecision(decide(++_checks))), PlannerKit.Group, Pending, cancellationToken ?? Ct);
     }
 }

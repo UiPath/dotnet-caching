@@ -64,16 +64,25 @@ internal sealed class PendingRecheck(InstanceMoveGateInput gate, StageDriverOpti
     {
         var scans = Task.WhenAll(Flight(gate.Source), Flight(gate.Destination));
         var period = options.AdvertFresh / 3;
-        for (var left = limit; left > TimeSpan.Zero; left -= period)
+
+        // The reads count as well, since the writes of the group wait however slowly a node list answers. One that is still out at the end is given up.
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var began = time.GetTimestamp();
+        while (Left() is var wait && wait > TimeSpan.Zero)
         {
-            if (await EndAsync(scans, left < period ? left : period, time, cancellationToken).ConfigureAwait(false))
+            if (await EndAsync(scans, wait < period ? wait : period, time, cancellationToken).ConfigureAwait(false))
             {
                 return true;
             }
 
-            await ObserveViewsAsync(gate, group, cancellationToken).ConfigureAwait(false);
+            if (Left() is var rest && rest > TimeSpan.Zero && !await EndAsync(ObserveViewsAsync(gate, group, reading.Token), rest, time, cancellationToken).ConfigureAwait(false))
+            {
+                await reading.CancelAsync().ConfigureAwait(false);
+            }
         }
 
         return scans.IsCompleted;
+
+        TimeSpan Left() => limit - time.GetElapsedTime(began);
     }
 }
