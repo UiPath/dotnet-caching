@@ -319,8 +319,14 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
     private static async Task RefuseWritesAsync(InstanceMoveFleet fleet, int node)
     {
         await fleet.ApplyAsync();
-        var write = await fleet.Cache(node).SetAsync("items:closed", new Item("refused"), TestContext.Current.CancellationToken);
-        write.Should().BeFalse();
+        var poll = InstanceMoveHost.ReadCatchUpReuse;
+        var write = fleet.Cache(node).SetAsync("items:closed", new Item("refused"), TestContext.Current.CancellationToken).AsTask();
+        while (await Task.WhenAny(write, fleet.Clock.WhenTimerAsync(() => fleet.Clock.HasTimerDueIn(poll))) != write)
+        {
+            fleet.Clock.Advance(poll);
+        }
+
+        (await write).Should().BeFalse();
     }
 
     private static async Task PassAsync(InstanceMoveFleet fleet)
