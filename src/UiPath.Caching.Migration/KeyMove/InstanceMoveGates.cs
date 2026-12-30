@@ -54,7 +54,7 @@ internal static partial class InstanceMoveGates
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint. The keys, the sets, and the slot and admission controls of the other registered groups are left out too, but never their transfer records or checkpoints: a finished move leaves none.</summary>
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint. The keys, the sets, the streams, and the slot and admission controls of the other registered groups are left out too, but never their transfer records or checkpoints: a finished move leaves none.</summary>
     internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false, IReadOnlyCollection<string>? otherGroups = null, IReadOnlySet<string>? otherCaches = null)
     {
         var movable = destination.Movable - CountOf(destination.Residue, otherCaches);
@@ -63,11 +63,12 @@ internal static partial class InstanceMoveGates
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource) - CountOf(destination.SetsByGroup, otherGroups);
         var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
-        var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
+        var drainKeys = destination.DrainKeys - CountOf(destination.StreamsByGroup, otherGroups) - (allowStreams ? destination.ReceivingStreams : 0);
         return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > CountOf(destination.InvalidSetsByGroup, otherGroups)), DestinationEmpty);
     }
 
-    private static long CountOf(IReadOnlyDictionary<string, long> counts, IReadOnlyCollection<string>? names) =>
+    /// <summary>What <paramref name="counts"/> holds for <paramref name="names"/> together.</summary>
+    internal static long CountOf(IReadOnlyDictionary<string, long> counts, IReadOnlyCollection<string>? names) =>
         names is null ? 0 : counts.Where(entry => names.Contains(entry.Key)).Sum(entry => entry.Value);
 
     private static async Task<InstanceGateDecision> StartAsync(
@@ -541,7 +542,7 @@ internal static partial class InstanceMoveGates
         // An unclaimed key has no cache that explains it, so the close reads that kind with this leader's caps: with both at zero it is an invalid key, as before the kind existed, and so blocks the close; with a cap above zero it never fails the close.
         // Either kind only reports growth, and only when this leader's cap for it is above zero and the count passes it.
         window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true, unclaimedCap: input.Settings.UnclaimedCap(inventory.CapBase), foreignAccepted: input.Settings.AcceptForeignKeys, foreignCap: input.Settings.MaxForeignKeys);
-        if (inventory.Invalid > 0 || !CloseCachesKnown(input, state, inventory))
+        if (inventory.Invalid > CountOf(inventory.InvalidSetsByGroup, input.OtherGroups) || !CloseCachesKnown(input, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -697,7 +698,7 @@ internal static partial class InstanceMoveGates
     {
         if (source is not null)
         {
-            CheckSourceKeys(input.Settings, source, failures, window);
+            CheckSourceKeys(input.Settings, source with { Invalid = source.Invalid - CountOf(source.InvalidSetsByGroup, input.OtherGroups) }, failures, window);
             failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
             CheckHashSizes(input, source, failures);
         }

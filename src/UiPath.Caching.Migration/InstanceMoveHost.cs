@@ -247,7 +247,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups),
             AcceptForeignKeys: gates.Settings.AcceptForeignKeys,
             RouterAckName: gates.RouterAckName,
-            SetGroup: key => sets.DestinationGroupOf(keySpace, key));
+            SetGroup: key => sets.DestinationGroupOf(keySpace, key),
+            StreamGroup: streams.GroupOf);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
@@ -263,7 +264,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             reprobe,
             groups,
             MaintainerOf(options, streams, prefixes),
-            streams.KeysOf,
+            streams.OwnKeysOf,
             streams.Caches);
     }
 

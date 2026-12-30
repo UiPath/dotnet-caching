@@ -125,6 +125,97 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_start_or_a_copy_passes_while_a_finished_group_keeps_its_receiving_streams_on_the_destination(bool copy)
+    {
+        var destination = PeerDestination(5) with { Streams = 3, ReceivingStreams = 1, StreamsByGroup = new Dictionary<string, long> { [Group] = 1, [Peer] = 2 } };
+        var state = PlannerKit.State(KeyMoveStates.Done, swept: "id10");
+        var (copying, target) = CopyCase();
+
+        var failures = copy
+            ? (await InstanceMoveGates.BeforeCopyAsync(BesidePeer(WithStreams(copying), destination, state), PlannerKit.Defaults, Ct, target)).Failures
+            : await CheckAsync(BesidePeer(WithStreams(Ready()), destination, state));
+
+        failures.Should().BeEmpty();
+    }
+
+    // A stream of no group, one that two groups use and one of a group that is not registered are all in no count of a registered group.
+    [Theory]
+    [InlineData("no_group")]
+    [InlineData("unregistered_group")]
+    public async Task A_start_beside_a_finished_group_still_refuses_a_stream_that_is_not_surely_that_groups(string owner)
+    {
+        var streams = new Dictionary<string, long> { [Peer] = 2 };
+        if (owner == "unregistered_group")
+        {
+            streams["gone"] = 1;
+        }
+
+        var failures = await CheckAsync(BesidePeer(Ready(), PeerDestination(5) with { Streams = 3, StreamsByGroup = streams }, PlannerKit.State(KeyMoveStates.Done, swept: "id10")));
+
+        failures.Should().Equal(new GateFailure("instance.destination_empty", "standard_keys:1"));
+    }
+
+    [Fact]
+    public async Task A_group_with_no_set_and_no_stream_needs_no_drain_while_another_group_has_some_on_the_source()
+    {
+        var source = Inventory() with { Streams = 2, Sets = 3, StreamsByGroup = Counts(Peer, 2), SetsByGroup = Counts(Peer, 3) };
+        var input = WithSource(WithoutStreamsAndScripts(Ready()), source) with { OtherGroups = [Peer] };
+
+        InstanceCapabilityGates.NeedsStreams(input, source).Should().BeFalse();
+        InstanceCapabilityGates.NeedsDrain(input, source).Should().BeFalse();
+        (await CopyAsync(input)).Select(failure => failure.Reason).Should().NotContain(reason => reason.Contains("drain", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("stream_of_no_group", true)]
+    [InlineData("own_stream", true)]
+    [InlineData("stream_of_an_unregistered_group", true)]
+    [InlineData("set_of_no_group", false)]
+    [InlineData("own_set", false)]
+    public void A_group_needs_a_drain_for_what_is_not_surely_another_groups(string condition, bool streams)
+    {
+        var both = Inventory() with { Streams = 2, Sets = 3, StreamsByGroup = Counts(Peer, 2), SetsByGroup = Counts(Peer, 3) };
+        var source = condition switch
+        {
+            "stream_of_no_group" => both with { Streams = 3 },
+            "own_stream" => both with { Streams = 3, StreamsByGroup = new Dictionary<string, long> { [Peer] = 2, [Group] = 1 } },
+            "stream_of_an_unregistered_group" => both with { StreamsByGroup = Counts("gone", 2) },
+            "set_of_no_group" => both with { Sets = 4 },
+            "own_set" => both with { Sets = 4, SetsByGroup = new Dictionary<string, long> { [Peer] = 3, [Group] = 1 } },
+            _ => throw new ArgumentOutOfRangeException(nameof(condition)),
+        };
+        var input = Ready() with { OtherGroups = [Peer] };
+
+        InstanceCapabilityGates.NeedsDrain(input, source).Should().BeTrue();
+        InstanceCapabilityGates.NeedsStreams(input, source).Should().Be(streams);
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(2, "invalid=1,")]
+    public async Task A_start_passes_over_the_standard_sets_of_another_group_on_the_source_and_over_no_other_invalid_key(long invalid, string? reason)
+    {
+        var source = Inventory() with { Invalid = invalid, InvalidSetsByGroup = Counts(Peer, 1) };
+
+        var failures = await CheckAsync(WithSource(Ready(), source) with { OtherGroups = [Peer] });
+
+        failures.Select(failure => failure.Reason.Split("foreign")[0]).Should().Equal(reason is null ? [] : [reason]);
+        (await CheckAsync(WithSource(Ready(), source))).Should().ContainSingle("a move of one group counts the key").Which.Gate.Should().Be("instance.source_inventory");
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task A_close_passes_over_the_standard_sets_of_another_group_and_over_no_other_invalid_key(long invalid, bool refused)
+    {
+        var input = Closing(Inventory(movable: 1) with { Invalid = invalid, InvalidSetsByGroup = Counts(Peer, 1), Residue = Counts("a", 1) });
+
+        (await InstanceMoveGates.CloseInventoryAsync(input, Ct)).Should().Equal(refused ? [new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue")] : []);
+    }
+
+    [Theory]
     [InlineData(KeyMoveStates.Done)]
     [InlineData(KeyMoveStates.Copied)]
     public async Task A_start_waits_for_another_group_whose_sweep_is_not_stored(string stage)
@@ -132,6 +223,30 @@ public sealed partial class InstanceMoveGateTests
         var failures = await CheckAsync(BesidePeer(Ready(), PeerDestination(5), PlannerKit.State(stage)));
 
         failures.Should().Equal(new GateFailure("instance.other_groups", Peer));
+    }
+
+    private static Dictionary<string, long> Counts(string name, long count) => new() { [name] = count };
+
+    private static InstanceMoveGateInput WithoutStreamsAndScripts(InstanceMoveGateInput input)
+    {
+        var caps = Caps(streams: false);
+        caps = caps with { Masters = [.. caps.Masters.Select(master => master with { ScriptAtomic = false, Scripts = false })] };
+        return input with { Source = input.Source with { Capabilities = caps } };
+    }
+
+    // The group's own cache has a stream topic, and every node says its receiving groups are ready.
+    private static InstanceMoveGateInput WithStreams(InstanceMoveGateInput input)
+    {
+        var ready = InstanceMoveRegistrationEvidence.Tokens(input.Start.Group, input.Start.State.Identity, readsBoth: true, receivingGroupsReady: true);
+        var nodes = input.Start.Advertised.Select(node => node with { Tokens = [.. node.Tokens, .. ready] }).ToArray();
+        var view = new InstanceSideView(input.Start.State, nodes, input.Start.ViewStable);
+        return input with
+        {
+            Caches = [.. input.Caches.Select(cache => cache with { Streams = true })],
+            Start = input.Start with { Advertised = nodes, Fresh = nodes },
+            Source = input.Source with { ReadView = (_, _) => Task.FromResult(view) },
+            Destination = input.Destination with { ReadView = (_, _) => Task.FromResult(view) },
+        };
     }
 
     // The keys, the slot controls and the control records a group has on the destination.

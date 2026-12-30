@@ -315,6 +315,7 @@ internal sealed class InstanceInventoryReader(
             Classes = inventory.Counts,
             SlotControlsByGroup = inventory.SlotControlsByGroup,
             AdmissionControlsByGroup = inventory.AdmissionControlsByGroup,
+            StreamsByGroup = inventory.StreamsByGroup,
             SetsByGroup = inventory.SetsByGroup,
             InvalidSetsByGroup = inventory.InvalidSetsByGroup,
             CheckpointsByGroup = inventory.CheckpointsByGroup,
@@ -605,8 +606,9 @@ internal sealed class InstanceInventoryReader(
         // By name, not by class alone: a group called tokens or contract makes its probe key read as a transfer record.
         var probe = category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord && InstanceKeyRegistration.IsDurabilityProbe(side.LibraryPrefix, logical, type);
         var checkpoint = side.IsDestination && category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord ? InstanceKeyRegistration.DestinationCheckpointGroup(side.LibraryPrefix, logical) : null;
-        var setGroup = type == RedisType.Set && category is InstanceKeyClass.Set or InstanceKeyClass.ForeignSource or InstanceKeyClass.Invalid ? rules.DestinationSetGroup(side, logical) : null;
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe, CheckpointGroup: checkpoint, SetGroup: setGroup);
+        var setGroup = type == RedisType.Set && category is InstanceKeyClass.Set or InstanceKeyClass.ForeignSource or InstanceKeyClass.Invalid ? rules.GroupOfSet(side, logical) : null;
+        var streamGroup = category == InstanceKeyClass.Stream ? rules.GroupOfStream(side, logical) : null;
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe, CheckpointGroup: checkpoint, SetGroup: setGroup, StreamGroup: streamGroup);
     }
 
     private (string? Group, string? AdmissionGroup) RecordGroups(InstanceKeyClass category, RedisType type, string logical)
@@ -629,7 +631,7 @@ internal sealed class InstanceInventoryReader(
     /// <summary>Which kinds of leftover a read classifies as the invalid or foreign key they were before the class existed, because no cap tolerates them.</summary>
     private readonly record struct KindsAsBefore(bool InPlace, bool Unclaimed, bool Foreign = false);
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false, bool DurabilityProbe = false, string? CheckpointGroup = null, string? SetGroup = null);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false, bool DurabilityProbe = false, string? CheckpointGroup = null, string? SetGroup = null, string? StreamGroup = null);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -684,6 +686,8 @@ internal sealed class InstanceInventoryReader(
 
         public Dictionary<string, long> AdmissionControlsByGroup { get; } = [with(StringComparer.Ordinal)];
 
+        public Dictionary<string, long> StreamsByGroup { get; } = [with(StringComparer.Ordinal)];
+
         public Dictionary<string, long> SetsByGroup { get; } = [with(StringComparer.Ordinal)];
 
         public Dictionary<string, long> InvalidSetsByGroup { get; } = [with(StringComparer.Ordinal)];
@@ -720,32 +724,28 @@ internal sealed class InstanceInventoryReader(
                 foreign.Add(entry.Key, InstanceLeftovers.NoOwner, wasInvalid: false, entry.NoTtl);
             }
 
-            if (entry.AdmissionGroup is { } admission)
-            {
-                AdmissionControlsByGroup[admission] = AdmissionControlsByGroup.GetValueOrDefault(admission) + 1;
-            }
-
-            if (entry.SetGroup is { } set)
-            {
-                var sets = entry.Class == InstanceKeyClass.Invalid ? InvalidSetsByGroup : SetsByGroup;
-                sets[set] = sets.GetValueOrDefault(set) + 1;
-            }
-
-            if (entry.CheckpointGroup is { } checkpoint)
-            {
-                CheckpointsByGroup[checkpoint] = CheckpointsByGroup.GetValueOrDefault(checkpoint) + 1;
-            }
-
+            CountFor(AdmissionControlsByGroup, entry.AdmissionGroup);
+            CountFor(entry.Class == InstanceKeyClass.Invalid ? InvalidSetsByGroup : SetsByGroup, entry.SetGroup);
+            CountFor(StreamsByGroup, entry.StreamGroup);
+            CountFor(CheckpointsByGroup, entry.CheckpointGroup);
             if (entry.RecordGroup is { } group)
             {
                 if (entry.Class == InstanceKeyClass.SlotControl)
                 {
-                    SlotControlsByGroup[group] = SlotControlsByGroup.GetValueOrDefault(group) + 1;
+                    CountFor(SlotControlsByGroup, group);
                 }
                 else
                 {
                     Groups.Add(group);
                 }
+            }
+        }
+
+        private static void CountFor(Dictionary<string, long> counts, string? group)
+        {
+            if (group is not null)
+            {
+                counts[group] = counts.GetValueOrDefault(group) + 1;
             }
         }
 
