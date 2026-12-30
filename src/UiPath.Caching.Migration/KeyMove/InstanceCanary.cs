@@ -12,9 +12,16 @@ internal sealed class InstanceCanary(
     Func<string, Func<string, InstanceKeyOwnership>>? ownership = null,
     IInstanceAllowedKeyRecords? records = null)
 {
+    /// <summary>The alert of a pass that found keys written to the source after the copy.</summary>
+    internal const string KeysFoundAlert = "canary_keys_found";
+
     private const string EndCursor = "0";
 
     private readonly ConcurrentDictionary<string, InstanceCanaryEvidence> _last = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _told = new(StringComparer.Ordinal);
+
+    /// <summary>Told the group, the code and the detail of a pass that found keys, at most once per <see cref="StageDriver.DirectAlertEvery"/> for a group; the detail names no key.</summary>
+    internal Action<string, string, string>? Report { get; init; }
 
     /// <summary>The evidence of the last pass over the source for the state the gate binds; null outside the forward copied state or when an instance changed during the pass.</summary>
     public async Task<InstanceCanaryEvidence?> ReadAsync(string group, StateRecord bound, CancellationToken cancellationToken)
@@ -52,6 +59,12 @@ internal sealed class InstanceCanary(
         var residue = state.CacheIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => 0L, StringComparer.Ordinal);
         var evidence = new InstanceCanaryEvidence(group, state.Identity, allowed.Signature, new DrainReport(found == 0, residue, found), before, time.GetUtcNow(), time.GetTimestamp());
         _last[group] = evidence;
+        if (found > 0 && (!_told.TryGetValue(group, out var told) || time.GetElapsedTime(told) >= StageDriver.DirectAlertEvery))
+        {
+            _told[group] = time.GetTimestamp();
+            Report?.Invoke(group, KeysFoundAlert, $"{SideCapabilities.Label(RecordSide.Src)}: up to {found} keys were written after the copy");
+        }
+
         return evidence;
     }
 

@@ -279,7 +279,7 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
         return InterceptingProxy.Wrap(database, (method, args) =>
         {
             var script = method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string text, RedisKey[], RedisValue[], CommandFlags] && !text.Contains(RoomStep, StringComparison.Ordinal);
-            if ((!script && method.Name != nameof(IDatabase.CreateTransaction)) || Interlocked.Increment(ref calls) != call)
+            if ((!script && method.Name != nameof(IDatabase.CreateTransaction)) || (call != EveryCall && Interlocked.Increment(ref calls) != call))
             {
                 return InterceptingProxy.Proceed;
             }

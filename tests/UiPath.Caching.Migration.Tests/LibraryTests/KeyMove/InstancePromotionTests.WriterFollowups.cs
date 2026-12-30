@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
@@ -11,6 +12,7 @@ public sealed partial class InstancePromotionTests
     private const string BusyInstrument = KeyMoveTelemetry.WitnessBusyInstrument;
     private const string BrokenInstrument = KeyMoveTelemetry.ContractBrokenInstrument;
     private const string NoReply = "Timeout awaiting the reply.";
+    private const int EveryCall = 0;
     private const string NewMoveId = "another-move";
     private const string ReadOnlyReply = "READONLY You can't write against a read only replica.";
     private const string OutOfMemoryReply = "OOM command not allowed when used memory > 'maxmemory'.";
@@ -314,6 +316,88 @@ public sealed partial class InstancePromotionTests
         sameMove.Should().Be(second);
         other.Reason.Should().NotBe(InstanceWriteResult.ContractBroken);
         broken.Measured.Should().ContainSingle().Which.Tags["side"].Should().Be("src");
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_broken_contract_is_told_once_per_group_and_move_without_a_key(bool scripts)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var alerts = Channel.CreateUnbounded<KeyMoveAlert>();
+        InstanceWriter? opened = null;
+        var writing = string.Empty;
+
+        // A source call that finds the token of the write is its check. The second write runs inside the first, so both passed the check for a broken group.
+        var src = AtCall(kit.RawSrc, EveryCall, before: async () =>
+        {
+            if (await kit.RawSrc.KeyDeleteAsync(Records(kit, RecordSide.Src, kit.LibraryPrefix + writing).Effect.Tokens) && writing == "contract-a")
+            {
+                await LoseAsync("contract-b", state.Id);
+            }
+        });
+        opened = Writer(kit, src: src, alert: alert => alerts.Writer.TryWrite(alert));
+        using var broken = new KeyMoveMeterRecorder(BrokenInstrument, kit.Group);
+
+        await LoseAsync("contract-a", state.Id);
+        var first = await alerts.Reader.ReadAsync(Ct);
+        await LoseAsync("contract-c", NewMoveId);
+        var second = await alerts.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        await LoseAsync("contract-d", state.Id);
+
+        using var scope = new AssertionScope();
+        foreach (var alert in new[] { first, second })
+        {
+            alert.Group.Should().Be(kit.Group);
+            alert.Code.Should().Be("move_contract_broken");
+            alert.Detail.Should().StartWith("contract_broken:Src:").And.NotContain("contract-").And.NotContain(kit.LibraryPrefix);
+        }
+
+        alerts.Reader.TryRead(out _).Should().BeFalse("each move of the group is told once");
+        broken.Measured.Should().HaveCount(4, "the counter counts every write");
+
+        async Task LoseAsync(string name, string id)
+        {
+            writing = name;
+            var logical = kit.LibraryPrefix + name;
+            await kit.RawSrc.StringSetAsync(L(kit, logical), "v0");
+            await kit.RawSrc.HashSetAsync(Records(kit, RecordSide.Src, logical).Effect.Control, StateFields.Id, id);
+            await kit.RawDst.HashSetAsync(Records(kit, RecordSide.Dst, logical).Effect.Control, StateFields.Id, id);
+            await opened!.WriteAsync(kit.Group, logical, OriginBacked, state with { Id = id }, "v1", MoveScripts.NoExpiry, Ct);
+        }
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_alert_handler_that_blocks_or_throws_does_not_hold_or_fail_the_write(bool throws)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "contract-handler";
+        var l = Records(kit, RecordSide.Src, logical).Effect;
+        await kit.RawSrc.StringSetAsync(l.Data, "v0");
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cut = Writer(kit, src: AtCall(kit.RawSrc, WriterSourceCheckCall, before: () => kit.RawSrc.KeyDeleteAsync(l.Tokens)), alert: _ =>
+        {
+            entered.TrySetResult();
+            if (throws)
+            {
+                throw new InvalidOperationException("the handler of the application failed");
+            }
+
+#pragma warning disable xUnit1031 // The handler blocks its thread on purpose, as code of an application can.
+            ended.Task.Wait(Ct);
+#pragma warning restore xUnit1031
+        });
+
+        var result = await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);
+        await entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        ended.SetResult();
+
+        result.Outcome.Should().Be(InstanceWriteOutcome.Unknown);
     }
 
     [Theory]

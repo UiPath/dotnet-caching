@@ -17,12 +17,16 @@ internal sealed class InstanceWriter
 
     // The move id that lost its contract, by group; a state with another id is a new move and writes again.
     private readonly ConcurrentDictionary<string, string> _broken = new(StringComparer.Ordinal);
+
+    // The moves whose broken contract was told: a late write of an earlier move breaks its group again.
+    private readonly ConcurrentDictionary<(string Group, string Id), byte> _told = new();
     private readonly InstanceWitness _witness;
     private readonly InstanceSourceBreaker _breaker;
     private readonly long _fenceLife;
+    private readonly Action<KeyMoveAlert>? _alert;
     private volatile bool _anyBroken;
 
-    internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, IReplicaWait? replicaWait = null)
+    internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, IReplicaWait? replicaWait = null, Action<KeyMoveAlert>? alert = null)
     {
         ArgumentNullException.ThrowIfNull(witness);
         ArgumentNullException.ThrowIfNull(breaker);
@@ -31,6 +35,7 @@ internal sealed class InstanceWriter
         _breaker = breaker;
         _fenceLife = (long)fenceLife.TotalMilliseconds;
         ReplicaWait = replicaWait;
+        _alert = alert;
     }
 
     // What a discarded source transaction is probed with: nothing when the step probed already, a write that a full memory does not refuse (from Redis 7.4) after deletes alone, one that it does after any store.
@@ -719,6 +724,13 @@ internal sealed class InstanceWriter
         _broken[call.Group] = call.Id;
         _anyBroken = true;
         KeyMoveTelemetry.CountContractBroken(call.Group, side);
+
+        // The handler is code of the application and may block, so it never runs on the write's path.
+        if (_alert is { } alert && _told.TryAdd((call.Group, call.Id), 0))
+        {
+            var told = new KeyMoveAlert(call.Group, CheckedMove.ContractBrokenAlert, $"{StateFields.ContractHoldPrefix}{side}: {result.ContractError} This node refuses further writes of the group for this move.");
+            _ = Task.Run(() => alert(told), CancellationToken.None);
+        }
     }
 
     private CheckedBump Bump(bool mark) => new(MoveScripts.NewNonce(), _fenceLife, mark);

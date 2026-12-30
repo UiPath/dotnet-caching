@@ -399,7 +399,9 @@ Send the first enable once per group. If both instances lose every record of the
 
 ## Holds
 
-`HoldAsync(group, reason)` keeps the group at its stage until `ResumeAsync`. A step back still runs while a group is held. The move also holds itself, for example when a node without key move support joins, canary keys are counted, or a server no longer gives the [failover evidence](#how-a-move-notices-a-failover) of the move (`instance_evidence_lost`). `AutomaticHold` shows that reason. `ResumeAsync` clears both kinds after pending contract keys are reconciled. Its result gives the refusal reason and any keys still pending.
+`HoldAsync(group, reason)` keeps the group at its stage until `ReleaseHoldAsync` or `ResumeAsync`. A step back still runs while a group is held. The move also holds itself, for example when a node without key move support joins, canary keys are counted, or a server no longer gives the [failover evidence](#how-a-move-notices-a-failover) of the move (`instance_evidence_lost`). `AutomaticHold` shows that reason. `ResumeAsync` clears both kinds after pending contract keys are reconciled. Its result gives the refusal reason and any keys still pending.
+
+`ReleaseHoldAsync(group)` clears only the operator's hold. A hold the move set itself stays, also one whose reason starts with `contract_broken:`. Use it when an application holds a group by itself and wants to take back only its own hold. It answers `Resumed` once the operator's hold is clear, also when none was set, and the group can still be held: read `AutomaticHold`. There is one operator's hold per group, so the call also clears the one that a person, a [rebuild](#a-lost-state-record), a recovery or a claim conflict set.
 
 ## Why a group waits
 
@@ -566,7 +568,7 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 | `Serializer.Write` and `Serializer.MigrateOnRead` of a policy | `json`, and no rewrite when no policy sets `MigrateOnRead` | Restart | Turn the rewrite on once the format is written. Turn it off at any time. | A rewrite is upward only and is never undone. Both formats stay readable. |
 | Running library’s release floor | Advertised by nodes running the intent model | Restart | Deploy a qualifying build to every node. | A missing floor advert blocks start (`start.release_floor`). |
 | Stage flag (`IMigrationStageSource`) | No view until the first valid read, so the group stays `Off` | Live, polled every 2 seconds from `Preparing` to `Copied`, and at `Off` for a group added with `listed: true`. Polled every 60 seconds otherwise | Up at any time, one stage per step, each through its gates. Down from `Preparing` to `Copied` after the lower flag held for 60 seconds. | A missing or unknown value keeps the last view. Below `done` on a `Done` group only raises `flag_below_closed`. |
-| `HoldAsync` and `ResumeAsync` | Not held | Live command | Hold or resume at any stage. | A hold never changes the flag. A step back still runs while held. |
+| `HoldAsync`, `ReleaseHoldAsync` and `ResumeAsync` | Not held | Live command | Hold or resume at any stage. | A hold never changes the flag. A step back still runs while held. |
 | `KeyMove:Pause` under the router section (an instance move's failure tolerance) | 3 failures in an hour, a 5 minute soak | Live, read on each leader pass | Any value in range. | A value out of range fails the start. On a reload it leaves the last valid settings in use. |
 | `KeyMove:ClockSkewBound` under the router section | 2 seconds | Restart | A positive duration, or `-00:00:00.001` to turn the check off. | A server clock further off blocks the start (`clock_skew`). |
 | `KeyMove:Mover` under the router section (the mover's rate) | 1,000 keys and 10 MiB per second at the start of a unit | Live, read on each evaluation | Any value the validator accepts. | A refused value, such as a rate under its floor, fails the start. On a reload it leaves the last valid value in use. |
@@ -697,6 +699,11 @@ The stage flag expresses intent. The leader waits for the next step's gates, rep
 Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, cutover, node list or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill. An active hold blocks a forward drain.
 
 `UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. Match the IDs shown in `BlockingGates` to the checks in the stage and controls tables. A stalled replication barrier reports `transition.barrier`.
+
+Two alerts tell an application that runs a move by itself to stop and look:
+
+- `move_contract_broken` means a write of an instance move lost the token or the witness that proves it. The detail starts with `contract_broken:` and the side, `Src` or `Dst`. The move does not hold the group for it: the node of the write refuses further writes of the group for that move, and each node raises the alert once per group and state id. The counter `uipath.caching.keymove.contract_broken` counts each of those writes. The handler does not run on the path of the write, so a slow handler does not delay it.
+- `canary_keys_found` means the close check of an instance move found keys that were written to the source after the copy. The detail is the side and the count, such as `src: up to 3 keys were written after the copy`. A scan can return a key twice, so the count is an upper bound. It is raised at most once a minute while keys are found, and only while the leader checks the gates of Close. The move is not held, but Close waits with `close.canary`.
 
 Instance recovery also emits these alerts.
 

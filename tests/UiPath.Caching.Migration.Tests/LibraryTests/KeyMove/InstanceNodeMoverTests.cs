@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
@@ -436,6 +437,53 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         {
             await node.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task Keys_the_close_canary_finds_are_told_at_most_once_a_minute_with_the_count_and_no_key()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await CopiedAsync(kit);
+        RedisKey[] keys = [Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:late1"), Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:late2")];
+        foreach (var key in keys)
+        {
+            await kit.RawSrc.StringSetAsync(key, "v1");
+        }
+
+        // A counter of the row's own: the kit's follows every client event on its multiplexers, and a stray one voids the pass.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var alerts = new ConcurrentQueue<KeyMoveAlert>();
+        var node = Node(kit, changes: changes, alert: alerts.Enqueue);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            await node.ReadCanary!(kit.Group, state, Ct);
+            await node.ReadCanary(kit.Group, state, Ct);
+            var afterReuse = Found();
+            kit.Time.Advance(ReuseFor);
+            await node.ReadCanary(kit.Group, state, Ct);
+            var afterSecondPass = Found();
+            kit.Time.Advance(StageDriver.DirectAlertEvery);
+            await node.ReadCanary(kit.Group, state, Ct);
+            var afterAMinute = Found();
+            await kit.RawSrc.KeyDeleteAsync(keys);
+            kit.Time.Advance(ReuseFor);
+            await node.ReadCanary(kit.Group, state, Ct);
+
+            using var scope = new AwesomeAssertions.Execution.AssertionScope();
+            afterReuse.Should().ContainSingle("a reused pass is not told again").Which.Should().Match<KeyMoveAlert>(a => a.Group == kit.Group && a.Detail.StartsWith("src: up to 2 "));
+            afterReuse.Should().OnlyContain(a => !a.Detail.Contains("late") && !a.Detail.Contains(kit.LibraryPrefix));
+            afterSecondPass.Should().ContainSingle("the passes come every few seconds");
+            afterAMinute.Should().HaveCount(2);
+            Found().Should().HaveCount(2, "a clean pass tells nothing");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+
+        KeyMoveAlert[] Found() => [.. alerts.Where(a => a.Code == "canary_keys_found")];
     }
 
     [Fact]
