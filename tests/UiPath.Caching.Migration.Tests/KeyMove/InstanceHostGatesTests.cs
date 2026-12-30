@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
@@ -521,6 +522,58 @@ public sealed class InstanceHostGatesTests
         InstanceGateInputs.AllowedKeysForDryRun(refused).Should().BeNull("one refused key makes the whole list unvalidated");
         InstanceGateInputs.AllowedKeysForDryRun(valid)!.Holds(RecordSide.Src, valid.Source.ToPhysical("unowned")).Should().BeTrue();
     }
+
+    // A layout that leads with the affix leaves a set key outside the owned prefix, where it is read as foreign.
+    [Theory]
+    [InlineData(true, "finished", null)]
+    [InlineData(false, "finished", null)]
+    [InlineData(true, "own", "standard_keys:1")]
+    [InlineData(false, "own", "standard_keys:1")]
+    [InlineData(true, "two_sets", "standard_keys:1")]
+    [InlineData(false, "two_sets", "standard_keys:1")]
+    [InlineData(true, "set_and_hash", "standard_keys:1")]
+    [InlineData(true, "map_throws", "unowned_standard_keys")]
+    [InlineData(false, "map_throws", "standard_keys:1")]
+    [InlineData(false, "in_place_name", "standard_keys:1")]
+    [InlineData(false, "no_set", "standard_keys:1")]
+    [InlineData(false, "string_at_the_name", "standard_keys:1")]
+    public async Task Only_a_set_that_one_set_cache_of_another_registered_group_claims_is_left_out_of_the_empty_check(bool suffix, string condition, string? reason)
+    {
+        const string finished = "g2";
+        const string end = ".app.s";
+        var tail = suffix ? end : string.Empty;
+        KeyMoveCache Of(string name, string group, KeyMoveKind kind = KeyMoveKind.Set) => new(
+            name, group, false, false, false, null, "q:*" + tail, k => "q:" + k + tail, k => k.StartsWith("q:", StringComparison.Ordinal) ? k[2..] : null, "n:q:*" + tail, k => "n:q:" + k + tail, k => k.StartsWith("n:q:", StringComparison.Ordinal) ? k[4..] : null, Kind: kind);
+        KeyMoveCache[] caches = condition switch
+        {
+            "own" => [Of("queue", Group)],
+            "two_sets" => [Of("queue", finished), Of("more", Group)],
+            "set_and_hash" => [Of("queue", finished), Of("rows", Group, KeyMoveKind.Hash)],
+            "map_throws" => [Of("queue", finished), Of("more", Group) with { OwnsStandard = _ => throw new FormatException() }],
+            "no_set" => [],
+            _ => [Of("queue", finished)],
+        };
+        var composer = KeyComposer.From(suffix ? new KeyLayout('.', KeyPlacement.Suffix, "app.s") : new KeyLayout(':', KeyPlacement.Prefix, "lib:s"));
+        var registration = InstanceMoveHost.GatesOf(
+            Options(null) with { Move = new InstanceMoveSpec([Group, finished], null!, new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))) },
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()),
+            new RegisteredKeySpace([.. caches.Where(cache => cache.Kind != KeyMoveKind.Set)], "lib:", composer: composer),
+            Prefixes,
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"),
+            caches,
+            composer: composer).Registration;
+        var primary = new LibraryTests.KeyMove.ScriptedPrimary(new IPEndPoint(IPAddress.Loopback, 6379));
+        primary.Databases[0] = new() { [(condition == "in_place_name" ? "q:1" : "n:q:1") + tail] = condition == "string_at_the_name" ? "string" : "set" };
+
+        var inventory = await LibraryTests.KeyMove.InstanceInventoryScopeTests.ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty, registration: registration, composer: composer, affixes: suffix ? [end] : null);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: [finished])?.Reason.Should().Be(reason);
+        (InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: [finished]) is null).Should().Be(reason is null);
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().NotBeNull("one group alone counts every set");
+    }
+
     private static InstanceKeyRegistration SuffixRegistration(KeyComposer? composer, params KeyMoveCache[] caches) => InstanceMoveHost.GatesOf(
         Options(null),
         new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 3), true, Streams()),

@@ -57,6 +57,21 @@ public class RegisteredKeySpaceTests
         OwnerOf("n:x:k1").Should().BeNull("no cache owns the key");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_key_that_caches_of_two_groups_claim_as_different_types_has_no_owner_in_a_move_of_two_groups(bool hash)
+    {
+        const string key = Library + "n:c:k1";
+        var (stored, claimed, type) = hash ? (KeyMoveKind.Hash, KeyMoveKind.String, RedisType.Hash) : (KeyMoveKind.String, KeyMoveKind.Hash, RedisType.String);
+        var owner = RegisteredTraitsTests.Cache("c", group: "g2") with { Kind = stored };
+        var other = RegisteredTraitsTests.Cache("h", group: "g1") with { Kind = claimed, StandardPattern = Library + "n:*", ParseStandard = k => k[Library.Length..] };
+
+        InstanceKeyRegistration.FinalDataOwner(Space(owner, other), ["g1", "g2"], key, type).Should().BeNull("a cache of the other group claims the name too");
+        InstanceKeyRegistration.FinalDataOwner(Space(owner), ["g1", "g2"], key, type).Should().Be("c");
+        InstanceKeyRegistration.FinalDataOwner(Space(owner, other with { Group = "g2" }), ["g2"], key, type).Should().Be("c", "a move of one group reads the key as before");
+    }
+
     [Fact]
     public void A_key_two_caches_accept_has_both_owners_and_is_never_movable_even_when_only_one_of_them_manages_it()
     {

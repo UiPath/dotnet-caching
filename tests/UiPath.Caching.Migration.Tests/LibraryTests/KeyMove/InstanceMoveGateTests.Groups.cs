@@ -56,7 +56,7 @@ public sealed partial class InstanceMoveGateTests
 
     [Theory]
     [InlineData("own_key", "standard_keys:1")]
-    [InlineData("own_unknown_control", "standard_keys:1")]
+    [InlineData("unknown_control", "standard_keys:1")]
     [InlineData("transfer_record", "standard_keys:1")]
     [InlineData("checkpoint", "standard_keys:1")]
     [InlineData("lock", "standard_keys:1")]
@@ -73,14 +73,14 @@ public sealed partial class InstanceMoveGateTests
         var destination = condition switch
         {
             "own_key" => finished with { Movable = 6, Residue = new Dictionary<string, long> { ["a"] = 1, [PeerCache] = 5 } },
-            "own_unknown_control" => With(InstanceKeyClass.Control) with { TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6, [Group] = 1 } },
+            "unknown_control" => With(InstanceKeyClass.Control),
             "transfer_record" => finished with { TransferRecords = 1 },
             "checkpoint" => With(InstanceKeyClass.Control) with { CheckpointsByGroup = new Dictionary<string, long> { [Peer] = 1 } },
             "lock" => With(InstanceKeyClass.Lock),
             "foreign_key" => With(InstanceKeyClass.ForeignSource),
             "unregistered_cache" => finished with { Movable = 6, Residue = new Dictionary<string, long> { [PeerCache] = 5, ["c"] = 1 } },
             "unregistered_slot_control" => With(InstanceKeyClass.SlotControl) with { SlotControlsByGroup = new Dictionary<string, long> { [Peer] = 2, ["gone"] = 1 } },
-            "unregistered_control" => With(InstanceKeyClass.Control) with { TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6, ["gone"] = 1 } },
+            "unregistered_control" => With(InstanceKeyClass.Control) with { AdmissionControlsByGroup = new Dictionary<string, long> { [Peer] = 4, ["gone"] = 1 } },
             "key_with_no_owner" => finished with { Invalid = 1 },
             _ => throw new ArgumentOutOfRangeException(nameof(condition)),
         };
@@ -104,10 +104,9 @@ public sealed partial class InstanceMoveGateTests
     private static InstanceInventory PeerDestination(long keys) => Inventory(movable: keys, groups: [Peer]) with
     {
         Residue = new Dictionary<string, long> { [PeerCache] = keys },
-        Classes = Classes((InstanceKeyClass.Data, keys), (InstanceKeyClass.SlotControl, 2), (InstanceKeyClass.Control, 6)),
+        Classes = Classes((InstanceKeyClass.Data, keys), (InstanceKeyClass.SlotControl, 2), (InstanceKeyClass.Control, 4)),
         SlotControlsByGroup = new Dictionary<string, long> { [Peer] = 2 },
         AdmissionControlsByGroup = new Dictionary<string, long> { [Peer] = 4 },
-        TaggedControlsByGroup = new Dictionary<string, long> { [Peer] = 6 },
     };
 
     private static InstanceMoveGateInput BesidePeer(InstanceMoveGateInput input, InstanceInventory destination, StateRecord peer)

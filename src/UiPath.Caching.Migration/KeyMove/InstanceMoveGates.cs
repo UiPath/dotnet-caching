@@ -54,14 +54,14 @@ internal static partial class InstanceMoveGates
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint. The keys, the slot controls and the tagged control records of the other registered groups are left out too, but never their transfer records or checkpoints: a finished move leaves none.</summary>
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint. The keys, the sets, and the slot and admission controls of the other registered groups are left out too, but never their transfer records or checkpoints: a finished move leaves none.</summary>
     internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false, IReadOnlyCollection<string>? otherGroups = null, IReadOnlySet<string>? otherCaches = null)
     {
         var movable = destination.Movable - CountOf(destination.Residue, otherCaches);
         var slots = destination.SlotControlsByGroup.GetValueOrDefault(group) + CountOf(destination.SlotControlsByGroup, otherGroups);
-        var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group) - CountOf(destination.TaggedControlsByGroup, otherGroups);
+        var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group) - CountOf(destination.AdmissionControlsByGroup, otherGroups);
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
-        var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+        var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource) - CountOf(destination.SetsByGroup, otherGroups);
         var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
         return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > 0), DestinationEmpty);

@@ -21,7 +21,8 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? FinalScanPatterns = null,
     IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null,
     bool AcceptForeignKeys = false,
-    Func<string, bool>? RouterAckName = null)
+    Func<string, bool>? RouterAckName = null,
+    Func<string, string?>? SetGroup = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -36,7 +37,8 @@ internal sealed record InstanceKeyRegistration(
 
     private static readonly RedisType[] NativeTypes = [RedisType.String, RedisType.Hash, RedisType.Set, RedisType.List, RedisType.SortedSet, RedisType.Stream];
 
-    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
+    /// <summary>The one cache that owns the key as its data, or null. In a move of several groups a cache of another type, or one of <paramref name="caches"/> that keeps a set, must not claim the name either: the gates leave out what another group owns.</summary>
+    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type, IReadOnlyList<KeyMoveCache>? caches = null)
     {
         if (KeyInventory.KindOf(type) is null)
         {
@@ -66,8 +68,14 @@ internal sealed record InstanceKeyRegistration(
             owner = only;
         }
 
-        return owner;
+        return owner is null || groups.Count == 1 || (ClaimsOfAnyType(space, groups[0], key) == 1 && !ClaimingSets(caches ?? [], key).Any()) ? owner : null;
     }
+
+    /// <summary>The group of the set cache that owns the key on the new side, or null when no set does, or when another cache of any type claims the name too.</summary>
+    public static string? SetGroupOf(IGroupKeySpace space, IReadOnlyList<string> groups, IReadOnlyList<KeyMoveCache> caches, string key) =>
+        ClaimingSets(caches, key).Take(2).ToArray() is [var only] && GlobPatterns.Matches(only.StandardPattern, key) && Owns(only.ParseStandard, only.OwnsStandard, key) && ClaimsOfAnyType(space, groups[0], key) == 0
+            ? only.Group
+            : null;
 
     /// <summary>Whether any group's cache claims the key as its data, whether or not the claim is valid: an owner, a second one, a blocker, or a key a version of it left behind. Unlike <see cref="FinalDataOwner"/>, a claim that is invalid still counts.</summary>
     public static bool ClaimedByCache(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
@@ -202,21 +210,6 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
-    /// <summary>The group in the hash tag of a move's control record, or null. The tag of a witness or durability record is a slot's, which can read like a group's name, so such a record has none.</summary>
-    public static string? TagGroup(string library, string logical)
-    {
-        var prefix = library + MoveKeyNames.Keyspace + ":{";
-        var close = logical.StartsWith(prefix, StringComparison.Ordinal) ? logical.IndexOf("}:", prefix.Length, StringComparison.Ordinal) : -1;
-        if (close < 0)
-        {
-            return null;
-        }
-
-        var record = logical.AsSpan(close + 2);
-        var group = logical[prefix.Length..close];
-        return !record.StartsWith("witness", StringComparison.Ordinal) && !record.StartsWith("durable:", StringComparison.Ordinal) && ClaimGrammar.ValidGroup(group) ? group : null;
-    }
-
     /// <summary>The group whose witness checkpoint on the destination the key belongs to, or null.</summary>
     public static string? DestinationCheckpointGroup(string library, string logical)
     {
@@ -321,6 +314,16 @@ internal sealed record InstanceKeyRegistration(
     private static bool IsSlotTag(string tag) => tag.Length is > 0 and <= SlotTags.MaxLength && SlotTags.For(HashSlot.Of(tag)) == tag;
 
     // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
+    // The string and hash caches of every group that claim the name, whatever is stored there.
+    private static int ClaimsOfAnyType(IGroupKeySpace space, string group, string key) =>
+        space.Inspect(group, MoveSide.Standard, key, kind: null, includeUnversionedStandard: true).Owners.Count;
+
+    // The set caches that scan the name and take it on that side; a map that throws counts as a claim.
+    private static IEnumerable<KeyMoveCache> ClaimingSets(IReadOnlyList<KeyMoveCache> caches, string key) =>
+        caches.Where(cache => cache.Kind == KeyMoveKind.Set &&
+            ((GlobPatterns.Matches(cache.StandardPattern, key) && Claims(cache.ParseStandard, cache.OwnsStandard, key)) ||
+                (GlobPatterns.Matches(cache.InPlacePattern, key) && Claims(cache.ParseInPlace, cache.OwnsInPlace, key))));
+
     private static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)
     {
         try

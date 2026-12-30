@@ -107,10 +107,8 @@ public sealed class InstanceInventoryScopeTests
     [InlineData("state", "hash")]
     [InlineData("state:enrollment", "hash")]
     [InlineData("dry", "hash")]
-    [InlineData("dry:rev", "hash")]
     [InlineData("allowed", "hash")]
     [InlineData("lead", "string")]
-    [InlineData("prog", "hash")]
     public async Task A_control_record_tagged_with_another_registered_group_is_left_out(string record, string type)
     {
         var primary = new ScriptedPrimary(First);
@@ -120,6 +118,24 @@ public sealed class InstanceInventoryScopeTests
 
         InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["other"]).Should().BeNull();
         InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["another"])!.Reason.Should().Be("standard_keys:1", "the group is not registered");
+    }
+
+    [Theory]
+    [InlineData("unknown", "hash")]
+    [InlineData("prog", "hash")]
+    [InlineData("dry:rev", "hash")]
+    [InlineData("lead", "hash")]
+    [InlineData("state:enrollment", "string")]
+    [InlineData("dry", "string")]
+    [InlineData("allowed", "set")]
+    public async Task A_record_of_another_registered_group_with_an_unknown_name_or_the_wrong_type_still_counts(string record, string type)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"lib:mg:{{other}}:{record}"] = type };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["other"])!.Reason.Should().Be("standard_keys:1");
     }
 
     [Theory]
@@ -878,6 +894,19 @@ public sealed class InstanceInventoryScopeTests
             applicationMaintainer: applicationMaintainer);
     }
 
+    internal static Task<InstanceInventory> ReadAsync(
+        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null, IReadOnlyList<string>? prefixes = null, KeyComposer? composer = null, IReadOnlyList<string>? affixes = null)
+    {
+        var raw = Substitute.For<IDatabase>();
+        raw.Database.Returns(0);
+        var side = SideOf(role, connectorPrefix, raw, composer, affixes);
+        var time = new ManualTimeProvider();
+        var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
+        registration ??= Registration(role == RecordSide.Dst);
+        var reader = new InstanceInventoryReader(scanner, side, raw, registration, time, dependencyServers: () => [], destinationClaimKey: claimKey, receivingStreamKeys: receiving, allowedKeys: allowed, allowedPrefixes: InstanceAllowedKeys.PrefixesOf(prefixes));
+        return stored is null ? reader.ReadAsync(Budget, Ct) : reader.ReadStoredAsync(Budget, stored, role, Ct);
+    }
+
     private static string Quarantine(string stream) => "lib:h:caching:meta:stream$" + stream + "$";
 
     private static Dictionary<RedisKey, string> OtherApplications(int count)
@@ -921,18 +950,5 @@ public sealed class InstanceInventoryScopeTests
             NodeListKey: "lib:caching:nodes",
             SourceMaintainer: destination ? null : maintainer,
             DestinationMaintainer: destination ? maintainer : null);
-    }
-
-    private static Task<InstanceInventory> ReadAsync(
-        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null, IReadOnlyList<string>? prefixes = null, KeyComposer? composer = null, IReadOnlyList<string>? affixes = null)
-    {
-        var raw = Substitute.For<IDatabase>();
-        raw.Database.Returns(0);
-        var side = SideOf(role, connectorPrefix, raw, composer, affixes);
-        var time = new ManualTimeProvider();
-        var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
-        registration ??= Registration(role == RecordSide.Dst);
-        var reader = new InstanceInventoryReader(scanner, side, raw, registration, time, dependencyServers: () => [], destinationClaimKey: claimKey, receivingStreamKeys: receiving, allowedKeys: allowed, allowedPrefixes: InstanceAllowedKeys.PrefixesOf(prefixes));
-        return stored is null ? reader.ReadAsync(Budget, Ct) : reader.ReadStoredAsync(Budget, stored, role, Ct);
     }
 }
