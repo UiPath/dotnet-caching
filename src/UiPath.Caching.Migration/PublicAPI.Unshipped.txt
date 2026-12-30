@@ -547,3 +547,39 @@ const UiPath.Caching.Migration.KeyMoveApprovalKinds.StreamGroupAbandon = "stream
 UiPath.Caching.Migration.IKeyMoveOperations.ApproveStreamDiscardAsync(string! group, string! stream, string! confirm, string! operatorId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveApproval>!
 UiPath.Caching.Migration.IKeyMoveOperations.ApproveStreamGroupAbandonAsync(string! group, string! stream, string! consumerGroup, string! confirm, string! operatorId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveApproval>!
 UiPath.Caching.Migration.ISourceCache<T>.ReadManyAsync(System.Collections.Generic.IReadOnlyList<string!>! keys, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.SourceRead<T!>[]?>
+UiPath.Caching.Migration.MoveMode
+UiPath.Caching.Migration.MoveMode.InstanceMove = 1 -> UiPath.Caching.Migration.MoveMode
+UiPath.Caching.Migration.MoveMode.KeyMove = 0 -> UiPath.Caching.Migration.MoveMode
+UiPath.Caching.Migration.MoveModePick
+UiPath.Caching.Migration.MoveModePick.DisposeAsync() -> System.Threading.Tasks.ValueTask
+UiPath.Caching.Migration.MoveModePick.Mode.get -> UiPath.Caching.Migration.MoveMode
+UiPath.Caching.Migration.MoveModePickException
+UiPath.Caching.Migration.MoveModePickException.MoveModePickException() -> void
+UiPath.Caching.Migration.MoveModePickException.MoveModePickException(string! message) -> void
+UiPath.Caching.Migration.MoveModePickException.MoveModePickException(string! message, System.Exception! innerException) -> void
+UiPath.Caching.Migration.MoveModePickOptions
+UiPath.Caching.Migration.MoveModePickOptions.Configuration.get -> Microsoft.Extensions.Configuration.IConfiguration?
+UiPath.Caching.Migration.MoveModePickOptions.Configuration.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.Destination.get -> UiPath.Caching.Redis.IRedisConnector?
+UiPath.Caching.Migration.MoveModePickOptions.Destination.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.Groups.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.Migration.MoveModePickOptions.Groups.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.KeyNamespace.get -> string!
+UiPath.Caching.Migration.MoveModePickOptions.KeyNamespace.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.LibraryKeyPrefix.get -> string!
+UiPath.Caching.Migration.MoveModePickOptions.LibraryKeyPrefix.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
+UiPath.Caching.Migration.MoveModePickOptions.Logger.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.MoveModePickOptions() -> void
+UiPath.Caching.Migration.MoveModePickOptions.ReadLimit.get -> System.TimeSpan
+UiPath.Caching.Migration.MoveModePickOptions.ReadLimit.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.RetryPause.get -> System.TimeSpan
+UiPath.Caching.Migration.MoveModePickOptions.RetryPause.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.SectionName.get -> string!
+UiPath.Caching.Migration.MoveModePickOptions.SectionName.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.Source.get -> UiPath.Caching.Redis.IRedisConnector!
+UiPath.Caching.Migration.MoveModePickOptions.Source.init -> void
+UiPath.Caching.Migration.MoveModePickOptions.TimeProvider.get -> System.TimeProvider!
+UiPath.Caching.Migration.MoveModePickOptions.TimeProvider.init -> void
+UiPath.Caching.Migration.RouterBuilder.UseMoveModePick(UiPath.Caching.Migration.MoveModePick! pick) -> UiPath.Caching.Migration.RouterBuilder!
+static UiPath.Caching.Migration.MoveModePick.StartAsync(UiPath.Caching.Migration.MoveModePickOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.MoveModePick!>!

@@ -19,6 +19,12 @@ internal sealed record RouterAdvertisement(string Instance, string Build, IReadO
     /// <summary>Appended to the node id, so a process's router entry and its library advertisement are two fields.</summary>
     public const string FieldSuffix = "#router";
 
+    /// <summary>In place of <see cref="FieldSuffix"/> for a process whose router has not started, so its entry can neither replace the router's own nor outlive the removal of its own field.</summary>
+    public const string StartingSuffix = "#start";
+
+    /// <summary>The process is starting and acts on no group yet: it holds the start of an instance move, and no step of a key move waits for it.</summary>
+    public const string Starting = "st";
+
     private const string Kind = "router";
 
     /// <summary>The application the entry belongs to, from its <c>ap</c> token; null for an entry that names none.</summary>

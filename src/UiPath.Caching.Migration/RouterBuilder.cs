@@ -90,6 +90,8 @@ public sealed class RouterBuilder
     /// <summary>The instance move: its source connector and stage source; null when the router runs none.</summary>
     internal InstanceMoveSpec? InstanceMove { get; private set; }
 
+    internal MoveModePick? ModePick { get; private set; }
+
     /// <summary>The groups that have an instance move; a set cache of one starts closed, as a cache the key move setup names does.</summary>
     internal HashSet<string> InstanceMoveGroups { get; } = [with(StringComparer.Ordinal)];
 
@@ -473,6 +475,19 @@ public sealed class RouterBuilder
         _keyMove = (move.StageSource, builder);
         InstanceMove = move;
         InstanceMoveGroups.UnionWith(move.Groups);
+        return this;
+    }
+
+    /// <summary>Registers the pick this process made before it built its container. The router refuses a registration of the other move or one that names other values than the pick read by, and its own node entry then replaces the one the pick keeps.</summary>
+    public RouterBuilder UseMoveModePick(MoveModePick pick)
+    {
+        ArgumentNullException.ThrowIfNull(pick);
+        if (ModePick is not null)
+        {
+            throw new InvalidOperationException("The router already has a move mode pick.");
+        }
+
+        ModePick = pick;
         return this;
     }
 

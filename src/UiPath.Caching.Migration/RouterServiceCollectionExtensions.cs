@@ -271,6 +271,10 @@ public static partial class RouterServiceCollectionExtensions
         var marker = LibraryKeyNames.QuarantineMarker(cache.Separator);
         return new MaintainerKeys(RedisStreamHealthMaintainer.LockKeyFor(redis, cache, scopeToNamespace).ToString(), stream => hash.GetRedisKey(new CacheKey(KeyEscaping.EscapeBraces(marker + stream) + "$", CacheKeyCasing.Sensitive)).ToString(), inScope) { RequiresOwnerMarker = scopeToNamespace };
     }
+
+    /// <summary>The process part of the router's identity when the application names none.</summary>
+    internal static string NewProcessId() => $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
+
     /// <summary>The identity the router's adverts and bridge messages carry: the stack's source identity, from the router's section as the stack binds it.</summary>
     internal static string RouterIdentity(IConfigurationSection section, string processId)
     {
@@ -675,7 +679,8 @@ public static partial class RouterServiceCollectionExtensions
             InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
         }
 
-        var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
+        builder.ModePick?.RequireRegistration(builder, configuration.GetSection(sectionName));
+        var processId = builder.NodeIdentity ?? builder.ModePick?.ProcessId ?? NewProcessId();
         var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
         var section = configuration.GetSection(sectionName);
         var streams = builder.InstanceMove is { } instanceMove ? InstanceStreamsOf(instanceMove, builder, section) : null;
@@ -1110,6 +1115,7 @@ public static partial class RouterServiceCollectionExtensions
     {
         ValidateRouterSettings(root, builder, section);
         RequireStandardMaintainerRegistration(root, builder);
+        builder.ModePick?.RequireRunning(root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace);
 
         PlaceKeyMove(root, builder);
         var factoryCachePrefixes = FactoryCachePrefixes(root, builder.KeyMove);
@@ -1153,7 +1159,7 @@ public static partial class RouterServiceCollectionExtensions
 
             ConfigureCutover(builder, core, gate, setup, section, keyMove, clock, logger);
 
-            var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, InstanceEvidenceOf(builder, core, keyMove), logger);
+            var advertiser = setup is null ? null : CreateAdvertiser(setup, core, keyMove, InstanceEvidenceOf(builder, core, keyMove), builder.ModePick, logger);
             if (advertiser is not null && core.Cutovers is { } attached)
             {
                 attached.OwnField = advertiser.Field;
@@ -1218,7 +1224,7 @@ public static partial class RouterServiceCollectionExtensions
     // The settings were read once when the router was built, so a bad one already failed the host.
     private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, InstanceMoveGateSettings? gateSettings) =>
         builder.InstanceMove is not null && gateSettings is not null && setup?.SourceStore is { } source && streams is not null
-            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), gateSettings, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
+            ? new InstanceHostGates(new RouterAdvertSource(source) { ShowsStarting = true }, source.Key.ToString(), gateSettings, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
@@ -1373,7 +1379,7 @@ public static partial class RouterServiceCollectionExtensions
             throw new InvalidOperationException("UseCutoverWhen needs a KeyNamespace, in the router's section or the application's CacheOptions. Without it the cutover gate cannot tell this application's nodes from those of other applications that share the node hash, so it would never open.");
         }
     }
-    private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, ILogger logger)
+    private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, MoveModePick? pick, ILogger logger)
     {
         var sources = new List<IAdvertisementTokens> { new BypassTokens(core), new ScopeTokens(setup.Scope), new ApplicationTokens(setup.ApplicationSource) };
         if (core.Cutovers is { } cutovers)
@@ -1392,7 +1398,11 @@ public static partial class RouterServiceCollectionExtensions
             sources.Add(instance);
         }
 
-        return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger) { Mirror = setup.SourceStore };
+        return new RouterAdvertiser(setup.Store, setup.NodeId, setup.Build, sources, setup.RefreshInterval, setup.LivenessWindow, core.Clock, logger)
+        {
+            Mirror = setup.SourceStore,
+            Listed = pick is null ? null : () => pick.HandOver(setup.NodeId + RouterAdvertisement.FieldSuffix, logger),
+        };
     }
 
     private static InstanceEvidenceTokens? InstanceEvidenceOf(RouterBuilder builder, RouterCore core, KeyMoveNode? keyMove)

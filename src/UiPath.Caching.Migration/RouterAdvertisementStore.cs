@@ -59,6 +59,13 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
         return result;
     }
 
+    /// <summary>Every field of the hash as <see cref="EveryField"/> keeps it, for a reader that does not go by the age: no server time is read, so every age is zero or the greatest.</summary>
+    public async Task<IReadOnlyList<NodeEntry>> ReadEveryFieldAsync(CancellationToken cancellationToken)
+    {
+        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return EveryField(0, await db.HashGetAllAsync(Key, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false));
+    }
+
     /// <summary>Every field of the hash, library advertisements included, with its server-stamped age; a field with no readable stamp is left out.</summary>
     public async Task<IReadOnlyList<NodeEntry>> ReadAllAsync(CancellationToken cancellationToken)
     {
@@ -73,6 +80,18 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
         }
 
         return result;
+    }
+
+    public async Task<bool> HoldsAsync(string field, CancellationToken cancellationToken)
+    {
+        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return await db.HashExistsAsync(Key, field, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RemoveAsync(string field, CancellationToken cancellationToken)
+    {
+        var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
+        await db.HashDeleteAsync(Key, field, CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Acquires the database under the caller's token, as the entry reads and writes do.</summary>

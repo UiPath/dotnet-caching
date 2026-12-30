@@ -34,6 +34,9 @@ internal sealed partial class RouterAdvertiser(
     /// <summary>A second node hash that gets every entry the store gets, such as the one on an instance move's source; its failures are logged only.</summary>
     public RouterAdvertisementStore? Mirror { get; init; }
 
+    /// <summary>Called after each write the store took.</summary>
+    public Action? Listed { get; init; }
+
     internal Task Shutdown { get; private set; } = Task.CompletedTask;
 
     public void Start()
@@ -197,6 +200,7 @@ internal sealed partial class RouterAdvertiser(
             {
                 failures = 0;
                 delay = interval;
+                Listed?.Invoke();
                 if (++writes % PruneEvery == 0)
                 {
                     // A mirror whose cap ended this write would hold its prune for one interval more, so its prune waits for a pass it answers.

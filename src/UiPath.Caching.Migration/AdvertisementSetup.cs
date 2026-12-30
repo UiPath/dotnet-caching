@@ -23,6 +23,9 @@ internal sealed record AdvertisementSetup(
     /// <summary>The check for nodes that read the application's streams and advertise nothing; null when the cutover is not used, the application registers no Redis Streams transport or has it or broadcast off, it has no search pattern, no stream key strategy, no <c>KeyNamespace</c> and no topic with a stream key strategy of its own, or the check is switched off.</summary>
     public IStreamReaders? StreamReaders { get; init; }
 
+    /// <summary>The build an entry names.</summary>
+    internal static string BuildVersion => typeof(Router).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty;
+
     /// <summary>Null, logged, when the options cannot be read: the router then runs without an entry, and its cutover has no store.</summary>
     public static AdvertisementSetup? TryCreate(IServiceProvider root, RouterBuilder builder, string processId, IConfigurationSection section, ILogger logger)
     {
@@ -53,7 +56,7 @@ internal sealed record AdvertisementSetup(
             var prefix = builder.SourceDatabase is null || builder.InstanceMove is not null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
 
             // The node hash is the one the stack's library nodes write through the connector, so the router's entries and theirs are read together.
-            var nodeList = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance });
+            var nodeList = NodeListOf(cacheOptions);
             var store = new RouterAdvertisementStore(database, prefix.Length == 0 ? nodeList : nodeList.Prepend(prefix));
             // The router's section names the scope; without one the application's own KeyNamespace does, so its entry is still attributed.
             var scope = ScopeTokens.For(cacheOptions.KeyNamespace) ?? ScopeTokens.For(root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace);
@@ -64,7 +67,7 @@ internal sealed record AdvertisementSetup(
                 store,
                 new RedisCutoverStore(store, prefix, scope),
                 RouterServiceCollectionExtensions.RouterIdentity(section, processId),
-                typeof(Router).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? string.Empty,
+                BuildVersion,
                 scope,
                 negotiation.AdvertiseInterval,
                 negotiation.LivenessWindow,
@@ -82,6 +85,16 @@ internal sealed record AdvertisementSetup(
             return null;
         }
     }
+
+    /// <summary>The name of the node hash with no connection prefix, from the router's section.</summary>
+    internal static RedisKey NodeListOf(CacheOptions router) =>
+        RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = router.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance });
+
+    internal static Func<CancellationToken, ValueTask<IDatabase>> SourceDatabase(IRedisConnector source) => async token =>
+    {
+        await source.ConnectAsync(token).ConfigureAwait(false);
+        return source.Database;
+    };
 
     /// <summary>The application's streams are read through the connector they live on: the router's, or with a named destination the application's own, whose database and prefix are not the destination's.</summary>
     internal static StreamReaders? StreamReadersOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, Func<CancellationToken, ValueTask<IDatabase>> routerDatabase, FormatNegotiationOptions negotiation, string configuredPrefix, ILogger logger)
@@ -202,10 +215,4 @@ internal sealed record AdvertisementSetup(
         root.GetService<IOptions<CacheOptions>>()?.Value.BroadcastEnabled != false
         && root.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.Enabled != false
         && (root.GetService<IServiceProviderIsService>() is not { } services || services.IsService(typeof(RedisStreamsTopicProvider)));
-
-    private static Func<CancellationToken, ValueTask<IDatabase>> SourceDatabase(IRedisConnector source) => async token =>
-    {
-        await source.ConnectAsync(token).ConfigureAwait(false);
-        return source.Database;
-    };
 }
