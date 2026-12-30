@@ -18,6 +18,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public const string Group = "g1";
     public const string SecondGroup = "g2";
     public const string CacheName = "items";
+    public const string ThirdGroup = "g3";
     public const string SecondCacheName = "orders";
     public const string HashCacheName = "fields";
     public const string LocalCacheName = "local";
@@ -117,7 +118,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private string[] Groups => _options.TwoGroups ? [Group, SecondGroup] : [Group];
+    private IReadOnlyList<string> Groups => _options.Groups ?? (_options.TwoGroups ? [Group, SecondGroup] : [Group]);
 
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
 
@@ -138,6 +139,30 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
         await mux.GetServers()[0].ExecuteAsync("SAVE");
+    }
+
+    // Each try waits on the server's own answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
+    public static async Task UntilAsync(Func<Task<bool>> reached, string what)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        bound.CancelAfter(ServerWait);
+        Exception? last = null;
+        while (!bound.IsCancellationRequested)
+        {
+            try
+            {
+                if (await reached())
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                last = ex;
+            }
+        }
+
+        Assert.Fail($"Timed out until {what}: {last?.Message}");
     }
 
     /// <summary>How many WAIT commands the server has run.</summary>
@@ -944,6 +969,52 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return name;
     }
 
+    /// <summary>The streams of <paramref name="group"/> on one of the two servers, each as its last entry, its entries and the names of its consumer groups; one that is absent is an empty text.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> StreamsAsync(RecordSide side, string group)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(EndpointOf(side));
+        var database = mux.GetDatabase();
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var stream in Leader.InstanceStreams!.KeysOf(group))
+        {
+            RedisKey key = PrefixOf(side) + stream;
+            if (!await database.KeyExistsAsync(key))
+            {
+                found[stream] = string.Empty;
+                continue;
+            }
+
+            var entries = (await database.StreamRangeAsync(key)).Select(entry => entry.Id.ToString());
+            var groups = (await database.StreamGroupInfoAsync(key)).OrderBy(info => info.Name, StringComparer.Ordinal).Select(info => info.Name);
+            found[stream] = $"{(await database.StreamInfoAsync(key)).LastGeneratedId} [{string.Join(' ', entries)}] {string.Join(' ', groups)}";
+        }
+
+        return found;
+    }
+
+    /// <summary>Makes a consumer group of no node, with every entry still to read, on each stream of the group on one server.</summary>
+    public async Task AddConsumerGroupAsync(RecordSide side, string group, string consumerGroup)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(EndpointOf(side));
+        foreach (var stream in Leader.InstanceStreams!.KeysOf(group))
+        {
+            (await mux.GetDatabase().StreamCreateConsumerGroupAsync(PrefixOf(side) + stream, consumerGroup, "0-0", createStream: false)).Should().BeTrue();
+        }
+    }
+
+    /// <summary>The values of a cache's keys on one of the two servers, as dumps.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> DataAsync(RecordSide side, string cache)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(EndpointOf(side));
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        await foreach (var key in mux.GetServers()[0].KeysAsync(pattern: $"{PrefixOf(side)}{LibraryPrefix}n:{cache}:*"))
+        {
+            found[key.ToString()] = Convert.ToHexString((await mux.GetDatabase().KeyDumpAsync(key))!);
+        }
+
+        return found;
+    }
+
     /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
     public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
     {
@@ -970,6 +1041,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Src!);
         await DeleteAsync(TwoServerFixture.Dst!);
     }
+
+    private static string EndpointOf(RecordSide side) => side == RecordSide.Src ? TwoServerFixture.Src! : TwoServerFixture.Dst!;
 
     private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false, bool noOrigin = false, string group = Group) => new()
     {
@@ -1017,30 +1090,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static Task<string?> RunIdAsync(string endpoint) => InfoAsync(endpoint, "server", "run_id");
 
-    // Each try waits on the server's own answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
-    private static async Task UntilAsync(Func<Task<bool>> reached, string what)
-    {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        bound.CancelAfter(ServerWait);
-        Exception? last = null;
-        while (!bound.IsCancellationRequested)
-        {
-            try
-            {
-                if (await reached())
-                {
-                    return;
-                }
-            }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
-            {
-                last = ex;
-            }
-        }
-
-        Assert.Fail($"Timed out until {what}: {last?.Message}");
-    }
-
     private async Task<IReadOnlyList<string>> DataKeysAsync(string endpoint, string connectorPrefix)
     {
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
@@ -1076,6 +1125,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         return found;
     }
+
+    private string PrefixOf(RecordSide side) => side == RecordSide.Src || _options.SharedPrefix ? SourcePrefix : string.Empty;
 
     // The source keys outside this fleet, which the source inventory counts as foreign.
     private string ForeignKeys()
@@ -1376,6 +1427,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Adds <see cref="SecondGroup"/> with the cache <see cref="SecondCacheName"/>.</summary>
         public bool TwoGroups { get; init; }
+
+        /// <summary>The groups of the move, whose caches <see cref="Caches"/> then names; null for the usual ones.</summary>
+        public IReadOnlyList<string>? Groups { get; init; }
 
         /// <summary>Turns the broadcast of both servers off, so no group has a stream.</summary>
         public bool WithoutBroadcast { get; init; }
