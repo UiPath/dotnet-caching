@@ -81,6 +81,20 @@ public sealed partial class InstanceMoveGateTests
         (await stuck.RecheckAsync(committed: false)).Approval.Should().BeNull("the record of the gate has no marker, so no node may stand in for an acknowledgement");
     }
 
+    // An entered exit and a joined entry repair cannot be abandoned before their marker either, and the leader then supplies it.
+    [Theory]
+    [InlineData("X3")]
+    [InlineData("X3o")]
+    [InlineData("X5")]
+    public async Task A_step_its_leader_proves_past_the_abandon_completes_with_a_new_node_that_read_no_marker(string step)
+    {
+        var stuck = await StuckStep.CreateAsync(step, StageFlagOf(step));
+        await stuck.StartNodeAsync(stuck.Pending);
+
+        (await stuck.RecheckAsync(committed: true)).Failures.Should().BeEmpty();
+        (await stuck.RecheckAsync(committed: false)).Approval.Should().BeNull();
+    }
+
     [Theory]
     [MemberData(nameof(GatedSteps))]
     public async Task A_step_past_its_commit_marker_waits_for_a_new_node_that_awaits_another_identity(string step)
@@ -162,6 +176,27 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
+    public async Task A_new_node_shows_no_awaited_step_while_work_of_an_older_identity_is_under_way()
+    {
+        var pending = MarkedPending("X3o");
+        var gate = new EpochGate();
+        var node = new Node("n1", new ManualTimeProvider(), instanceMove: true, gate: gate);
+        await node.ReadHalfCommittedAsync(pending);
+        node.Advert().Follows(Group, pending).Should().BeTrue();
+
+        // As a node does that loses the destination and takes the identity the source still shows.
+        gate.Switch(Group, pending.Ep - 1, "older");
+        var unit = gate.Enter(Group)!;
+        node.Advert().Follows(Group, pending).Should().BeFalse();
+        await node.ReadHalfCommittedAsync(pending);
+        node.Monitor.AwaitedBy(Group).Should().BeNull();
+
+        unit.Dispose();
+        await node.ReadHalfCommittedAsync(pending);
+        node.Advert().Follows(Group, pending).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_new_node_gives_its_acknowledgement_once_the_awaited_state_is_durable()
     {
         var pending = MarkedPending("X3o");
@@ -177,7 +212,6 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
-    [InlineData("no_marker")]
     [InlineData("control_conflict")]
     [InlineData("off")]
     [InlineData("key_move")]
@@ -186,7 +220,6 @@ public sealed partial class InstanceMoveGateTests
         var marked = MarkedPending("X3o");
         var pending = reason switch
         {
-            "no_marker" => marked.With((StateFields.CommitBegun, string.Empty)),
             "off" => marked with { State = KeyMoveStates.Off },
             _ => marked,
         };
@@ -431,14 +464,14 @@ public sealed partial class InstanceMoveGateTests
                     _nodes[1].Bypasses = true;
                     break;
                 default:
-                    // A node that started late knows no durable state, or one that a lost write left behind.
+                    // A node that started late has read no record yet, or acknowledged one that a lost write left behind.
                     _nodes = [_nodes[0], new Node("n2", _input.Time, true, _flag)];
                     if (fault == "another_identity")
                     {
                         await _nodes[1].AcknowledgeAsync(Prior with { Ep = Prior.Ep - 1, Id = "older" });
                     }
 
-                    await _nodes[1].ReadHalfCommittedAsync(Pending);
+                    await _nodes[1].ReadHalfCommittedAsync(fault == "another_identity" ? Pending : null);
                     break;
             }
         }

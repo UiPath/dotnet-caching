@@ -145,6 +145,27 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_exit_whose_leader_stopped_before_the_marker_completes_with_nodes_that_started_since(bool everyNode)
+    {
+        await using var fleet = await StartAsync(noOrigin: false);
+        var history = new InstanceMoveHistory();
+        var load = new InstanceMoveEndToEndTests.Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await BeforeAsync(fleet, KeyMoveStates.Done, noOrigin: false);
+        var stuck = await fleet.CutCommitAsync(KeyMoveStates.Done, () => throw new InstanceMoveFleet.LeaderStoppedException(), at: InstanceMoveFleet.CommitCut.ExitEntered);
+        await fleet.StopLeaderAsync();
+
+        await (everyNode ? fleet.RestartAllAsync() : fleet.JoinAsync());
+        await RefuseWritesAsync(fleet, node: 1);
+
+        (await fleet.AdvanceAsync(KeyMoveStates.Done)).Id.Should().Be(stuck.Id, "the pending exit completes, no other one replaces it");
+        await LoadAsync(load, KeyMoveStates.Done);
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
     [MemberData(nameof(GatedSteps))]
     public async Task A_half_committed_step_waits_for_the_work_a_new_node_began_before_it_read_the_step(string stage, bool noOrigin)
     {
@@ -173,7 +194,7 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
     {
         await using var fleet = await StartAsync(noOrigin);
         await BeforeAsync(fleet, stage, noOrigin);
-        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException(), beforeMarker: true);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException(), at: InstanceMoveFleet.CommitCut.Pending);
         await fleet.StopLeaderAsync();
         await fleet.JoinAsync();
 

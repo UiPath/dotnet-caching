@@ -105,24 +105,40 @@ public sealed partial class InstanceExitPublicationTests
     public async Task An_entered_exit_whose_approval_is_short_goes_on_as_nothing_can_call_it_off()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
-        var (copied, target) = await ForwardExitAsync(kit);
-        var approved = await ApprovedAsync(kit, copied, target, ApprovalLife);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, approved, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
-        var recovery = approved with
+        var (target, approved) = await SettledExitAsync(kit);
+
+        var result = await kit.Sequence.ConfirmExitAsync(kit.Group, Rechecked(kit, approved, () => ClockBound + (InstanceTransitionSequence.CommitReserve / 2)), Ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.Completed, result.Detail ?? string.Empty);
+        (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && state.Durable);
+    }
+
+    [Fact]
+    public async Task An_entered_exit_whose_approval_ran_out_during_the_control_sync_is_renewed_and_completes_in_that_pass()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (target, approved) = await SettledExitAsync(kit);
+        var checks = 0;
+        kit.OnExec = step =>
         {
-            GateApproval = null,
-            RecheckInstanceGate = async (group, pending, ct) =>
+            // The source control is synced last, after the evidence of the resume was taken.
+            if (checks == 1 && step.StartsWith("src:", StringComparison.Ordinal))
             {
-                var pair = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
-                var life = ClockBound + (InstanceTransitionSequence.CommitReserve / 2);
-                return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow() + life, kit.Time, ClockBound) with { ReadOpenClaims = _ => Task.FromResult(true) });
-            },
+                checks++;
+                kit.Time.Advance(ApprovalLife);
+            }
         };
+        var recovery = Rechecked(kit, approved, () =>
+        {
+            checks++;
+            return ApprovalLife;
+        });
 
         var result = await kit.Sequence.ConfirmExitAsync(kit.Group, recovery, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.Completed, result.Detail ?? string.Empty);
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && state.Durable);
+        checks.Should().Be(3, "the evidence is taken for the resume and once more after the sync");
     }
 
     [Fact]
@@ -155,6 +171,25 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedForwardAsync(kit);
         return (copied, TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 });
     }
+
+    private static async Task<(StateTarget Target, SequenceOptions Approved)> SettledExitAsync(TwoServerKit kit)
+    {
+        var (copied, target) = await ForwardExitAsync(kit);
+        var approved = await ApprovedAsync(kit, copied, target, ApprovalLife);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, approved, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        return (target, approved);
+    }
+
+    // Each recheck of the gate gives an approval of the life the call returns.
+    private static SequenceOptions Rechecked(TwoServerKit kit, SequenceOptions approved, Func<TimeSpan> life) => approved with
+    {
+        GateApproval = null,
+        RecheckInstanceGate = async (group, pending, ct) =>
+        {
+            var pair = (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value;
+            return new InstanceGateDecision([], InstanceGateApproval.ForPending(group, pending, pair, kit.Time.GetUtcNow() + life(), kit.Time, ClockBound) with { ReadOpenClaims = _ => Task.FromResult(true) });
+        },
+    };
 
     // An approval as the gate gives it, with the given life left on the kit's clock.
     private static async Task<SequenceOptions> ApprovedAsync(TwoServerKit kit, StateRecord copied, StateTarget target, TimeSpan life)

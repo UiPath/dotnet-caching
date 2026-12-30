@@ -86,14 +86,27 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    public async Task Claim_reads_that_take_the_reserve_stop_the_step_before_the_marker_and_it_can_still_be_abandoned(int bound)
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    public async Task Reads_that_take_the_reserve_stop_the_step_before_the_marker_and_it_can_still_be_abandoned(int bound, bool timeRead)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (prior, target) = await SeedAsync(kit, KeyMoveStates.Off, KeyMoveStates.Preparing, 0);
         var approval = await ApproveAsync(kit, prior, target, bound);
         var hooked = false;
+        var claimsRead = false;
+        void Spend() => kit.Time.Advance(approval.Remaining() - TimeSpan.FromSeconds(bound) - (InstanceTransitionSequence.CommitReserve / 2));
+        kit.FailTime = side =>
+        {
+            if (timeRead && claimsRead && side == RecordSide.Dst)
+            {
+                Spend();
+            }
+
+            return false;
+        };
         var options = new SequenceOptions(BeforeCommit: _ =>
         {
             hooked = true;
@@ -104,9 +117,10 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
             {
                 ReadOpenClaims = _ =>
                 {
-                    if (hooked)
+                    claimsRead = hooked;
+                    if (hooked && !timeRead)
                     {
-                        kit.Time.Advance(approval.Remaining() - TimeSpan.FromSeconds(bound) - (InstanceTransitionSequence.CommitReserve / 2));
+                        Spend();
                     }
 
                     return Task.FromResult(true);

@@ -38,6 +38,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private (long Ep, string Id, string State)? _priorAttempt;
     private long _conflictGeneration;
     private StateRecord? _awaited;
+    private bool _awaitedSettled;
     private (long Ep, string Id, string State)? _priorConflict;
 
     public GroupRegistration Registration { get; } = registration;
@@ -87,7 +88,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         {
             lock (_gate)
             {
-                return _awaited is { } awaited && Awaitable() is { } pending && pending.Identity == awaited.Identity ? pending : null;
+                return _awaitedSettled && _awaited is { } awaited && Awaitable() is { } pending && pending.Identity == awaited.Identity ? pending : null;
             }
         }
     }
@@ -350,18 +351,23 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>Notes that the node awaits the pending state of its latest snapshot, once <paramref name="settled"/> says that none of its earlier work is left. From then on a lost record admits no write as in off.</summary>
+    /// <summary>Notes that the node awaits the pending state of its latest snapshot while <paramref name="settled"/> says that none of its earlier work is left. From the first time on, a lost record admits no write as in off.</summary>
     public bool Await(Func<string, bool> settled)
     {
         lock (_gate)
         {
-            if (_dstReadFailed || Awaitable() is not { } pending || !settled(pending.Id))
+            if (Awaitable() is not { } pending)
             {
                 return false;
             }
 
-            _awaited = pending;
-            return true;
+            _awaitedSettled = settled(pending.Id) && (!_dstReadFailed || _awaited?.Identity == pending.Identity);
+            if (_awaitedSettled)
+            {
+                _awaited = pending;
+            }
+
+            return _awaitedSettled;
         }
     }
 
@@ -416,10 +422,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ => null,
     };
 
-    // A pending off is left out: the writes of the node go to the source under it.
+    // A pending off is left out: the writes of the node go to the source under it. Whether nothing can abandon the state any more is for the gates to say, as the leader can know it before the marker is written.
     private StateRecord? Awaitable() =>
         Registration.InstanceMove && _lastKnown is null && _answer == StateAnswer.Present && !_regressed &&
-        _state is { Durable: false, HasBegunCommit: true, State: not KeyMoveStates.Off } pending && StateConflict(pending, _sample, newerIsPending: false) != IdentityConflict
+        _state is { Durable: false, State: not KeyMoveStates.Off } pending && StateConflict(pending, _sample, newerIsPending: false) != IdentityConflict
             ? pending
             : null;
 

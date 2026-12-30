@@ -96,7 +96,7 @@ internal sealed class KeyMoveAdvertTokens(
 
         var acked = acks.AckedFor(group.Name);
         tokens.Add(acked is null && group.InstanceMove && acks.KnowsNoState(group.Name) ? NodeAdvert.NoState(group.Name) : NodeAdvert.Identity(group.Name, acked));
-        if (monitor.AwaitedBy(group.Name) is { } pending)
+        if (monitor.AwaitedBy(group.Name) is { } pending && gate.SettledBefore(group.Name, pending.Id))
         {
             tokens.Add(NodeAdvert.AwaitsCommit(group.Name, pending));
         }

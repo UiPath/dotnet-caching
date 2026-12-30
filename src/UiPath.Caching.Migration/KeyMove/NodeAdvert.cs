@@ -194,7 +194,7 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     public bool Acknowledges(string group, StateRecord state) => IdentityOf(group) is { } identity && identity.Matches(state);
 
-    /// <summary>Whether a gate can count the node for the pending state: it acknowledges that state, or awaits it once its commit marker is set.</summary>
+    /// <summary>Whether a gate can count the node for the pending state: it acknowledges that state, or awaits it once nothing can abandon it, which the marker of the record tells.</summary>
     public bool Follows(string group, StateRecord? pending) =>
         pending is not null && (Acknowledges(group, pending) || (pending is { Durable: false, HasBegunCommit: true } && Has(AwaitsCommit(group, pending))));
 

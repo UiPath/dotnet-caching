@@ -206,7 +206,7 @@ internal sealed partial class InstanceTransitionSequence(
     // Nothing is called off past the marker, so an approval that would run out before the state commits is renewed here, or stops the transition while it can still be abandoned.
     private static async Task<TransitionResult?> CheckApprovalReserveAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {
-        if (ReserveSpent(state, episode) is null)
+        if (episode.PastMarker || ApprovalOutlasts(episode, CommitReserve))
         {
             return null;
         }
@@ -216,12 +216,9 @@ internal sealed partial class InstanceTransitionSequence(
             await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
         }
 
-        return episode.Approval?.Outlasts(CommitReserve) == true ? null : GateBlocked(episode);
+        // A step that cannot be abandoned goes on with what is left: a stop would only keep it pending.
+        return IsPastAbandon(state, episode) || episode.Approval?.Outlasts(CommitReserve) == true ? null : GateBlocked(episode);
     }
-
-    // The reads after that check can take the reserve too, so the marker is written only on one that is still whole. A step that cannot be abandoned goes on: a stop would only keep it pending.
-    private static TransitionResult? ReserveSpent(StateRecord state, Episode episode) =>
-        IsPastAbandon(state, episode) || ApprovalOutlasts(episode, CommitReserve) ? null : GateBlocked(episode);
 
     // The hook can open or restore the claim. Read both exact OPEN records before the transition
     // writes the marker that prevents abandonment.
@@ -669,7 +666,6 @@ internal sealed partial class InstanceTransitionSequence(
             ?? await CheckApprovalReserveAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckApprovedClaimsAsync(episode, cancellationToken).ConfigureAwait(false)
-            ?? ReserveSpent(state, episode)
             ?? await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
     }
 
@@ -735,7 +731,8 @@ internal sealed partial class InstanceTransitionSequence(
             episode,
             gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof || gate is not null)
                 .Under(guarded ? Guard(RecordSide.Dst, group, null) : null),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            reserve: IsPastAbandon(state, episode) ? TimeSpan.Zero : CommitReserve).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
@@ -831,13 +828,13 @@ internal sealed partial class InstanceTransitionSequence(
             owner is { } primary ? server => VerifyOwnerAsync(server, primary, episode, cancellationToken) : null);
     }
 
-    private async Task<RecordWrite> WriteStateAsync(Episode episode, Func<InstanceGateWrite?, RecordOp> plan, CancellationToken cancellationToken, Func<IServer, Task<bool>>? verifyOwner = null)
+    private async Task<RecordWrite> WriteStateAsync(Episode episode, Func<InstanceGateWrite?, RecordOp> plan, CancellationToken cancellationToken, Func<IServer, Task<bool>>? verifyOwner = null, TimeSpan reserve = default)
     {
         InstanceGateWrite? gate = null;
         if (!episode.AlreadyDurable && episode.Approval is { } approval)
         {
             if (await dstState.ReadOwnerTimeAsync(cancellationToken).ConfigureAwait(false) is not { } redisTime ||
-                approval.ForWrite(redisTime) is not { } authorizedWrite)
+                approval.ForWrite(redisTime, reserve) is not { } authorizedWrite)
             {
                 return new RecordWrite(BarrierOutcome.NotConfirmed, MoveScripts.GateExpired, null, 0);
             }

@@ -72,6 +72,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Clock = new ManualTimeProvider(now, TimerCreated);
     }
 
+    /// <summary>Where a step is cut: its state pending with no commit marker, its exit entered on the kept side with no marker, or its control records committed and its state not.</summary>
+    internal enum CommitCut
+    {
+        Pending,
+        ExitEntered,
+        HalfCommitted,
+    }
+
     /// <summary>The definition the app's factory builds its factory cache from.</summary>
     public static CacheDefinition<Item> FactoryCacheDefinition => CacheDefinition.Create<Item>(FactoryCacheName, KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("lc"));
 
@@ -473,8 +481,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
-    /// <summary>Steps the leader until the control records of a new transition are committed and its state is not, or until its state is pending with no commit marker, and runs <paramref name="cut"/> there, inside the step.</summary>
-    public async Task<StateRecord> CutCommitAsync(string target, Action cut, int steps = 30, bool beforeMarker = false)
+    /// <summary>Steps the leader until a new transition reaches <paramref name="at"/>, and runs <paramref name="cut"/> there, inside the step.</summary>
+    public async Task<StateRecord> CutCommitAsync(string target, Action cut, int steps = 30, CommitCut at = CommitCut.HalfCommitted)
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
@@ -486,7 +494,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         void Look()
         {
-            if (!Leading.Value || (beforeMarker ? Unmarked() : HalfCommitted()) is not { } found)
+            if (!Leading.Value || Reached() is not { } found)
             {
                 Clock.BeforeNextRead(Look);
                 return;
@@ -495,6 +503,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             stuck = found;
             cut();
         }
+
+        StateRecord? Reached() => at switch
+        {
+            CommitCut.Pending => Unmarked(),
+            CommitCut.ExitEntered => Unmarked() is { } entered && dst.GetDatabase().HashGet(destination, StateFields.Id) == entered.Id ? entered : null,
+            _ => HalfCommitted(),
+        };
 
         // The step reads the clock before each write, so the connections of the look are its own and it can wait on them.
         StateRecord? HalfCommitted()

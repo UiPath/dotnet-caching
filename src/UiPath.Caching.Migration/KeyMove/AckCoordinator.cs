@@ -5,6 +5,16 @@ internal sealed class AckCoordinator(GroupStateMonitor monitor, EpochGate gate, 
 {
     public bool Tick(string group)
     {
+        if (monitor.KnowsNoState(group))
+        {
+            // No switch of the gate for a pending state: without its identity the gate admits no unit under it.
+            monitor.UnderLatest(group, (_, _) =>
+            {
+                monitor.Await(group, id => gate.SettledBefore(group, id));
+                return false;
+            });
+        }
+
         var (rules, _) = monitor.RulesAndReadFor(group);
         if (rules.Acting is not { } acting)
         {
@@ -22,8 +32,6 @@ internal sealed class AckCoordinator(GroupStateMonitor monitor, EpochGate gate, 
                 });
             }
 
-            // No switch of the gate: it holds no identity, so it admits no unit of a moving state.
-            monitor.UnderLatest(group, (latest, _) => latest.Acting is null && monitor.Await(group, id => gate.SettledBefore(group, id)));
             return false;
         }
 
