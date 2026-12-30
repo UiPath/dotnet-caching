@@ -293,12 +293,13 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        if (spec.Pre != PreStep.None && !spec.WayBack && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
+        var (scanned, early) = await ScanBeforeCheckpointAsync(group, state, spec, cancellationToken).ConfigureAwait(false);
+        if ((scanned || (spec.Pre != PreStep.None && !spec.WayBack)) && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
 
-        var prefence = await ExitPrefenceAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
+        var prefence = early ?? await ExitPrefenceAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
@@ -467,6 +468,22 @@ internal sealed partial class StageDriver
         return null;
     }
 
+    // A two-copy stage that enters another one gets a new checkpoint, which needs a scan of every witnessed key. The writes of the group wait from the pending state on, so the scan runs before it.
+    // The checkpoint takes the pair only while both generations are still those of the scan, and scans the keys itself otherwise.
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanBeforeCheckpointAsync(string group, StateRecord state, TransitionSpec spec, CancellationToken cancellationToken)
+    {
+        if (services.Sequence is not IStagedExitSequence staged || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) ||
+            !InstanceWitness.IsCheckpointEntry(spec.State, spec.Direction, state.State, state.Direction))
+        {
+            return (false, null);
+        }
+
+        // One read that failed among many keys is no reason to scan them all behind closed writes.
+        var pair = await staged.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false)
+            ?? await staged.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false);
+        return (true, pair);
+    }
+
     // The exit's witness scan grows with the key count and would spend the gate approval, so it runs before the approval, once per Copied identity.
     // A pair it read is used only while both exit fences still carry it, so a later generation change costs a scan in the settle, never a wrong one.
     private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
@@ -499,7 +516,7 @@ internal sealed partial class StageDriver
         {
             // A forward step is refused at its publication once a hold is set; the way back never waits for one.
             var expected = StateExpectation.Holding(state.Ep, state.Id, 1) with { Unheld = !wayBack };
-            return await services.Sequence.RunAsync(group, expected, target, sequence, cancellationToken).ConfigureAwait(false);
+            return await services.Sequence.RunAsync(group, expected, target, sequence with { WitnessScan = prefence }, cancellationToken).ConfigureAwait(false);
         }
 
         var published = await exits.PublishExitAsync(group, state, target, sequence, prefence, cancellationToken).ConfigureAwait(false);

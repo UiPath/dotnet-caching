@@ -261,6 +261,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
         (side == RecordSide.Src ? RawSrc : RawDst).Execute("DEBUG", "CHANGE-REPL-ID");
     }
 
+    /// <summary>Drops every key of this kit on one server, as a flush does; the server and its replication history stay the same.</summary>
+    public Task FlushAsync(RecordSide side) => DropKeysAsync(side == RecordSide.Src ? SrcMux : DstMux);
+
     /// <summary>The physical key of the group's allowed-keys record on a side's raw server.</summary>
     public RedisKey AllowedKey(RecordSide side) => Placement.Names(side).AllowedKeys(Group);
 
@@ -339,23 +342,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var mux in new[] { SrcMux, DstMux })
-        {
-            foreach (var endpoint in mux.GetEndPoints())
-            {
-                var server = mux.GetServer(endpoint);
-                if (server.IsReplica)
-                {
-                    continue;
-                }
-
-                await foreach (var key in server.KeysAsync(pattern: $"*{_id}*"))
-                {
-                    await mux.GetDatabase().KeyDeleteAsync(key);
-                }
-            }
-        }
-
+        await DropKeysAsync(SrcMux);
+        await DropKeysAsync(DstMux);
         await SrcMux.DisposeAsync();
         await DstMux.DisposeAsync();
     }
@@ -465,6 +453,23 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     // What a promoted server without the last writes shows: the next raise makes a new id there.
     private void LoseMark(RecordSide side) => (side == RecordSide.Src ? RawSrc : RawDst).KeyDelete(Placement.Marks!.Key);
+
+    private async Task DropKeysAsync(ConnectionMultiplexer mux)
+    {
+        foreach (var endpoint in mux.GetEndPoints())
+        {
+            var server = mux.GetServer(endpoint);
+            if (server.IsReplica)
+            {
+                continue;
+            }
+
+            await foreach (var key in server.KeysAsync(pattern: $"*{_id}*"))
+            {
+                await mux.GetDatabase().KeyDeleteAsync(key);
+            }
+        }
+    }
 
     private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, string side, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
         new(

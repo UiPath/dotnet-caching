@@ -268,7 +268,7 @@ internal sealed partial class InstanceTransitionSequence
                 return Volatile.Read(ref lost) ?? blocked;
             }
 
-            if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))
+            if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken, episode.Sequence.WitnessScan).ConfigureAwait(false))
             {
                 return Volatile.Read(ref lost) ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the checkpoint is unproven; the state remains unadoptable");
             }

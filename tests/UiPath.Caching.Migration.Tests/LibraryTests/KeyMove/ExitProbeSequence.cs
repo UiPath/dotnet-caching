@@ -28,6 +28,9 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     /// <summary>The scan pair each publication was given, in order.</summary>
     public List<GenerationPair?> PublishedPrefences { get; } = [];
 
+    /// <summary>The early scan each run was given, in order.</summary>
+    public List<GenerationPair?> Scans { get; } = [];
+
     /// <summary>The target each publication was given, in order.</summary>
     public List<StateTarget> PublishedTargets { get; } = [];
 
@@ -43,6 +46,7 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     public Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
         Calls.Add("run:" + target.State);
+        Scans.Add(sequence?.WitnessScan);
         return inner.RunAsync(group, expected, target, sequence, cancellationToken);
     }
 
