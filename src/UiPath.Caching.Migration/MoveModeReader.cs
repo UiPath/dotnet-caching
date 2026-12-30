@@ -10,6 +10,7 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
     private const string DestinationClaims = "the claim record on the destination instance";
     private const string NodeList = "the node list on the source instance";
     private const string MalformedRecord = "malformed";
+    private const string EntryMissing = "without the entry of this process";
 
     // The prefix of the connection and the cluster layout change no name read here.
     private readonly MoveKeyNames _names = new(string.Empty, options.LibraryKeyPrefix, cluster: false);
@@ -25,10 +26,10 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
     /// The node list first and the records after its answer: a leader that is not in the list any more, or left, wrote its claim and its state before that, so they are in the later read.
     /// Any one record that shows the instance move decides at once, whatever the others answer: none of them is taken back. Without one, all of them and the list must have answered.
     /// </summary>
-    /// <param name="listed">Whether the source took the entry of this process. Without it the answer cannot be the key move, so the node list is not asked.</param>
-    public async Task<MoveModeRead> ReadAsync(bool listed, CancellationToken cancellationToken)
+    /// <param name="field">The entry of this process in the node list, which that read has to show; null when the source did not take it. The answer cannot be the key move then, so the node list is not asked.</param>
+    public async Task<MoveModeRead> ReadAsync(string? field, CancellationToken cancellationToken)
     {
-        var (instanceNode, failure) = listed ? await ReadNodesAsync(cancellationToken).ConfigureAwait(false) : default;
+        var (instanceNode, failure) = field is null ? default : await ReadNodesAsync(field, cancellationToken).ConfigureAwait(false);
         var records = await ReadRecordsAsync(cancellationToken).ConfigureAwait(false);
         return records with { InstanceNode = instanceNode, Unread = failure is null ? records.Unread : [$"{NodeList} ({failure})", .. records.Unread] };
     }
@@ -96,7 +97,11 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
     {
         try
         {
-            return StateRecord.Parse(entries) is { State: not KeyMoveStates.Off } ? Evidence.InstanceMove : Evidence.None;
+            return StateRecord.Parse(entries)?.State switch
+            {
+                null or KeyMoveStates.Off => Evidence.None,
+                { } state => KeyMoveStates.IsKnown(state) ? Evidence.InstanceMove : Evidence.Malformed,
+            };
         }
         catch (FormatException)
         {
@@ -112,15 +117,20 @@ internal sealed class MoveModeReader(MoveModePickOptions options, IRedisConnecto
 
     private static Evidence Undecided(ClaimRecord record) => record.Malformed ? Evidence.Malformed : Evidence.None;
 
-    private async Task<(bool InstanceNode, string? Failure)> ReadNodesAsync(CancellationToken cancellationToken)
+    private async Task<(bool InstanceNode, string? Failure)> ReadNodesAsync(string field, CancellationToken cancellationToken)
     {
         using var late = new CancellationTokenSource(bound, options.TimeProvider);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, late.Token);
+        var own = false;
         var (evidence, failure) = await AnswerAsync(JudgeAsync(), cancellationToken).ConfigureAwait(false);
-        return (evidence == Evidence.InstanceMove, failure);
+        return (evidence == Evidence.InstanceMove, failure ?? (own ? null : EntryMissing));
 
-        async Task<Evidence> JudgeAsync() =>
-            (await nodes.ReadEveryFieldAsync(limit.Token).ConfigureAwait(false)).Any(MayLead) ? Evidence.InstanceMove : Evidence.None;
+        async Task<Evidence> JudgeAsync()
+        {
+            var entries = await nodes.ReadEveryFieldAsync(limit.Token).ConfigureAwait(false);
+            own = entries.Any(entry => entry.Field == field);
+            return entries.Any(MayLead) ? Evidence.InstanceMove : Evidence.None;
+        }
     }
 
     private async Task<MoveModeRead> ReadRecordsAsync(CancellationToken cancellationToken)

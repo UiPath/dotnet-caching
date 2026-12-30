@@ -178,8 +178,8 @@ public sealed partial class MoveModePick : IAsyncDisposable
             var stood = presence.Stood;
 
             // An entry the instance lost has to stand for the whole time again, so the wait it was lost in counts as repeats.
-            held = stood < held ? TimeSpan.Zero : held;
-            var read = await reader.ReadAsync(listed, cancellationToken).ConfigureAwait(false);
+            held = HeldBy(stood, held);
+            var read = await reader.ReadAsync(FieldOf(presence, listed), cancellationToken).ConfigureAwait(false);
             if (read.InstanceMove)
             {
                 return MoveMode.InstanceMove;
@@ -194,10 +194,11 @@ public sealed partial class MoveModePick : IAsyncDisposable
                 return MoveMode.KeyMove;
             }
 
-            var unread = string.Join(", ", listed ? read.Unread : [NodeEntry, .. read.Unread]);
-            if (clock.GetElapsedTime(begun) - held >= options.ReadLimit)
+            var unread = UnreadOf(read, listed);
+            var left = options.ReadLimit - (clock.GetElapsedTime(begun) - held);
+            if (left <= TimeSpan.Zero)
             {
-                throw new MoveModePickException(string.Format(CultureInfo.InvariantCulture, Undecided, options.ReadLimit, unread.Length == 0 ? NodeEntry : unread));
+                throw new MoveModePickException(string.Format(CultureInfo.InvariantCulture, Undecided, options.ReadLimit, unread));
             }
 
             var pause = clock.GetTimestamp();
@@ -215,9 +216,16 @@ public sealed partial class MoveModePick : IAsyncDisposable
                 LogUnread(options.Logger ?? NullLogger.Instance, unread);
             }
 
-            await Task.Delay(options.RetryPause, clock, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromTicks(Math.Min(options.RetryPause.Ticks, left.Ticks)), clock, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private static TimeSpan HeldBy(TimeSpan stood, TimeSpan held) => stood < held ? TimeSpan.Zero : held;
+
+    private static string? FieldOf(MovePresence presence, bool listed) => listed ? presence.Field : null;
+
+    private static string UnreadOf(MoveModeRead read, bool listed) =>
+        listed && read.Unread.Count > 0 ? string.Join(", ", read.Unread) : string.Join(", ", [NodeEntry, .. read.Unread]);
 
     private static MovePresence PresenceOf(MoveModePickOptions options, RouterAdvertisementStore store, IConfigurationSection section, NodeSettings settings, string processId, TimeSpan bound)
     {

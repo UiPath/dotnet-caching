@@ -21,6 +21,8 @@ internal sealed partial class MovePresence(
     private bool _handedOver;
     private bool _warned;
 
+    public string Field => _field;
+
     /// <summary>How long the entry has stood without a gap, counted from its first acknowledged write; zero when it does not stand.</summary>
     public TimeSpan Stood => _since is { } since ? clock.GetElapsedTime(since) : TimeSpan.Zero;
 

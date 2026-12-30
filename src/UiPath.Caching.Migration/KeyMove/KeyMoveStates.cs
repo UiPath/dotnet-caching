@@ -19,6 +19,8 @@ internal static class KeyMoveStates
         (Done, "done"),
     ];
 
+    public static bool IsKnown(string stored) => Array.Exists(Stages, s => s.Stored == stored);
+
     public static string NameOf(string stored) => Stages.FirstOrDefault(s => s.Stored == stored).Name ?? stored;
 
     public static string NameOf(string stored, string direction) => direction == "rev"

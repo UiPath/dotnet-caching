@@ -97,6 +97,7 @@ public sealed class MoveModePickTests
     [InlineData("source")]
     [InlineData("destination")]
     [InlineData("state")]
+    [InlineData("unknown state")]
     public async Task A_malformed_record_gives_no_decision_and_never_the_key_move(string record)
     {
         switch (record)
@@ -108,6 +109,9 @@ public sealed class MoveModePickTests
                 break;
             case "destination":
                 _destination.Set(Claims, "what", "ever");
+                break;
+            case "unknown state":
+                State("S9");
                 break;
             default:
                 _destination.Set(Names.State(First).ToString(), StateFields.State, KeyMoveStates.Off);
@@ -430,6 +434,43 @@ public sealed class MoveModePickTests
     }
 
     [Fact]
+    public async Task A_read_that_does_not_show_the_entry_of_the_process_decides_nothing()
+    {
+        var losses = 1;
+        _source.Before = command =>
+        {
+            if (command is { Name: "HGETALL", Key: NodeList } && Interlocked.Decrement(ref losses) >= 0)
+            {
+                _source.Remove(NodeList, Entry!);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await using var pick = await PickAsync(Options());
+
+        pick.Mode.Should().Be(MoveMode.KeyMove);
+        _source.Commands.Count(command => command is { Name: "HGETALL", Key: NodeList }).Should().Be(2);
+        Entry.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task An_entry_the_instance_never_keeps_gives_no_decision()
+    {
+        _source.Before = command =>
+        {
+            if (command is { Name: "HGETALL", Key: NodeList })
+            {
+                _source.Remove(NodeList, Entry!);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        (await RefusedAsync(Options())).Message.Should().Contain("the node list on the source instance (without the entry of this process)");
+    }
+
+    [Fact]
     public async Task An_entry_that_cannot_be_written_gives_no_decision()
     {
         _source.Before = command => command.Name == "EVAL" ? Task.FromException(new RedisTimeoutException(CommandFlags.None, "no answer", CommandStatus.Unknown)) : Task.CompletedTask;
@@ -585,6 +626,17 @@ public sealed class MoveModePickTests
     }
 
     [Fact]
+    public async Task A_pause_longer_than_the_limit_ends_with_the_limit()
+    {
+        var begun = _clock.GetUtcNow();
+        _destination.Before = _ => Task.FromException(new RedisTimeoutException(CommandFlags.None, "no answer", CommandStatus.Unknown));
+
+        await RefusedAsync(Options(pause: TimeSpan.FromMinutes(5)));
+
+        (_clock.GetUtcNow() - begun).Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
     public async Task The_repeats_before_and_after_the_wait_share_one_limit()
     {
         ListInstanceNode();
@@ -633,9 +685,9 @@ public sealed class MoveModePickTests
         condition().Should().BeTrue();
     }
 
-    private MoveModePickOptions Options(TimeSpan? limit = null) => Options(_source.Connector, _destination.Connector, limit);
+    private MoveModePickOptions Options(TimeSpan? limit = null, TimeSpan? pause = null) => Options(_source.Connector, _destination.Connector, limit, pause);
 
-    private MoveModePickOptions Options(IRedisConnector source, IRedisConnector? destination, TimeSpan? limit = null, params (string Key, string Value)[] settings) => new()
+    private MoveModePickOptions Options(IRedisConnector source, IRedisConnector? destination, TimeSpan? limit = null, TimeSpan? pause = null, params (string Key, string Value)[] settings) => new()
     {
         Source = source,
         Destination = destination,
@@ -645,6 +697,7 @@ public sealed class MoveModePickTests
         Configuration = Configuration(settings),
         SectionName = Section,
         ReadLimit = limit ?? TimeSpan.FromSeconds(30),
+        RetryPause = pause ?? TimeSpan.FromSeconds(1),
         TimeProvider = _clock,
     };
 

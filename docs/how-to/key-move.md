@@ -179,7 +179,7 @@ services.AddCachingRouter(configuration, router =>
 await pick.DisposeAsync();
 ```
 
-`InstanceMoveOptions` gets the same `Source` object, the same groups and, when it names a `Destination`, the same `Destination` object. When the router's section sets `Separator` or `Redis:FormatNegotiation`, also set `Configuration` (and `SectionName` when it is not `Caching`). The router throws when it is registered with the other move, or with other values than the pick read by.
+`InstanceMoveOptions` gets the same `Source` object, the same groups and, when it names a `Destination`, the same `Destination` object. When the router's section sets `Separator` or `Redis:FormatNegotiation`, also set `Configuration` (and `SectionName` when it is not `Caching`). The router throws when it is registered with the other move, or with other values than the pick read by. It cannot check one value: when `InstanceMoveOptions` names no `Destination`, the move uses the application's own Redis connection, which must then reach the same server and database as the `Destination` of the pick.
 
 - **The instance move is picked** as soon as one record shows it, even when the other server does not answer: an instance move claim on either server, a state past `off` on the new server, or a closed claim certified at Done for every listed group while no other key move of the application is open.
 - **The key move is picked** only when every record and the node list of the old server were read on the primary and no record shows the instance move.
@@ -195,6 +195,11 @@ await pick.DisposeAsync();
 The pick keeps its entry until the router has its own in the same list, so dispose it only after the host has stopped. An instance move does not start while such an entry is there (`instance.old_library`). A process that crashed while it started holds the start until its entry leaves the node list, as any crashed node does.
 
 Deploy the first build with the pick while no key move is between `off` and Done: a leader of an earlier build does not know the entry of a starting process, and waits for it to acknowledge the step. Do not `abandon` a closed key move after processes started to pick the instance move. The abandon waits while such a node is in the node list, but it cannot see one between its pick and its first entry.
+
+Two rules for the end of the moves:
+
+- Keep the old server running until a build without the instance move runs in every process, also after every group is Done and swept. A process that starts with the instance move asks the old server first, and while that server does not answer, its calls are not served from the new one.
+- Do not add a group to the list once the instance move began. Every process picks the instance move from then on, so the key move of the new group never runs.
 
 #### A key move that an earlier 4.0.0 preview ran on a prefixed connection
 
