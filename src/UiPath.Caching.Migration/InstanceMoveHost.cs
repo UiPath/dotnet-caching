@@ -225,10 +225,11 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         KeyComposer? composer = null)
     {
         var registered = caches ?? [];
+        var sets = new SetCacheKeys(registered);
         var groups = options.Move.Groups;
         var streams = gates.Streams;
         var registration = new InstanceKeyRegistration(
-            (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type, registered),
+            (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type, sets),
             SetPatterns: SetPatternsOf(registered, composer),
             StreamPatterns: [streams.Composer.GlobOf(streams.Prefix)],
             NodeListKey: gates.NodeListKey,
@@ -246,7 +247,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups),
             AcceptForeignKeys: gates.Settings.AcceptForeignKeys,
             RouterAckName: gates.RouterAckName,
-            SetGroup: key => InstanceKeyRegistration.SetGroupOf(keySpace, groups, registered, key));
+            SetGroup: key => sets.DestinationGroupOf(keySpace, key));
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(

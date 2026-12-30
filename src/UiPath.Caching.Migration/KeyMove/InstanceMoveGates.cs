@@ -64,7 +64,7 @@ internal static partial class InstanceMoveGates
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource) - CountOf(destination.SetsByGroup, otherGroups);
         var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-        return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > 0), DestinationEmpty);
+        return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > CountOf(destination.InvalidSetsByGroup, otherGroups)), DestinationEmpty);
     }
 
     private static long CountOf(IReadOnlyDictionary<string, long> counts, IReadOnlyCollection<string>? names) =>

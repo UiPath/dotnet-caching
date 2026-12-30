@@ -532,9 +532,12 @@ public sealed class InstanceHostGatesTests
     [InlineData(true, "two_sets", "standard_keys:1")]
     [InlineData(false, "two_sets", "standard_keys:1")]
     [InlineData(true, "set_and_hash", "standard_keys:1")]
-    [InlineData(true, "map_throws", "unowned_standard_keys")]
+    [InlineData(true, "map_throws", "standard_keys:1")]
     [InlineData(false, "map_throws", "standard_keys:1")]
-    [InlineData(false, "in_place_name", "standard_keys:1")]
+    [InlineData(false, "standard_name", "standard_keys:1")]
+    [InlineData(false, "own_map_throws", "standard_keys:1")]
+    [InlineData(false, "drain_asks_a_sibling_in_place", "standard_keys:1")]
+    [InlineData(false, "drain_asks_a_sibling_standard", "standard_keys:1")]
     [InlineData(false, "no_set", "standard_keys:1")]
     [InlineData(false, "string_at_the_name", "standard_keys:1")]
     public async Task Only_a_set_that_one_set_cache_of_another_registered_group_claims_is_left_out_of_the_empty_check(bool suffix, string condition, string? reason)
@@ -548,9 +551,18 @@ public sealed class InstanceHostGatesTests
         {
             "own" => [Of("queue", Group)],
             "two_sets" => [Of("queue", finished), Of("more", Group)],
-            "set_and_hash" => [Of("queue", finished), Of("rows", Group, KeyMoveKind.Hash)],
-            "map_throws" => [Of("queue", finished), Of("more", Group) with { OwnsStandard = _ => throw new FormatException() }],
+            "set_and_hash" => [Of("queue", finished), Of("rows", Group, KeyMoveKind.Hash) with { StandardPattern = "q:*" + tail, ParseStandard = k => k.StartsWith("q:", StringComparison.Ordinal) ? k[2..] : null }],
+            "map_throws" => [Of("queue", finished), Of("more", Group) with { OwnsStandard = _ => throw new FormatException(), OwnsInPlace = _ => throw new FormatException() }],
             "no_set" => [],
+            "own_map_throws" => [Of("queue", finished) with { ParseInPlace = _ => throw new FormatException() }],
+            // The drain of a group scans the patterns of all its sets and asks each set about each key it finds.
+            "drain_asks_a_sibling_in_place" => [Of("queue", finished), Of("near", Group) with { ParseInPlace = _ => null }, Of("far", Group) with { InPlacePattern = "z:*" }],
+            "drain_asks_a_sibling_standard" =>
+            [
+                Of("queue", finished),
+                Of("near", Group) with { InPlacePattern = "z:*", StandardPattern = "q:*", ParseStandard = _ => null },
+                Of("far", Group) with { InPlacePattern = "z:*", StandardPattern = "y:*", ParseStandard = k => k.StartsWith("q:", StringComparison.Ordinal) ? k[2..] : null },
+            ],
             _ => [Of("queue", finished)],
         };
         var composer = KeyComposer.From(suffix ? new KeyLayout('.', KeyPlacement.Suffix, "app.s") : new KeyLayout(':', KeyPlacement.Prefix, "lib:s"));
@@ -565,7 +577,7 @@ public sealed class InstanceHostGatesTests
             caches,
             composer: composer).Registration;
         var primary = new LibraryTests.KeyMove.ScriptedPrimary(new IPEndPoint(IPAddress.Loopback, 6379));
-        primary.Databases[0] = new() { [(condition == "in_place_name" ? "q:1" : "n:q:1") + tail] = condition == "string_at_the_name" ? "string" : "set" };
+        primary.Databases[0] = new() { [(condition == "standard_name" ? "n:q:1" : "q:1") + tail] = condition == "string_at_the_name" ? "string" : "set" };
 
         var inventory = await LibraryTests.KeyMove.InstanceInventoryScopeTests.ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty, registration: registration, composer: composer, affixes: suffix ? [end] : null);
 

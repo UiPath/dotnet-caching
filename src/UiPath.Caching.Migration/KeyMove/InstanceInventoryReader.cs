@@ -316,6 +316,7 @@ internal sealed class InstanceInventoryReader(
             SlotControlsByGroup = inventory.SlotControlsByGroup,
             AdmissionControlsByGroup = inventory.AdmissionControlsByGroup,
             SetsByGroup = inventory.SetsByGroup,
+            InvalidSetsByGroup = inventory.InvalidSetsByGroup,
             CheckpointsByGroup = inventory.CheckpointsByGroup,
             RedisTypes = inventory.Types,
         };
@@ -604,7 +605,7 @@ internal sealed class InstanceInventoryReader(
         // By name, not by class alone: a group called tokens or contract makes its probe key read as a transfer record.
         var probe = category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord && InstanceKeyRegistration.IsDurabilityProbe(side.LibraryPrefix, logical, type);
         var checkpoint = side.IsDestination && category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord ? InstanceKeyRegistration.DestinationCheckpointGroup(side.LibraryPrefix, logical) : null;
-        var setGroup = side.IsDestination && type == RedisType.Set && category is InstanceKeyClass.Set or InstanceKeyClass.ForeignSource ? rules.SetGroup?.Invoke(logical) : null;
+        var setGroup = type == RedisType.Set && category is InstanceKeyClass.Set or InstanceKeyClass.ForeignSource or InstanceKeyClass.Invalid ? rules.DestinationSetGroup(side, logical) : null;
         return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe, CheckpointGroup: checkpoint, SetGroup: setGroup);
     }
 
@@ -685,6 +686,8 @@ internal sealed class InstanceInventoryReader(
 
         public Dictionary<string, long> SetsByGroup { get; } = [with(StringComparer.Ordinal)];
 
+        public Dictionary<string, long> InvalidSetsByGroup { get; } = [with(StringComparer.Ordinal)];
+
         public Dictionary<string, long> CheckpointsByGroup { get; } = [with(StringComparer.Ordinal)];
 
         public HashSet<string> Groups { get; } = [with(StringComparer.Ordinal)];
@@ -724,7 +727,8 @@ internal sealed class InstanceInventoryReader(
 
             if (entry.SetGroup is { } set)
             {
-                SetsByGroup[set] = SetsByGroup.GetValueOrDefault(set) + 1;
+                var sets = entry.Class == InstanceKeyClass.Invalid ? InvalidSetsByGroup : SetsByGroup;
+                sets[set] = sets.GetValueOrDefault(set) + 1;
             }
 
             if (entry.CheckpointGroup is { } checkpoint)

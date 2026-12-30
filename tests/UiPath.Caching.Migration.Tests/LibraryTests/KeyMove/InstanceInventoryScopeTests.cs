@@ -138,6 +138,21 @@ public sealed class InstanceInventoryScopeTests
         InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["other"])!.Reason.Should().Be("standard_keys:1");
     }
 
+    [Theory]
+    [InlineData("ctl:g2", null)]
+    [InlineData("{slot}:ctl:g2", null)]
+    [InlineData("{not-a-slot}:ctl:g2", "standard_keys:1")]
+    [InlineData("{other}:ctl:g2", "standard_keys:1")]
+    public async Task A_slot_control_of_another_registered_group_is_left_out_only_under_no_tag_or_the_tag_of_a_slot(string record, string? reason)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:mg:" + record.Replace("{slot}", "{" + SlotTags.For(5000) + "}", StringComparison.Ordinal)] = "hash" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        (InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["g2"])?.Reason).Should().Be(reason);
+    }
+
     [Fact]
     public async Task A_unit_record_of_a_key_move_is_not_read_as_a_record_of_a_group_whose_name_holds_the_unit()
     {

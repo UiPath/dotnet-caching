@@ -27,6 +27,9 @@ internal interface IGroupKeySpace
     /// <summary>The registered caches that own the key, restricted to the given Redis type when supplied.</summary>
     IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null);
 
+    /// <summary>The string and hash caches of every group that own the standard key or may own it: a cache whose key map or predicate fails on the key, or whose version of it is not settled, counts, also beside an owner.</summary>
+    IReadOnlyList<string> ClaimantsOf(string standardKey);
+
     /// <summary>Inspects ownership and retains the parsed caller key for mapping to the other side.</summary>
     KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false);
 

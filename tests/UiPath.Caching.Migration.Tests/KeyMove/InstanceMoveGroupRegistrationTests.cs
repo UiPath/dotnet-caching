@@ -1,0 +1,155 @@
+using System.Net;
+using StackExchange.Redis;
+using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.KeyMove;
+
+/// <summary>What the empty check of one group leaves out of a destination, for caches the builder accepted, under a layout that leads with the affix.</summary>
+public sealed class InstanceMoveGroupRegistrationTests
+{
+    private const string Moving = "g1";
+    private const string Finished = "g2";
+    private const string Prefix = "lib:";
+    private const string Unowned = "unowned_standard_keys";
+    private static readonly RedisStandardKeyFormat Shared = new(RedisKeyFormat.Colon, "lib:n", "rows", "version", "cache");
+
+    [Theory]
+    [InlineData("lib:n:queue:1", "set", null)]
+    [InlineData("lib:n:queue:1", "string", Unowned)]
+    [InlineData("lib:n:queue:1", "list", Unowned)]
+    [InlineData("lib:n:other:1", "set", Unowned)]
+    [InlineData("lib:mg:{g2}:state", "set", Unowned)]
+    public async Task A_standard_set_of_another_group_is_left_out_and_no_other_invalid_key_is(string key, string type, string? reason) =>
+        (await ReasonAsync([Of("queue", Finished, KeyMoveKind.Set)], key, type, writesStandard: true)).Should().Be(reason);
+
+    // The set client of an instance move writes the router's key on both servers.
+    [Theory]
+    [InlineData("q:queue:1", null)]
+    [InlineData("lib:n:queue:1", Unowned)]
+    public async Task A_set_is_known_by_the_layout_its_client_writes(string key, string? reason) =>
+        (await ReasonAsync([Of("queue", Finished, KeyMoveKind.Set)], key, "set")).Should().Be(reason);
+
+    [Theory]
+    [InlineData(true, "lib:n:queue:1", Unowned)]
+    [InlineData(false, "q:queue:1", "standard_keys:1")]
+    public async Task A_set_of_the_moving_group_still_counts(bool writesStandard, string key, string reason) =>
+        (await ReasonAsync([Of("queue", Moving, KeyMoveKind.Set)], key, "set", writesStandard)).Should().Be(reason);
+
+    [Theory]
+    [InlineData("String")]
+    [InlineData("Hash")]
+    [InlineData("Set")]
+    public async Task A_set_counts_while_the_claim_of_another_cache_on_its_name_is_not_settled(string kind) =>
+        (await ReasonAsync([Of("queue", Finished, KeyMoveKind.Set, "same", _ => true), Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "same", _ => throw new FormatException())], "lib:n:same:1", "set", writesStandard: true)).Should().Be(Unowned);
+
+    [Theory]
+    [InlineData("String", "string")]
+    [InlineData("Hash", "string")]
+    [InlineData("Set", "string")]
+    [InlineData("String", "hash")]
+    [InlineData("Hash", "hash")]
+    public async Task A_key_counts_while_the_claim_of_another_cache_on_its_name_is_not_settled(string kind, string type) =>
+        (await ReasonAsync([Of("done", Finished, type == "hash" ? KeyMoveKind.Hash : KeyMoveKind.String, "same", _ => true), Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "same", _ => throw new FormatException())], "lib:n:same:1", type)).Should().Be(Unowned);
+
+    [Theory]
+    [InlineData("string")]
+    [InlineData("hash")]
+    [InlineData("set")]
+    public async Task A_key_another_cache_excludes_by_its_predicate_is_left_out(string type)
+    {
+        var kind = type switch { "hash" => KeyMoveKind.Hash, "set" => KeyMoveKind.Set, _ => KeyMoveKind.String };
+
+        (await ReasonAsync([Of("done", Finished, kind, "same", _ => true), Of("text", Moving, KeyMoveKind.String, "same", _ => false), Of("hash", Moving, KeyMoveKind.Hash, "same", _ => false)], "lib:n:same:1", type, writesStandard: true)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("string")]
+    [InlineData("hash")]
+    [InlineData("set")]
+    public async Task A_key_of_a_layout_that_caches_of_every_type_and_group_share_is_left_out(string type)
+    {
+        static KeyMoveCacheRegistration Part(string name, string group, KeyMoveKind kind) => Of(name, group, kind, format: Shared);
+        KeyMoveCacheRegistration[] caches =
+        [
+            Part("string", Finished, KeyMoveKind.String), Part("hash", Finished, KeyMoveKind.Hash), Part("set", Finished, KeyMoveKind.Set),
+            Part("text", Moving, KeyMoveKind.String), Part("map", Moving, KeyMoveKind.Hash), Part("queue", Moving, KeyMoveKind.Set),
+        ];
+
+        (await ReasonAsync(caches, Shared.Format("1", new StandardKeyParts(Shared.Parts, "v1", type)), type, writesStandard: true)).Should().BeNull();
+    }
+
+    private static KeyMoveCacheRegistration Of(string name, string group, KeyMoveKind kind, string? keyspace = null, Func<string, bool>? owns = null, RedisStandardKeyFormat? format = null) => new()
+    {
+        Name = name,
+        Group = group,
+        Kind = kind,
+        InPlacePattern = $"q:{name}:*",
+        ParseInPlaceKey = key => key.StartsWith($"q:{name}:", StringComparison.Ordinal) ? key[$"q:{name}:".Length..] : null,
+        StandardKeyFormat = format ?? new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", keyspace ?? name),
+        Parts = format is null ? default : new StandardKeyParts(format.Parts, null, name),
+        Version = format is null ? null : () => "v1",
+        OwnsStandardKey = owns,
+        InPlaceKeysHaveNoVersion = true,
+    };
+
+    private static string StandardKeyOf(KeyMoveCacheRegistration cache, string key) =>
+        cache.StandardKeyFormat.Format(key, cache.StandardKeyFormat.Parts.Count == 0 ? default : new StandardKeyParts(cache.StandardKeyFormat.Parts, "v1", cache.Parts[1]));
+
+    // A set cache whose router key is the standard key, as it is after a key move.
+    private static KeyMoveCacheRegistration WritingStandard(KeyMoveCacheRegistration cache)
+    {
+        var head = StandardKeyOf(cache, string.Empty);
+        return new()
+        {
+            Name = cache.Name,
+            Group = cache.Group,
+            Kind = cache.Kind,
+            InPlacePattern = head + "*",
+            ParseInPlaceKey = key => key.StartsWith(head, StringComparison.Ordinal) ? key[head.Length..] : null,
+            OwnsInPlaceKey = cache.OwnsStandardKey,
+            StandardKeyFormat = cache.StandardKeyFormat,
+            Parts = cache.Parts,
+            Version = cache.Version,
+            OwnsStandardKey = cache.OwnsStandardKey,
+            InPlaceKeysHaveNoVersion = true,
+        };
+    }
+
+    // Why the start of the moving group refuses a destination that holds the key alone, or null when it does not.
+    private static async Task<string?> ReasonAsync(KeyMoveCacheRegistration[] caches, string key, string type, bool writesStandard = false)
+    {
+        caches = [.. caches, Of("rest-moving", Moving, KeyMoveKind.String), Of("rest-finished", Finished, KeyMoveKind.String)];
+        var stages = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0));
+        var builder = new KeyMoveBuilder().UseLibraryKeyPrefix(Prefix).AddGroup(Moving).AddGroup(Finished);
+        if (writesStandard)
+        {
+            caches = [.. caches.Select(cache => cache.Kind == KeyMoveKind.Set ? WritingStandard(cache) : cache)];
+        }
+
+        foreach (var cache in caches)
+        {
+            builder.AddCache(cache);
+        }
+
+        var routed = caches.ToDictionary(cache => cache.Name, cache => new RoutedEntry(cache.Group, k => cache.InPlacePattern.StartsWith("q:", StringComparison.Ordinal) ? $"q:{cache.Name}:{k}" : StandardKeyOf(cache, k), null), StringComparer.Ordinal);
+        var setup = builder.Build(stages, routed, read => read(), instanceGroups: new HashSet<string> { Moving, Finished });
+        var registration = InstanceMoveHost.GatesOf(
+            new InstanceHostOptions(new InstanceMoveSpec([Moving, Finished], null!, stages), null!, RedisReadFrom.Master, "app", new UnknownTopics(), new UnknownTopics(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(), true, new InstanceStreams([], "lib:st:")),
+            setup.KeySpace,
+            ("s:", "d:"),
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"),
+            setup.Caches,
+            composer: setup.Composer).Registration;
+        var primary = new ScriptedPrimary(new IPEndPoint(IPAddress.Loopback, 6379));
+        primary.Databases[0] = new() { [key] = type };
+
+        var inventory = await InstanceInventoryScopeTests.ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty, registration: registration, composer: setup.Composer);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Moving, allowStreams: false).Should().NotBeNull("a move of one group counts the key");
+        return InstanceMoveGates.DestinationNotEmpty(inventory, Moving, allowStreams: false, otherGroups: [Finished], otherCaches: caches.Where(cache => cache.Group == Finished).Select(cache => cache.Name).ToHashSet())?.Reason;
+    }
+}

@@ -32,8 +32,11 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public IReadOnlyDictionary<string, long> AdmissionControlsByGroup { get; init; } = new Dictionary<string, long>();
 
-    /// <summary>The set keys on a destination that one set cache owns, per group; a layout that leads with the affix has them among the foreign keys.</summary>
+    /// <summary>The set keys on a destination that one set cache owns, per group, less those of <see cref="InvalidSetsByGroup"/>; one outside the library prefix is among the foreign keys.</summary>
     public IReadOnlyDictionary<string, long> SetsByGroup { get; init; } = new Dictionary<string, long>();
+
+    /// <summary>The same for the set keys among <see cref="Invalid"/>: a layout that leads with the affix has the standard sets under the library prefix, where a type no data cache stores is invalid.</summary>
+    public IReadOnlyDictionary<string, long> InvalidSetsByGroup { get; init; } = new Dictionary<string, long>();
 
     /// <summary>The records of a group's witness checkpoint on a destination, among the control and transfer records.</summary>
     public IReadOnlyDictionary<string, long> CheckpointsByGroup { get; init; } = new Dictionary<string, long>();
