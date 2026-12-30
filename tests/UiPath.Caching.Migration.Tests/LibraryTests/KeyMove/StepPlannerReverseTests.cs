@@ -203,6 +203,24 @@ public class StepPlannerReverseTests
         plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("abandon_refused", "a node advert is stale: n2"));
     }
 
+    /// <summary>A node that runs the instance move that follows acts on the state of the other server, so it advertises another identity of the group.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_abandon_is_refused_while_a_node_that_does_not_act_on_the_closed_state_is_alive(bool begun)
+    {
+        var done = State("S5", ep: 20, nPop: 1, prev: "S4:fwd:1:19:id19");
+        done = begun ? done.With((StateFields.ColdStart, "tok")) : done.Approved(ApprovalKinds.Abandon);
+        var abandon = Input(done, flag: Verdict(min: 5), facts: new FakeGroupFacts { AcceptRefill = true });
+        var instanceNode = new NodeAdvert("n3", TimeSpan.Zero, [NodeAdvert.Km, $"kmg={Group}", $"{Group}@2:other:S0f", InstanceMoveRegistrationEvidence.OldLibraryRemoved]);
+
+        var refused = await DecideAsync(abandon with { Fresh = [.. abandon.Fresh, instanceNode], Advertised = [.. abandon.Advertised, instanceNode] });
+
+        refused.Kind.Should().Be(StepKind.None);
+        refused.AlertList.Should().Contain(new StageAlert("abandon_refused", "a node does not act on the closed state: n3"));
+        (await DecideAsync(abandon)).Kind.Should().Be(StepKind.ColdStart);
+    }
+
     [Fact]
     public async Task A_cold_start_in_progress_is_continued_from_its_marker()
     {

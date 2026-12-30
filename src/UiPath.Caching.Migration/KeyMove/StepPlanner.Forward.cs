@@ -293,6 +293,13 @@ internal static partial class StepPlanner
         return new StepPlan(StepKind.Transit, new TransitionSpec("X5", KeyMoveStates.Done, "fwd", 1, RecheckViews: true, PostFields: [(StateFields.DoneAt, Number(i.Now.ToUnixTimeMilliseconds()))]));
     }
 
+    // A node that acts on another state than the closed one, such as one that runs the instance move that follows, reads the standard keys that the flip takes out of use
+    // and the purge deletes, so none may be alive when the flip starts, a repeated one included. Past the flip the purge has its own wait.
+    private static StepPlan ColdStart(StepInput i) =>
+        i.State.State == KeyMoveStates.Done && Outstanding(i) is { Length: > 0 } others
+            ? StepPlan.Wait(AbandonRefused, $"a node does not act on the closed state: {others}")
+            : new StepPlan(StepKind.ColdStart);
+
     // done permits only operator abandon, for groups whose caches all accept a refill. An instance move has no exit from done.
     private static StepPlan FromDone(StepInput i)
     {
@@ -310,7 +317,7 @@ internal static partial class StepPlanner
             }
 
             return i.Facts.AllAcceptRefill(i.Group, i.State.CacheIds)
-                ? new StepPlan(StepKind.ColdStart)
+                ? ColdStart(i)
                 : StepPlan.Wait(AbandonRefused, "a cache does not accept a refill");
         }
 
