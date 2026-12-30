@@ -411,8 +411,8 @@ public sealed class InstanceHostGatesTests
 
         registration.InPlaceLeftoverPatterns!.Select(pattern => (pattern.Cache, pattern.Pattern)).Should().Equal(("rows", rows.InPlacePattern));
         registration.FinalScanPatterns.Should().BeEquivalentTo(set.StandardPattern, rows.StandardPattern);
-        registration.SetUnreadable!("queue:boom", false).Should().BeTrue();
-        registration.SetUnreadable("queue:ok", false).Should().BeFalse();
+        registration.SetUnreadable!("queue:boom").Should().BeTrue();
+        registration.SetUnreadable("queue:ok").Should().BeFalse();
         Parts(Options(null), [rows], routedPatterns: ["routed:*"]).Registration.FinalScanPatterns.Should().BeEquivalentTo(rows.StandardPattern, "routed:*");
     }
 
@@ -532,7 +532,7 @@ public sealed class InstanceHostGatesTests
     [InlineData(true, "two_sets", "standard_keys:1")]
     [InlineData(false, "two_sets", "standard_keys:1")]
     [InlineData(true, "set_and_hash", "standard_keys:1")]
-    [InlineData(true, "map_throws", "standard_keys:1")]
+    [InlineData(true, "map_throws", "unowned_standard_keys")]
     [InlineData(false, "map_throws", "standard_keys:1")]
     [InlineData(false, "standard_name", "standard_keys:1")]
     [InlineData(false, "own_map_throws", "standard_keys:1")]

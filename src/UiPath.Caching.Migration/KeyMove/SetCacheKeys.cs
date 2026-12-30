@@ -14,7 +14,7 @@ internal sealed class SetCacheKeys(IReadOnlyList<KeyMoveCache> caches)
     public static bool Owns(KeyMoveCache cache, MoveSide side, string key) =>
         cache.Parse(side, key) is not null && (side == MoveSide.Standard ? cache.OwnsStandard : cache.OwnsInPlace)?.Invoke(key) != false;
 
-    /// <summary>Whether a drain of any group, of either side, would take the key for a set of its own or fail on it.</summary>
+    /// <summary>Whether a drain of any group, of either side, would take the key for a set of its own, or may: a key map that fails on a key of its own pattern counts.</summary>
     public bool Claims(string key) => ClaimantsOf(key).Any();
 
     /// <summary>The group of the set cache that owns the key on the destination of an instance move, or null when no set cache does, or when another cache of any type or group claims the name too or may. The set client writes the router's key on both servers, so the in-place map tells whose it is.</summary>
@@ -33,12 +33,12 @@ internal sealed class SetCacheKeys(IReadOnlyList<KeyMoveCache> caches)
         }
     }
 
-    // A key map that fails leaves the question open, and an open question is a claim.
+    // A key map that fails on a key of its own pattern leaves the question open, and an open question is a claim. Outside its pattern it is only asked because another set of the group matches there.
     private IEnumerable<KeyMoveCache> ClaimantsOf(string key) =>
         _groups.SelectMany(group =>
         {
             var inPlace = Array.Exists(group.InPlace, pattern => GlobPatterns.Matches(pattern, key));
             var standard = Array.Exists(group.Standard, pattern => GlobPatterns.Matches(pattern, key));
-            return group.Sets.Where(cache => (inPlace && OwnsOr(cache, MoveSide.InPlace, key, whenItFails: true)) || (standard && OwnsOr(cache, MoveSide.Standard, key, whenItFails: true)));
+            return group.Sets.Where(cache => (inPlace && OwnsOr(cache, MoveSide.InPlace, key, whenItFails: GlobPatterns.Matches(cache.InPlacePattern, key))) || (standard && OwnsOr(cache, MoveSide.Standard, key, whenItFails: GlobPatterns.Matches(cache.StandardPattern, key))));
         });
 }

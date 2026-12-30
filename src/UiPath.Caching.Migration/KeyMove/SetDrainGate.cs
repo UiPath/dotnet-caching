@@ -105,7 +105,8 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
         return (deleted, isVoid);
     }
 
-    private static MoveSide KeysOf(string side) => side == DrainSides.Old ? MoveSide.InPlace : MoveSide.Standard;
+    // Over two instances the set client writes the router's key on both, so each side is read by the in-place layout.
+    private MoveSide KeysOf(string side) => side == DrainSides.Old || sidesOnInstances ? MoveSide.InPlace : MoveSide.Standard;
 
     // A cache that already keys the new side has no old side: its live sets are never counted, so a discard can never reach them.
     private KeyMoveCache[] SetCaches(string group) => [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && (sidesOnInstances || !c.KeysOnNewSide))];

@@ -188,17 +188,17 @@ public sealed partial class InstanceMoverTests
     [Theory]
     [InlineData(KeyMoveStates.Off, true, false, true)]
     [InlineData(KeyMoveStates.Off, false, false, false)]
-    [InlineData(KeyMoveStates.Done, true, true, true)]
+    [InlineData(KeyMoveStates.Done, true, true, false)]
     [InlineData(KeyMoveStates.Done, true, false, false)]
     [InlineData(KeyMoveStates.Copying, true, true, false)]
     [InlineData(KeyMoveStates.Preparing, true, true, false)]
-    public async Task The_record_goes_when_the_state_is_back_at_off_or_the_sweep_of_a_finished_move_is_confirmed_and_never_before(string stage, bool durable, bool confirmed, bool over)
+    public async Task The_record_goes_only_when_the_state_is_back_at_off(string stage, bool durable, bool swept, bool over)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var seeded = await kit.SeedAsync();
-        var state = seeded with { State = stage, Durable = durable, Swept = stage == KeyMoveStates.Done && confirmed ? seeded.Id : string.Empty };
+        var state = seeded with { State = stage, Durable = durable, Swept = stage == KeyMoveStates.Done && swept ? seeded.Id : string.Empty };
 
-        StageDriver.AllowedKeysAreOver(state, confirmed).Should().Be(over);
+        StageDriver.AllowedKeysAreOver(state).Should().Be(over);
 
         if (over)
         {

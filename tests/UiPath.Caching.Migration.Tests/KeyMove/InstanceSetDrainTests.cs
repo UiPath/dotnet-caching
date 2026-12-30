@@ -79,6 +79,24 @@ public sealed class InstanceSetDrainTests(TwoServerFixture fixture)
         (await kit.MembersAsync(Receiver(kit))).Should().Equal("c");
     }
 
+    // The set client writes the router's key on both servers, whatever the standard layout of the cache is.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_drain_finds_and_discards_the_set_under_the_key_its_client_writes(bool reverse)
+    {
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse);
+        var drain = DrainOf(kit, [SetOf(kit) with { StandardPattern = "n:queue:*", FormatStandard = key => "n:queue:" + key, ParseStandard = key => key.StartsWith("n:queue:", StringComparison.Ordinal) ? key["n:queue:".Length..] : null }]);
+        var side = Drained(kit);
+        await kit.AddAsync(Holder(kit), "a", "b");
+
+        var residue = await drain.ResidueAsync(kit.Rig.Kit.Group, kit.State.Id, side, Ct);
+
+        residue.Sets.Should().Equal((kit.SetKey, 2L));
+        (await drain.DiscardAsync(kit.Rig.Kit.Group, kit.State, side, residue)).Should().Be((1, false));
+        (await kit.Db(Holder(kit)).KeyExistsAsync(kit.SetKey)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_group_with_no_set_cache_holds_nothing()
     {
@@ -97,12 +115,16 @@ public sealed class InstanceSetDrainTests(TwoServerFixture fixture)
 
     private static RecordSide Receiver(InstanceSetKit kit) => kit.Target;
 
+    private static KeyMoveCache SetOf(InstanceSetKit kit)
+    {
+        var prefix = kit.Rig.Kit.LibraryPrefix;
+        return new("queue", kit.Rig.Kit.Group, true, false, false, null, prefix + "queue*", key => prefix + key, key => key[prefix.Length..], prefix + "queue*", key => prefix + key, key => key[prefix.Length..], Kind: KeyMoveKind.Set);
+    }
+
     private static InstanceSetDrain DrainOf(InstanceSetKit kit, IReadOnlyList<KeyMoveCache>? caches = null)
     {
-        var rig = kit.Rig.Kit;
-        var prefix = rig.LibraryPrefix;
-        KeyMoveCache[] set = [new("queue", rig.Group, true, false, false, null, prefix + "queue*", key => prefix + key, key => key[prefix.Length..], prefix + "queue*", key => prefix + key, key => key[prefix.Length..], Kind: KeyMoveKind.Set)];
-        return new InstanceSetDrain(GateOn(kit, RecordSide.Src, caches ?? set), GateOn(kit, RecordSide.Dst, caches ?? set));
+        caches ??= [SetOf(kit)];
+        return new InstanceSetDrain(GateOn(kit, RecordSide.Src, caches), GateOn(kit, RecordSide.Dst, caches));
     }
 
     private static SetDrainGate GateOn(InstanceSetKit kit, RecordSide side, IReadOnlyList<KeyMoveCache> caches)
