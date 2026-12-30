@@ -92,19 +92,14 @@ internal sealed partial class InstanceWitness
             : new Refence(null, srcReason == MoveScripts.ExitFenceControlRefused || dstReason == MoveScripts.ExitFenceControlRefused);
     }
 
-    // A side is rolled when its tokens lack what its peer witnessed. With a settle, each rolled side gets a miss and the missing tokens.
-    private static async Task<bool?> ExitSetsAsync(WitnessSets src, WitnessSets dst, ExitSettleRecord? settle, Func<RecordSide, RedisValue[], Task<bool>> repair)
+    // A side is rolled when its tokens lack what its peer witnessed. Each rolled side gets a miss and the missing tokens.
+    private static async Task<bool?> ExitSetsAsync(WitnessSets src, WitnessSets dst, Func<RecordSide, RedisValue[], Task<bool>> repair)
     {
         var srcRolled = !src.Covers(dst);
         var dstRolled = !dst.Covers(src);
         if (!srcRolled && !dstRolled)
         {
             return true;
-        }
-
-        if (settle is null)
-        {
-            return false;
         }
 
         return (!srcRolled || await repair(RecordSide.Src, Missing(dst.PeerWitnesses, src.Tokens)).ConfigureAwait(false)) &&
@@ -167,7 +162,21 @@ internal sealed partial class InstanceWitness
             return null;
         }
 
-        return await ExitSetsAsync(pair.Src.Key, pair.Dst.Key, settle, (side, add) => RepairExitKeyAsync(group, logical, side, settle!, add, holdsLease)).ConfigureAwait(false);
+        return settle is null
+            ? await KeepsAcknowledgedAsync(group, logical, pair.Src.Key, pair.Dst.Key, id, cancellationToken).ConfigureAwait(false)
+            : await ExitSetsAsync(pair.Src.Key, pair.Dst.Key, (side, add) => RepairExitKeyAsync(group, logical, side, settle, add, holdsLease)).ConfigureAwait(false);
+    }
+
+    // Before the fences the writes of the group go on, and one that landed between the two samples looks like a lost one until its side is read again.
+    private async Task<bool?> KeepsAcknowledgedAsync(string group, string logical, WitnessSets src, WitnessSets dst, string id, CancellationToken cancellationToken)
+    {
+        if (await ConfirmRolledAsync(group, logical, RecordSide.Src, Missing(dst.PeerWitnesses, src.Tokens), id, cancellationToken).ConfigureAwait(false) is not { } srcLost ||
+            await ConfirmRolledAsync(group, logical, RecordSide.Dst, Missing(src.PeerWitnesses, dst.Tokens), id, cancellationToken).ConfigureAwait(false) is not { } dstLost)
+        {
+            return null;
+        }
+
+        return srcLost.Length == 0 && dstLost.Length == 0;
     }
 
     private async Task<ExitScan> ExitCheckpointsAsync(string group, string id, ExitSettleRecord? settle)

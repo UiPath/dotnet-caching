@@ -45,4 +45,19 @@ public sealed partial class InstanceWitnessTests
             return await database.ScriptEvaluateAsync(script, names, values, CommandFlags.DemandMaster);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_between_the_two_samples_of_the_scan_before_an_exit_is_no_rolled_key(bool onSource)
+    {
+        var first = onSource ? RecordSide.Src : RecordSide.Dst;
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "busy";
+        await kit.RawSrc.SetAddAsync(kit.Placement.Names(RecordSide.Src).WitnessIndex(kit.Group, 0), logical);
+        var witness = WithWriteBetweenSamples(kit, state.Id, logical, first);
+
+        (await witness.ExitPrefenceAsync(kit.Group, state.Id, Ct)).Should().NotBeNull("the token that the first sample lacked is there when the side is read again");
+    }
 }
