@@ -427,7 +427,7 @@ The simple mode has limits:
 - A key move scans a replica only when the application's own connection has `allowAdmin`. Otherwise it scans the primary.
 - Active geo-replication is not supported: a second primary that takes writes would hold a mark of its own.
 - A failover away from a server and back to the same process within about 20 seconds, without a restart, is not noticed.
-- A server clock that steps back at the moment of such a failover can hide it as well.
+- A server clock that steps back at the moment of such a failover can hide it as well. Both limits also apply to the scan of the keys before a way back, whose result a later step can use.
 - More than 10 seconds without any running node count as a failover, although nothing was lost. An instance move then pauses for 5 minutes and goes on, and three such pauses within an hour hold it until an operator resumes it (see [the pause settings](../reference/settings.md#router-instance-move-pause)). A rolling deployment leaves no such gap.
 
 When the last move is over, the leader gives its marks an expiry of one hour and renews it while it runs. If the expiry could not be set, the leader raises `mark_expiry_failed` or `baseline_unavailable`. The mark is a small hash that harms nothing, so delete it by hand if no move runs.
