@@ -24,7 +24,7 @@ internal sealed partial class KeyMoveNode
     }
 
     /// <summary>Looks at the failover evidence now, as the check of the connection does, for tests.</summary>
-    internal Task FollowEvidenceNowAsync() => FollowEvidenceAsync([.. Setup.Groups.Select(g => g.Name)], _stop!.Token);
+    internal Task FollowEvidenceNowAsync() => RewireAloneAsync(FollowEvidenceAsync, [.. Setup.Groups.Select(g => g.Name)], _stop!.Token);
 
     // Without a connection of its own the node has no server to ask: its claim is the host's, and it proves with the replication id. Parts that keep their mode leave nothing to ask either.
     private async Task AskEvidenceAsync(SideConnections? instance, IDatabase? local, CancellationToken cancellationToken)
