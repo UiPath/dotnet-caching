@@ -178,7 +178,7 @@ internal sealed partial class StageDriver
             StepKind.RunDryRun => await RunDryRunAsync(group, state, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Transit => await TransitAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Abandon => await AbandonAsync(group, state, input, cancellationToken).ConfigureAwait(false),
-            StepKind.Resume => await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false),
+            StepKind.Resume => await ResumePendingAsync(group, state, input, memory, cancellationToken).ConfigureAwait(false),
             StepKind.ColdStart => await ColdStartAsync(group, state, input, cancellationToken).ConfigureAwait(false),
             StepKind.RebuildCaches => await RebuildCachesAsync(group, state, plan, cancellationToken).ConfigureAwait(false),
             StepKind.DiscardSets => await DiscardSetsAsync(group, state, plan).ConfigureAwait(false),
@@ -979,6 +979,13 @@ internal sealed partial class StageDriver
         var fence = Fence(group);
         return await services.Scripts.GuardAsync(services.Names.State(group), state.Id, fence).ConfigureAwait(false) == MoveScripts.Written &&
             await services.Claim.ReconcileAbandonAsync(group, state.Claim, fence, cancellationToken).ConfigureAwait(false) ? ClaimStatus.Open : status;
+    }
+
+    private async Task<TransitionResult?> ResumePendingAsync(string group, StateRecord state, StepInput input, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        var result = await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false);
+        memory.NoteEvidence(result, state.Identity);
+        return result;
     }
 
     private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool recheck, CancellationToken cancellationToken)

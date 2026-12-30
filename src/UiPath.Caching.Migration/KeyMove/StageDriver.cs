@@ -160,11 +160,6 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
-        if (plan.Kind == StepKind.Resume)
-        {
-            memory.NoteEvidence(result, state.Identity);
-        }
-
         await FollowEvidenceAsync(group, state, result, memory, cancellationToken).ConfigureAwait(false);
         await RecordTransitionWaitAsync(group, result, attemptingTransition && state.Field(StateFields.Blocked).Length > 0, cancellationToken).ConfigureAwait(false);
 
