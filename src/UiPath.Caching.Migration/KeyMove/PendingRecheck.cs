@@ -29,11 +29,17 @@ internal sealed class PendingRecheck(InstanceMoveGateInput gate, StageDriverOpti
         async Task Settled() => await scans.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
+    /// <summary>Samples both node lists and the close flags in them for the gate, while the leader waits for a scan. When two reads of a node list are further apart than an advert lives, nothing shows that a node stayed in between, and its view counts as changed.</summary>
+    public static Task ObserveViewsAsync(InstanceMoveGateInput gate, string group, CancellationToken cancellationToken) =>
+        Task.WhenAll(
+            gate.Source.ObserveCloseFlags?.Invoke(group, cancellationToken) ?? Task.CompletedTask,
+            gate.Destination.ObserveCloseFlags?.Invoke(group, cancellationToken) ?? Task.CompletedTask);
+
     /// <summary>What <paramref name="recheck"/> decides, asked again once the scans it lacked have ended. A scan that takes longer than a step is left to the next step.</summary>
     public async Task<InstanceGateDecision> RunAsync(
         Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> recheck, string group, StateRecord pending, CancellationToken cancellationToken)
     {
-        await ObserveViewsAsync(group, cancellationToken).ConfigureAwait(false);
+        await ObserveViewsAsync(gate, group, cancellationToken).ConfigureAwait(false);
         var decision = await recheck(group, pending, cancellationToken).ConfigureAwait(false);
         var left = options.StepInterval;
         for (var round = 1; round < Rounds && LacksOnlyScans(decision); round++)
@@ -64,15 +70,9 @@ internal sealed class PendingRecheck(InstanceMoveGateInput gate, StageDriverOpti
                 return true;
             }
 
-            await ObserveViewsAsync(group, cancellationToken).ConfigureAwait(false);
+            await ObserveViewsAsync(gate, group, cancellationToken).ConfigureAwait(false);
         }
 
         return scans.IsCompleted;
     }
-
-    // When two reads of a node list are further apart than an advert lives, nothing shows that a node stayed in between, and its view counts as changed.
-    private Task ObserveViewsAsync(string group, CancellationToken cancellationToken) =>
-        Task.WhenAll(
-            gate.Source.ObserveCloseFlags?.Invoke(group, cancellationToken) ?? Task.CompletedTask,
-            gate.Destination.ObserveCloseFlags?.Invoke(group, cancellationToken) ?? Task.CompletedTask);
 }

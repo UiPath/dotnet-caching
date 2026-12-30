@@ -299,7 +299,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var prefence = early ?? await ExitPrefenceAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
+        var prefence = early ?? await ExitPrefenceAsync(group, state, input, spec, memory, cancellationToken).ConfigureAwait(false);
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
@@ -492,13 +492,13 @@ internal sealed partial class StageDriver
         }
 
         // One read that failed among many keys is no reason to scan them all behind closed writes.
-        var (ran, pair) = await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false);
-        return pair is null ? (true, (await ScanKeysAsync(staged, group, state, memory, cancellationToken).ConfigureAwait(false)).Pair) : (ran, pair);
+        var (ran, pair) = await ScanKeysAsync(staged, group, state, null, memory, cancellationToken).ConfigureAwait(false);
+        return pair is null ? (true, (await ScanKeysAsync(staged, group, state, null, memory, cancellationToken).ConfigureAwait(false)).Pair) : (ran, pair);
     }
 
     // The exit's witness scan grows with the key count and would spend the gate approval, so it runs before the approval, once per Copied identity.
     // A pair it read is used only while both exit fences still carry it, so a later generation change costs a scan in the settle, never a wrong one.
-    private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
     {
         if (services.Sequence is not IStagedExitSequence exits || !IsStagedExit(state, spec.State, spec.Direction))
         {
@@ -506,12 +506,14 @@ internal sealed partial class StageDriver
         }
 
         // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
-        return (await ScanKeysAsync(exits, group, state, memory, cancellationToken).ConfigureAwait(false)).Pair;
+        var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
+        return (await ScanKeysAsync(exits, group, state, gate, memory, cancellationToken).ConfigureAwait(false)).Pair;
     }
 
     // With many keys the scan takes longer than an advert lives. Two reads of a node list that far apart do not show that it stayed the same, so the step reads the lists on until the scan ends.
+    // The gate of a close judges how long both node lists have shown its flag, in a history of its own, so that one goes on too.
     // A failover since the last clean scan of the state makes its pair useless for good, so then the keys are scanned again here and not behind closed writes.
-    private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, InstanceMoveGateInput? gate, GroupMemory memory, CancellationToken cancellationToken)
     {
         GenerationPair? kept = memory.ExitPrefence is { } known && known.Identity == state.Identity ? known.Pair : null;
 
@@ -521,6 +523,7 @@ internal sealed partial class StageDriver
         {
             try
             {
+                await (gate is null ? Task.CompletedTask : PendingRecheck.ObserveViewsAsync(gate, group, cancellationToken)).ConfigureAwait(false);
                 await ObserveViewsAsync(group, state, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception)
