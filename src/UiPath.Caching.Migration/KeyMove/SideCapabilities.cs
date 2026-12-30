@@ -135,10 +135,9 @@ internal sealed record SideCapabilities(
             }
         }
 
-        foreach (var unavailable in Denied.Where(entry => entry.StartsWith(SideProbe.AtomicTransport, StringComparison.Ordinal) ||
-            entry.StartsWith(SideProbe.AtomicPeerConnection, StringComparison.Ordinal) || entry.StartsWith(SideProbe.AtomicOverlap, StringComparison.Ordinal)))
+        foreach (var overlap in Denied.Where(static entry => entry.StartsWith(SideProbe.AtomicOverlap, StringComparison.Ordinal)))
         {
-            yield return $"{side}: {unavailable}";
+            yield return $"{side}: {overlap}";
         }
 
         if (Masters.Any(static m => m.NeedsAdmin))

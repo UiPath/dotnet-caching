@@ -62,10 +62,10 @@ internal static partial class SideProbe
     }
 
     /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
-    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, IDatabase? unlistedWaitOn, CancellationToken cancellationToken)
+    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, IDatabase? unlistedWaitOn, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         var options = await SideConnections.ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
-        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, peerOptions: options, connectorPrefix: connectorPrefix, unlistedWaitOn: unlistedWaitOn, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, timeProvider: timeProvider, peerOptions: options, connectorPrefix: connectorPrefix, unlistedWaitOn: unlistedWaitOn, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public static Task<SideCapabilities> ProbeAsync(
@@ -98,24 +98,13 @@ internal static partial class SideProbe
         var nonce = MoveScripts.NewNonce();
         var denied = new List<string>();
         var (targets, unreachable) = await MastersAsync(database, probePrefix, nonce, cancellationToken).ConfigureAwait(false);
-        var (connection, failed) = competingDatabase is null && peerOptions is not null
-            ? await OpenProbePeerAsync(peerOptions, clock, cancellationToken).ConfigureAwait(false)
-            : (null, false);
-        await using var ownedPeer = connection;
-        var peer = competingDatabase ?? PeerDatabase(database, ownedPeer);
-        if (failed)
-        {
-            foreach (var target in targets)
-            {
-                denied.Add(Denial(AtomicPeerConnection, target.EndPoint));
-            }
-        }
+        await using var peer = new ProbePeer(database, competingDatabase, peerOptions, clock, cancellationToken);
         var masters = new List<MasterCapabilities>();
         var uncleaned = new List<EndPoint>();
         foreach (var (endpoint, key) in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            masters.Add(await MasterAsync(database, peer, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, clock, unlistedWaitOn, cancellationToken).ConfigureAwait(false));
+            masters.Add(await MasterAsync(database, peer, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, unlistedWaitOn, cancellationToken).ConfigureAwait(false));
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
@@ -238,7 +227,7 @@ internal static partial class SideProbe
 
     private static bool IsFound(List<(EndPoint EndPoint, string Key)> found, EndPoint endpoint) => found.Exists(f => Equals(f.EndPoint, endpoint));
 
-    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, IDatabase? peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, TimeProvider clock, IDatabase? unlistedWaitOn, CancellationToken cancellationToken)
+    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, ProbePeer peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, IDatabase? unlistedWaitOn, CancellationToken cancellationToken)
     {
         RedisKey first = $"{key}:a";
         RedisKey second = $"{key}:b";
@@ -249,7 +238,7 @@ internal static partial class SideProbe
         try
         {
             var (hashes, scripts, transactions, atomic) = safe
-                ? await ControlCommandsAsync(database, peer, server, keys, canDelete, denied, uncleaned, clock).ConfigureAwait(false)
+                ? await ControlCommandsAsync(database, peer, server, keys, canDelete, denied, uncleaned).ConfigureAwait(false)
                 : (false, false, false, false);
             var replicas = await ReplicasAsync(server, denied).ConfigureAwait(false);
             // Only the start of a host gives a connection to ask on.
@@ -299,21 +288,17 @@ internal static partial class SideProbe
 
     private static async Task<(bool Hashes, bool Scripts, bool Transactions, bool Atomic)> ControlCommandsAsync(
         IDatabase database,
-        IDatabase? peer,
+        ProbePeer peer,
         IServer server,
         RedisKey[] keys,
         bool canDelete,
         List<string> denied,
-        List<EndPoint> uncleaned,
-        TimeProvider clock)
+        List<EndPoint> uncleaned)
     {
         var hashes = await HashesAsync(database, server.EndPoint, keys[0], denied).ConfigureAwait(false);
         await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        var scripts = await ScriptsAsync(database, server, keys[..3], denied).ConfigureAwait(false);
-        await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        var atomic = scripts && canDelete && await ScriptAtomicAsync(database, peer, server, [keys[0], keys[1], keys[2]], denied).ConfigureAwait(false);
-        await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
-        var transactions = canDelete && await TransactionsAsync(database, server.EndPoint, keys, denied, clock).ConfigureAwait(false);
+        var (scripts, atomic) = await AskScriptsAsync(database, peer, server, keys, canDelete, denied, uncleaned).ConfigureAwait(false);
+        var transactions = canDelete && await TransactionsAsync(database, server.EndPoint, keys, denied, peer.Clock).ConfigureAwait(false);
         await CleanAsync(database, server.EndPoint, keys, canDelete, uncleaned).ConfigureAwait(false);
         return (hashes, scripts, transactions, atomic);
     }

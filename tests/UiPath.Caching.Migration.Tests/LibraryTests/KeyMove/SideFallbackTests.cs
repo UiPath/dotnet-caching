@@ -50,14 +50,14 @@ public sealed class SideFallbackTests
     }
 
     [Fact]
-    public async Task The_atomicity_probe_observes_both_clients_and_reports_a_transport_failure()
+    public async Task The_atomicity_probe_observes_both_clients_before_it_takes_a_transport_failure_for_no_answer()
     {
         var primary = new FakePrimary(new DnsEndPoint("redis", 6379));
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var finishPeer = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var source = new FakeSide(primary)
         {
-            AtomicProbe = () => throw new RedisTimeoutException(CommandFlags.None, "lost EVAL reply", CommandStatus.Sent),
+            AtomicProbe = () => Task.FromException<RedisResult>(new RedisTimeoutException(CommandFlags.None, "lost EVAL reply", CommandStatus.Sent)),
         };
         var peerCalled = false;
         var peer = new FakeSide(primary)
@@ -71,13 +71,15 @@ public sealed class SideFallbackTests
         var pending = SideProbe.ProbeAsync(source.Database, "move:", "move:*", timeProvider: clock, competingDatabase: peer.Database, cancellationToken: TestContext.Current.CancellationToken);
 
         peerCalled.Should().BeTrue();
-        pending.IsCompleted.Should().BeFalse();
-        clock.Advance(TimeSpan.FromSeconds(1));
+        clock.HasTimers.Should().BeFalse("the peer still runs its script");
         finishPeer.SetException(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "peer disconnected", null, CommandStatus.Sent));
-        var side = await pending;
-        side.Scripts.Should().BeFalse();
-        side.WatchedTransactions.Should().BeTrue();
-        side.Notes("src").Should().Contain(note => note.Contains(SideProbe.AtomicTransport, StringComparison.Ordinal));
+        for (var pause = 0; pause < 2; pause++)
+        {
+            await clock.WhenTimersCreatedAsync(pause);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await FluentActions.Awaiting(() => pending).Should().ThrowAsync<RedisTimeoutException>();
     }
 
     [Fact]

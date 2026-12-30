@@ -131,7 +131,7 @@ internal static partial class InstanceMoveGates
             return null;
         }
 
-        return input.AllowedKeyRefusal ?? input.LeftoverFleetRefusal;
+        return input.AllowedKeyRefusal ?? input.LeftoverFleetRefusal ?? InstanceCapabilityGates.NodesWithoutScripts(input, input.Start.Advertised).FirstOrDefault();
     }
 
     private static async Task<InstanceGateDecision> SwitchAsync(

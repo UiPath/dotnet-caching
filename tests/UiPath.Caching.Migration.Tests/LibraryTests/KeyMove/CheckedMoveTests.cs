@@ -508,16 +508,17 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task The_peer_uses_configured_connection_hooks_and_connect_failure_selects_watches(bool fail)
+    public async Task The_peer_uses_configured_connection_hooks_and_is_opened_again_after_a_connect_failure(bool fail)
     {
         await using var env = await MoveTestEnvironment.CreateAsync(fixture, useScripts: true);
         var clock = new ManualTimeProvider(fixture.TimeOrigin);
         var options = ConfigurationOptions.Parse(fixture.ConnectionString);
+        var failing = fail;
         var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         options.BeforeSocketConnect = (_, _, _) =>
         {
             called.TrySetResult();
-            if (fail)
+            if (Volatile.Read(ref failing))
             {
                 throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "peer connect failed", null, CommandStatus.WaitingToBeSent);
             }
@@ -529,15 +530,16 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
         {
             await clock.WhenTimersCreatedAsync(0);
             clock.Advance(TimeSpan.FromSeconds(2));
+
+            // The second timer is the pause before the next try, which can connect.
+            await clock.WhenTimersCreatedAsync(1);
+            Volatile.Write(ref failing, false);
+            clock.Advance(TimeSpan.FromSeconds(1));
         }
 
         var caps = await attempt;
-        caps.Scripts.Should().Be(!fail);
+        caps.Scripts.Should().BeTrue("a failed connection says nothing about the scripts of the server");
         caps.WatchedTransactions.Should().BeTrue();
-        if (fail)
-        {
-            caps.Notes("src").Should().Contain(note => note.Contains(SideProbe.AtomicPeerConnection, StringComparison.Ordinal));
-        }
     }
 
     [Theory]

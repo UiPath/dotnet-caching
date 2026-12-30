@@ -231,6 +231,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused));
 
         fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && alert.Detail.Contains(SourceScriptsRequired), fleet.Diagnostics());
+        fleet.Leader.Advertiser!.Current().Tokens.Should().Contain("im_ns=src").And.NotContain("im_ns=dst", "each side has a token of its own");
         (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
     }
 

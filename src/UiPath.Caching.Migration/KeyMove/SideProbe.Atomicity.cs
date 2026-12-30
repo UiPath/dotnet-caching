@@ -6,10 +6,11 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal static partial class SideProbe
 {
     internal const string AtomicPeerConnection = "script atomicity peer connection unavailable";
-    internal const string AtomicTransport = "script atomicity probe transport failure";
     internal const string AtomicOverlap = "script atomicity probe detected overlapping writes";
     private const string LuaTransactionMode = "lua-transaction-mode";
     private const int ProbeConnectTimeout = 2_000;
+    private const int ScriptTries = 3;
+    private const int ScriptKeyCount = 3;
 
     // Both clients check the same fence before writing. A loser must see the winner's data and token together.
     private const string AtomicityScript = """
@@ -32,8 +33,37 @@ internal static partial class SideProbe
         return 1
         """;
 
-    private static async Task<(ConnectionMultiplexer? Connection, bool Failed)> OpenProbePeerAsync(
-        ConfigurationOptions configured, TimeProvider clock, CancellationToken cancellationToken)
+    private static readonly TimeSpan ScriptPause = TimeSpan.FromSeconds(1);
+
+    /// <summary>Whether a probe failed without an answer about the server: the connection, a timeout, or a server that is loading, busy or failing over.</summary>
+    internal static bool Unanswered(Exception ex) =>
+        ex is RedisConnectionException or TimeoutException || (ex is RedisServerException && !RedisUtils.IsLastingServerError(ex));
+
+    /// <summary>Whether the server runs the checked script, and as a single step. Only its answer decides: a try with none is made again after a pause, and the last one throws.</summary>
+    private static async Task<(bool Scripts, bool Atomic)> AskScriptsAsync(IDatabase database, ProbePeer peer, IServer server, RedisKey[] keys, bool canDelete, List<string> denied, List<EndPoint> uncleaned)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            // A command of an earlier try can still run on the server, so each try has keys of its own.
+            var suffix = $":{attempt}";
+            RedisKey[] own = attempt == 1 ? keys : [.. keys.Take(ScriptKeyCount).Select(key => key.Append(suffix))];
+            try
+            {
+                var scripts = await ScriptsAsync(database, server, own[..ScriptKeyCount], denied).ConfigureAwait(false);
+                await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
+                var atomic = scripts && canDelete && await ScriptAtomicAsync(database, peer, server, own[..ScriptKeyCount], denied).ConfigureAwait(false);
+                await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
+                return (scripts, atomic);
+            }
+            catch (Exception ex) when (attempt < ScriptTries && Unanswered(ex))
+            {
+                await peer.PauseAsync().ConfigureAwait(false);
+                await CleanAsync(database, server.EndPoint, own, canDelete, uncleaned).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<ConnectionMultiplexer> OpenProbePeerAsync(ConfigurationOptions configured, TimeProvider clock, CancellationToken cancellationToken)
     {
         var options = configured.Clone();
         options.AbortOnConnectFail = false;
@@ -45,11 +75,10 @@ internal static partial class SideProbe
             var peer = await connect.WaitAsync(TimeSpan.FromMilliseconds(ProbeConnectTimeout), clock, cancellationToken).ConfigureAwait(false);
             if (peer.IsConnected)
             {
-                return (peer, false);
+                return peer;
             }
 
             await peer.DisposeAsync().ConfigureAwait(false);
-            return (null, true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -59,9 +88,14 @@ internal static partial class SideProbe
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             _ = SideConnections.DisposeLateAsync(connect);
-            return (null, true);
+            throw PeerUnavailable(ex);
         }
+
+        throw PeerUnavailable(null);
     }
+
+    private static RedisConnectionException PeerUnavailable(Exception? cause) =>
+        new(ConnectionFailureType.UnableToConnect, CommandFlags.None, AtomicPeerConnection, cause, CommandStatus.WaitingToBeSent);
 
     private static async Task<long> RunAtomicScriptAsync(IDatabase database, RedisKey[] keys, RedisValue contender)
     {
@@ -69,19 +103,9 @@ internal static partial class SideProbe
         return (long)await database.ScriptEvaluateAsync(AtomicityScript, keys, ["initial", contender], flags).ConfigureAwait(false);
     }
 
-    private static IDatabase? PeerDatabase(IDatabase database, ConnectionMultiplexer? peer)
+    private static async Task<bool> ScriptAtomicAsync(IDatabase database, ProbePeer probePeer, IServer server, RedisKey[] keys, List<string> denied)
     {
-        if (peer is null || !ConnectorKeyPrefix.TryRead(database, out var prefix))
-        {
-            return null;
-        }
-
-        var raw = peer.GetDatabase(database.Database);
-        return prefix.Length == 0 ? raw : raw.WithKeyPrefix(prefix);
-    }
-
-    private static async Task<bool> ScriptAtomicAsync(IDatabase database, IDatabase? peer, IServer server, RedisKey[] keys, List<string> denied)
-    {
+        var peer = await probePeer.DatabaseAsync().ConfigureAwait(false);
         if (peer is null || ReferenceEquals(database.Multiplexer, peer.Multiplexer))
         {
             return false;
@@ -115,11 +139,6 @@ internal static partial class SideProbe
             }
 
             return true;
-        }
-        catch (Exception ex) when (ex is RedisConnectionException or TimeoutException)
-        {
-            denied.Add(Denial(AtomicTransport, server.EndPoint));
-            return false;
         }
         catch (Exception ex) when (RedisUtils.RefusesScript(ex))
         {
@@ -173,5 +192,42 @@ internal static partial class SideProbe
         var removeMember = await KeyCommandAsync(database, endpoint, denied, "ZREM", key, "test").ConfigureAwait(false);
         var remove = await KeyCommandAsync(database, endpoint, denied, "ZREMRANGEBYSCORE", key, "-inf", "+inf").ConfigureAwait(false);
         return index && persist && scan && add && removeMember && remove;
+    }
+
+    /// <summary>The second client of the script check: the one the caller gave, or a connection opened when a master first needs it.</summary>
+    private sealed class ProbePeer(IDatabase database, IDatabase? given, ConfigurationOptions? options, TimeProvider clock, CancellationToken cancellationToken) : IAsyncDisposable
+    {
+        private ConnectionMultiplexer? _connection;
+
+        public TimeProvider Clock => clock;
+
+        /// <summary>Null when there is no second client to ask with; throws when its connection does not open.</summary>
+        public async Task<IDatabase?> DatabaseAsync()
+        {
+            if (given is not null || options is null || !ConnectorKeyPrefix.TryRead(database, out var prefix))
+            {
+                return given;
+            }
+
+            _connection ??= await OpenProbePeerAsync(options, clock, cancellationToken).ConfigureAwait(false);
+            var raw = _connection.GetDatabase(database.Database);
+            return prefix.Length == 0 ? raw : raw.WithKeyPrefix(prefix);
+        }
+
+        /// <summary>Waits before the next try, which opens a new connection.</summary>
+        public async Task PauseAsync()
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            await Task.Delay(ScriptPause, clock, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_connection is { } opened)
+            {
+                _connection = null;
+                await opened.DisposeAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

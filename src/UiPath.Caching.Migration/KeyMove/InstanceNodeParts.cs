@@ -26,4 +26,7 @@ internal sealed record InstanceNodeParts(
 
     /// <summary>What the host knows of the gates; null leaves the node without gate inputs.</summary>
     public InstanceGateParts? Gates { get; init; }
+
+    /// <summary>What the node's writes to <paramref name="side"/> run on until it restarts.</summary>
+    public SideCapabilities CapabilitiesOf(RecordSide side) => side == RecordSide.Src ? Source : Destination;
 }

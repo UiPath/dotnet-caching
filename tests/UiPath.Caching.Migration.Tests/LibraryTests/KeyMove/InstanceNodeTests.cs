@@ -832,6 +832,43 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_probe_that_got_no_answer_after_a_primary_change_leaves_the_gate_without_evidence_and_the_next_pass_asks_again()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var reprobes = 0;
+        using var stepped = new SemaphoreSlim(0);
+        var gates = Gates(kit, Adverts(() => []), await SnapshotAsync(kit, Ct), TimeSpan.Zero) with
+        {
+            Reprobe = ct => ++reprobes == 1
+                ? Task.FromException<CapabilitySnapshot>(new RedisTimeoutException(CommandFlags.None, "lost reply", CommandStatus.Sent))
+                : SnapshotAsync(kit, ct),
+        };
+        var node = Node(kit, [], stepped: stepped, gates: gates);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var input = PlannerKit.Input((await kit.ReadStateAsync())!) with { Group = kit.Group };
+            kit.Generations.Change(RecordSide.Dst);
+            var changed = await kit.Generations.ReadAsync(RecordSide.Dst, Ct);
+
+            var unanswered = await node.GateInputs!.ForAsync(input, Ct);
+            var answered = await node.GateInputs.ForAsync(input, Ct);
+
+            unanswered.Destination.CapabilityGeneration.Should().NotBe(changed, "every gate refuses capabilities of another generation");
+            unanswered.Destination.Capabilities!.Scripts.Should().BeTrue("no answer is not a refusal");
+            answered.Destination.CapabilityGeneration.Should().Be(changed);
+            reprobes.Should().Be(2);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task An_instance_leader_runs_the_start_gate_before_the_claim_and_takes_none_while_it_refuses()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);

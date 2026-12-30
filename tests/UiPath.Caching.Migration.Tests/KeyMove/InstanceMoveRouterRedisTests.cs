@@ -251,6 +251,40 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task A_probe_connection_that_never_opens_fails_the_host_open_and_the_next_open_finds_the_scripts()
+    {
+        var faults = new ConnectFaults();
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var move = _move! with { Source = ConnectorOn(TwoServerFixture.Src!, "imr" + _id, services: services => services.AddSingleton<IRedisConnectionConfigurator>(faults)) };
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, move, provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = router.InstanceGates! };
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        await move.Source.ConnectAsync(Ct);
+        faults.Made = 0;
+        await using (var healthy = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, clock, Ct))
+        {
+            healthy.NodeParts.Source.Scripts.Should().BeTrue();
+        }
+
+        // The host configures the read and the effect connections after the probe's.
+        faults.Failing = faults.Made - 2;
+        faults.Made = 0;
+        var opening = InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, clock, Ct);
+        while (!opening.IsCompleted)
+        {
+            await Task.WhenAny(opening, clock.WhenTimerScheduledAsync());
+            clock.TryAdvanceToNextTimer();
+        }
+
+        await FluentActions.Awaiting(() => opening).Should().ThrowAsync<RedisConnectionException>();
+        faults.Refused.Should().BeGreaterThanOrEqualTo(3, "the probe opens its connection three times");
+
+        faults.Failing = 0;
+        await using var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, clock, Ct);
+        host.NodeParts.Source.Scripts.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Only_the_start_of_the_host_asks_a_server_that_lists_no_replica_to_wait()
     {
         Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A server that lists a replica is asked by every probe.");
@@ -2565,12 +2599,14 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await _dst!.GetDatabase().KeyDeleteAsync($"lib:mg:{{{Group}}}:lead");
     }
 
-    private IRedisConnector ConnectorOn(string endpoint, string app, Action<Dictionary<string, string?>>? configure = null)
+    private IRedisConnector ConnectorOn(string endpoint, string app, Action<Dictionary<string, string?>>? configure = null, Action<IServiceCollection>? services = null)
     {
         var settings = Connection(endpoint, app);
         configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var provider = new ServiceCollection().AddLogging().AddCaching(configuration, builder => builder.AddRedisConnection()).BuildServiceProvider();
+        var registered = new ServiceCollection().AddLogging().AddCaching(configuration, builder => builder.AddRedisConnection());
+        services?.Invoke(registered);
+        var provider = registered.BuildServiceProvider();
         _providers.Add(provider);
         return provider.GetRequiredService<IRedisConnector>();
     }
@@ -2686,5 +2722,31 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         public bool IsEnabled(LogLevel logLevel) => true;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) => Levels.Add(logLevel);
+    }
+
+    // Counts the configurations a connector makes; no connection of the failing one ever opens.
+    private sealed class ConnectFaults : IRedisConnectionConfigurator
+    {
+        private int _refused;
+
+        public int Made { get; set; }
+
+        public int Failing { get; set; }
+
+        public int Refused => Volatile.Read(ref _refused);
+
+        public ValueTask ConfigureAsync(ConfigurationOptions configuration, CancellationToken cancellationToken = default)
+        {
+            if (++Made == Failing)
+            {
+                configuration.BeforeSocketConnect = (_, _, _) =>
+                {
+                    Interlocked.Increment(ref _refused);
+                    throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "refused", null, CommandStatus.WaitingToBeSent);
+                };
+            }
+
+            return ValueTask.CompletedTask;
+        }
     }
 }

@@ -31,6 +31,21 @@ public sealed class InstanceEvidenceTokensTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void A_node_that_runs_a_side_without_scripts_says_so_for_that_side(bool src, bool dst)
+    {
+        var tokens = new List<string>();
+
+        new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(true, true), [Group], _ => GroupRules.Unaffected, _ => true, withoutScripts: side => side == RecordSide.Src ? src : dst).AddTo(tokens);
+
+        tokens.Contains("im_ns=src").Should().Be(src);
+        tokens.Contains("im_ns=dst").Should().Be(dst);
+    }
+
+    [Theory]
     [InlineData(KeyMoveStates.Off, "fwd", false)]
     [InlineData(KeyMoveStates.Preparing, "fwd", true)]
     [InlineData(KeyMoveStates.Switching, "fwd", true)]
