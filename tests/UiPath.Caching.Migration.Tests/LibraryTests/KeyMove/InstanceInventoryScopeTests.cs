@@ -742,13 +742,39 @@ public sealed class InstanceInventoryScopeTests
             (_, _) => null,
             SetPatterns: [set.InPlacePattern, set.StandardPattern],
             SetOwned: key => InstanceKeyRegistration.OwnedBySet([set], key),
-            SetUnreadable: (key, destination) => InstanceKeyRegistration.UnreadableBySet([set], key, destination));
+            SetUnreadable: key => InstanceKeyRegistration.UnreadableBySet([set], key));
 
         var inventory = await ReadAsync(primary, RecordSide.Src, registration: registration);
 
         inventory.Sets.Should().Be(1);
         inventory.Invalid.Should().Be(1, "the set drain fails on the same key, so the move must not start");
         inventory.ForeignSourceKeys.Should().BeEmpty("a foreign key the operator could approve would let the move start and fail at the close");
+    }
+
+    [Theory]
+    [InlineData("queue:boom")]
+    [InlineData("n:queue:boom")]
+    public async Task A_set_on_the_destination_that_a_key_map_fails_on_refuses_the_start(string key)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + key] = "set" };
+        var set = RegisteredTraitsTests.Cache("queue") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "queue:*",
+            StandardPattern = "n:queue:*",
+            ParseInPlace = _ => throw new InvalidOperationException("no"),
+            ParseStandard = _ => throw new InvalidOperationException("no"),
+        };
+        var registration = new InstanceKeyRegistration(
+            (_, _) => null,
+            SetPatterns: [set.InPlacePattern, set.StandardPattern],
+            SetOwned: name => InstanceKeyRegistration.OwnedBySet([set], name),
+            SetUnreadable: name => InstanceKeyRegistration.UnreadableBySet([set], name));
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, registration: registration);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, "g1", allowStreams: false).Should().NotBeNull();
     }
 
     [Fact]

@@ -17,7 +17,7 @@ internal sealed record InstanceKeyRegistration(
     Func<bool>? StreamNamesOwned = null,
     Func<string, bool>? SetOwned = null,
     MaintainerKeys? ApplicationMaintainer = null,
-    Func<string, bool, bool>? SetUnreadable = null,
+    Func<string, bool>? SetUnreadable = null,
     IReadOnlyList<string>? FinalScanPatterns = null,
     IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null,
     bool AcceptForeignKeys = false,
@@ -100,16 +100,15 @@ internal sealed record InstanceKeyRegistration(
     public static bool OwnedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Owns(cache.ParseInPlace, cache.OwnsInPlace, key) || Owns(cache.ParseStandard, cache.OwnsStandard, key)));
 
-    /// <summary>Whether the set drain of a group would throw on the key. The drain scans every set pattern of the scanned side of the group (the old side's on the source, the new side's on the destination), then asks each set of the group in registration order whether it owns a scanned key, and stops at the first that does. A key map or ownership predicate that throws before one owns the key fails the drain, so such a key is no set key and no foreign key, and an inventory must not let it pass for a key to approve.</summary>
-    public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key, bool destination = false) =>
-        UnreadableSets(caches)(key, destination);
+    /// <summary>Whether the set drain of a group would throw on the key. The drain scans every in-place set pattern of the group on both servers, as the set client writes the router's key on each, then asks each set of the group in registration order whether it owns a scanned key, and stops at the first that does. A key map or ownership predicate that throws before one owns the key fails the drain, so such a key is no set key and no foreign key, and an inventory must not let it pass for a key to approve.</summary>
+    public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key) =>
+        UnreadableSets(caches)(key);
 
     /// <summary><see cref="UnreadableBySet"/> with the sets grouped once, in registration order, for an inventory that asks it for every key.</summary>
-    public static Func<string, bool, bool> UnreadableSets(IEnumerable<KeyMoveCache> caches)
+    public static Func<string, bool> UnreadableSets(IEnumerable<KeyMoveCache> caches)
     {
         var groups = caches.Where(cache => cache.Kind == KeyMoveKind.Set).GroupBy(cache => cache.Group).Select(group => group.ToArray()).ToArray();
-        return (key, destination) => Array.Exists(groups, group =>
-            Array.Exists(group, cache => GlobPatterns.Matches(destination ? cache.StandardPattern : cache.InPlacePattern, key)) && DrainThrows(group, key, destination));
+        return key => Array.Exists(groups, group => Array.Exists(group, cache => GlobPatterns.Matches(cache.InPlacePattern, key)) && DrainThrows(group, key));
     }
 
     /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
@@ -343,13 +342,13 @@ internal sealed record InstanceKeyRegistration(
     }
 
     // The drain's own order: each set of the group is asked until one owns the key, and a throw on the way fails it.
-    private static bool DrainThrows(IEnumerable<KeyMoveCache> sets, string key, bool destination)
+    private static bool DrainThrows(IEnumerable<KeyMoveCache> sets, string key)
     {
         foreach (var cache in sets)
         {
             try
             {
-                if (destination ? cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false : cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false)
+                if (SetCacheKeys.Owns(cache, MoveSide.InPlace, key))
                 {
                     return false;
                 }
@@ -635,7 +634,7 @@ internal sealed record InstanceKeyRegistration(
 
     // Every classification path asks whether a stream name is the library's here, so the allowance, the unclaimed check and the inventory agree.
     private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type) =>
-        IsMark(side.LibraryPrefix, key, type) ? InstanceKeyClass.Claim : ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, StreamNamesOwned?.Invoke() ?? true, side.IsDestination);
+        IsMark(side.LibraryPrefix, key, type) ? InstanceKeyClass.Claim : ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, StreamNamesOwned?.Invoke() ?? true);
 
     private InstanceKeyClass? ClassifyReserved(InstanceSide side, string key, RedisType type)
     {
@@ -662,7 +661,7 @@ internal sealed record InstanceKeyRegistration(
         return Matches(LockPatterns, key) ? InstanceKeyClass.Lock : null;
     }
 
-    private InstanceKeyClass? ClassifyMoveSpace(string prefix, string key, RedisType type, bool streamNames, bool destination)
+    private InstanceKeyClass? ClassifyMoveSpace(string prefix, string key, RedisType type, bool streamNames)
     {
         if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
         {
@@ -683,7 +682,7 @@ internal sealed record InstanceKeyRegistration(
         if (Matches(SetPatterns, key))
         {
             // A map that throws on the key makes the drain gate fail on it too, so it is a conflict to resolve before the move, not a foreign key to approve.
-            if (SetUnreadable?.Invoke(key, destination) == true)
+            if (SetUnreadable?.Invoke(key) == true)
             {
                 return InstanceKeyClass.Invalid;
             }

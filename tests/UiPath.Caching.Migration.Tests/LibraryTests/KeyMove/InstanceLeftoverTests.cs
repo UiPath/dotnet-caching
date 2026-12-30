@@ -395,7 +395,7 @@ public sealed class InstanceLeftoverTests
     }
 
     [Fact]
-    public void A_set_is_asked_only_for_the_key_map_the_drain_of_the_scanned_side_reads()
+    public void A_set_is_asked_only_for_the_in_place_key_map_which_the_drain_reads_on_both_sides()
     {
         var overlapping = RegisteredTraitsTests.Cache("queue") with
         {
@@ -406,8 +406,7 @@ public sealed class InstanceLeftoverTests
             ParseStandard = key => key == "queue:src" ? throw new InvalidOperationException("no") : null,
         };
 
-        InstanceKeyRegistration.UnreadableBySet([overlapping], "queue:src").Should().BeFalse("the source drain reads the old side's map, which reads the key");
-        InstanceKeyRegistration.UnreadableBySet([overlapping], "queue:src", destination: true).Should().BeTrue("the destination drain reads the new side's map, which throws on it");
+        InstanceKeyRegistration.UnreadableBySet([overlapping], "queue:src").Should().BeFalse("the set client writes the router's key on both servers, and that map reads the key");
     }
     [Fact]
     public void The_host_offers_the_in_place_patterns_of_the_moved_string_and_hash_caches_only()
