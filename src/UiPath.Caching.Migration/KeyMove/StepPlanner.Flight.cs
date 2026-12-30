@@ -59,6 +59,12 @@ internal static partial class StepPlanner
             return new StepPlan(StepKind.Resume, Alerts: [new StageAlert("transition_resumed", kind ?? "X12")]);
         }
 
+        // The retry time lets the attempt of another leader end. The attempt of this one is over, and the writes of the group wait.
+        if (i.RetriesOwnTransition)
+        {
+            return new StepPlan(StepKind.Resume);
+        }
+
         return BarrierDetail(state) is { } detail ? StepPlan.Wait(StagePending, detail) : StepPlan.Nothing;
     }
 

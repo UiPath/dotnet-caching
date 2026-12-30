@@ -261,11 +261,17 @@ public sealed partial class InstanceMoveGateTests
             eligible.Failures.Should().BeEmpty();
             eligible.Approval.Should().NotBeNull();
 
+            if (!resume)
+            {
+                (await DecideAsync()).Approval.Should().NotBeNull("the leader put the first approval off, so nothing was written since the scan");
+                InstanceMoveGates.FenceNextCopy(input);
+            }
+
             await db.StreamAddAsync(unrelatedStream, "update", "value");
             hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var fenced = await DecideAsync();
             hold.SetResult();
-            fenced.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "the approval asks for a destination scan begun after it");
+            fenced.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "an approval the leader goes on with asks for a destination scan begun after it");
             var unrelated = await SettledAsync();
             unrelated.Approval.Should().BeNull();
             unrelated.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "standard_keys:1"));

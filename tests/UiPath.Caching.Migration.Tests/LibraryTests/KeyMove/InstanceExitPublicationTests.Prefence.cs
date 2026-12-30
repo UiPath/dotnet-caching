@@ -12,7 +12,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
         var copied = await CopiedBackAsync(kit);
         await SeedWitnessedKeysAsync(kit, 2);
-        var pair = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var pair = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         pair.Should().NotBeNull();
         var samples = 0;
         kit.BeforeScript = (_, script) => samples += script == MoveScripts.SampleWitnessScript ? 1 : 0;
@@ -31,7 +31,7 @@ public sealed partial class InstanceExitPublicationTests
         var logical = kit.LibraryPrefix + "rolled-before-the-scan";
         SeedRolledKey(kit, logical, RecordSide.Src, "lost-token");
 
-        var pair = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var pair = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), pair, Ct);
 
         pair.Should().BeNull("a scan that finds a rolled key is not clean");
@@ -49,7 +49,7 @@ public sealed partial class InstanceExitPublicationTests
 
         // The scan reads a Dst generation the fences no longer see, as after a failover between the scan and the fences.
         kit.Generations.Change(RecordSide.Dst);
-        var pair = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var pair = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         pair.Should().NotBeNull();
         if (kit.Kit.Marked)
         {

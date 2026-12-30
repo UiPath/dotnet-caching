@@ -98,7 +98,7 @@ public sealed partial class InstanceExitPublicationTests
             }
         };
 
-        var pair = await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct);
+        var pair = (await kit.Sequence.ReadExitPrefenceAsync(kit.Group, copied, Ct))?.CleanPair;
         pair.Should().NotBeNull("the scan before the fences is clean");
 
         var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), pair, Ct);

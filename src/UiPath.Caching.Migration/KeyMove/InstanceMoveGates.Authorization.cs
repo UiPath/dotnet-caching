@@ -2,9 +2,10 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal static partial class InstanceMoveGates
 {
+    internal const string EvidenceExpired = "gate_evidence_expired";
+
     private const string OwnEntryMissing = "own_entry_missing";
     private const string ScopeMismatch = "gate_scope_mismatch";
-    private const string EvidenceExpired = "gate_evidence_expired";
     private const string CanaryUnbound = "missing_or_unbound_canary_evidence";
     private const string CanaryExpired = "canary_evidence_expired";
 
@@ -167,8 +168,7 @@ internal static partial class InstanceMoveGates
         var now = input.Time.GetUtcNow();
         await CheckCloseFleetAsync(input, options, src, stored, RecordSide.Src, now, canary.Report, window, failures).ConfigureAwait(false);
         await CheckCloseFleetAsync(input, options, dst, stored, RecordSide.Dst, now, canary.Report, window, failures).ConfigureAwait(false);
-        var srcSide = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
-        var dstSide = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
+        var (srcSide, dstSide) = await ReadStartSidesAsync(input, token => WritesWaitAsync(input, RecordSide.Src, token), token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         now = input.Time.GetUtcNow();
         CheckReadingAge(srcSide.Preflight, input.Source, RecordSide.Src, now, failures);
         CheckReadingAge(dstSide.Preflight, input.Destination, RecordSide.Dst, now, failures);

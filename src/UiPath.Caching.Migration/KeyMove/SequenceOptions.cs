@@ -17,6 +17,9 @@ internal sealed record SequenceOptions(
 {
     public InstanceGateApproval? GateApproval { get; init; }
 
+    /// <summary>The generation pair of a clean scan of every witnessed key right before a new checkpoint; the checkpoint scans them itself unless it starts on that pair.</summary>
+    public GenerationPair? WitnessScan { get; init; }
+
     /// <summary>The epoch floor a force init read once at its start; the forced bootstrap spends its enrollment only above it.</summary>
     public long? ForcedFloor { get; init; }
 

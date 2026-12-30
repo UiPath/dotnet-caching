@@ -146,7 +146,7 @@ internal sealed partial class InstanceTransitionSequence
 
         if (!MatchesGatedEntryRepair(stored, expected, target) || episode.Sequence.Fence is null || episode.Sequence.RecheckInstanceGate is not { } recheck)
         {
-            return GateBlocked(episode);
+            return GateBlocked(episode, ranOut: false);
         }
 
         if (!dstState.CanProveWrites)
@@ -268,7 +268,7 @@ internal sealed partial class InstanceTransitionSequence
                 return Volatile.Read(ref lost) ?? blocked;
             }
 
-            if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken).ConfigureAwait(false))
+            if (checkpoint && !await witness.CheckpointAsync(group, state.Id, CheckLease, cancellationToken, episode.Sequence.WitnessScan).ConfigureAwait(false))
             {
                 return Volatile.Read(ref lost) ?? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "the checkpoint is unproven; the state remains unadoptable");
             }

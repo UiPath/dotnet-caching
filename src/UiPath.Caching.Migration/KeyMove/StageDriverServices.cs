@@ -30,4 +30,5 @@ internal sealed record StageDriverServices(
     InstanceGateInputs? Gates = null,
     GroupGate? Groups = null,
     ReplicaRules? Replicas = null,
-    WiredEvidence? Evidence = null);
+    WiredEvidence? Evidence = null,
+    Func<string, long>? LeaseTerm = null);

@@ -19,8 +19,11 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
 
     public TransitionResult? Abandon { get; set; }
 
-    /// <summary>The pair the probe's exit witness scan returns.</summary>
+    /// <summary>The pair the probe's exit witness scan returns, and the one its servers show.</summary>
     public GenerationPair? Prefence { get; set; }
+
+    /// <summary>The pair the servers show while the scan finds a lost write, for a probe with no <see cref="Prefence"/>.</summary>
+    public GenerationPair? LostUnder { get; set; }
 
     /// <summary>The identity of each state the driver scanned before an exit, in order.</summary>
     public List<string> Prefenced { get; } = [];
@@ -28,11 +31,23 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     /// <summary>The scan pair each publication was given, in order.</summary>
     public List<GenerationPair?> PublishedPrefences { get; } = [];
 
+    /// <summary>The early scan each run was given, in order.</summary>
+    public List<GenerationPair?> Scans { get; } = [];
+
     /// <summary>The target each publication was given, in order.</summary>
     public List<StateTarget> PublishedTargets { get; } = [];
 
     /// <summary>Runs inside the probe's exit witness scan, as the time a real scan takes.</summary>
     public Action? DuringPrefence { get; set; }
+
+    /// <summary>What the probe's exit witness scan waits for, given its number from 1, for a scan that lasts while the driver goes on.</summary>
+    public Func<int, Task>? PrefenceLasts { get; set; }
+
+    /// <summary>How often the probe gave back what an earlier scan found.</summary>
+    public int Kept { get; private set; }
+
+    /// <summary>What the generation reads wait for that let an earlier scan stand.</summary>
+    public Func<Task>? KeptLasts { get; set; }
 
     /// <summary>Clears the pending sweep field of the Off state with this id; the sweep reports it ran under one generation when set.</summary>
     public Func<string, Task>? ClearSweep { get; set; }
@@ -43,6 +58,7 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
     public Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
     {
         Calls.Add("run:" + target.State);
+        Scans.Add(sequence?.WitnessScan);
         return inner.RunAsync(group, expected, target, sequence, cancellationToken);
     }
 
@@ -69,11 +85,23 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         return inner.ResumeAsync(group, sequence, cancellationToken);
     }
 
-    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken)
+    public async Task<ExitPrefence?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken, ExitPrefence? kept = null)
     {
+        if (kept is { } known && known.Pair == (Prefence ?? LostUnder))
+        {
+            Kept++;
+            await (KeptLasts?.Invoke() ?? Task.CompletedTask);
+            return kept;
+        }
+
         Prefenced.Add(copied.Identity);
         DuringPrefence?.Invoke();
-        return Task.FromResult(Prefence);
+        if (PrefenceLasts is { } lasts)
+        {
+            await lasts(Prefenced.Count);
+        }
+
+        return (Prefence ?? LostUnder) is { } pair ? new ExitPrefence(pair, Clean: Prefence is not null) : null;
     }
 
     public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, CancellationToken cancellationToken)

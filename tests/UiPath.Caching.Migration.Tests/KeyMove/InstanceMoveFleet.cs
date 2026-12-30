@@ -9,6 +9,7 @@ using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Queue.Config;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -562,6 +563,34 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
         }
+    }
+
+    /// <summary>Leaves each key of the group as a failover of the source leaves one whose last write it lost: the destination witnessed a token that the source does not hold.</summary>
+    public async Task LoseSourceWritesAsync()
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var names = LeaderNode.InstanceParts!.Placement.Names(RecordSide.Dst);
+        var records = dst.GetDatabase().WithKeyPrefix(PrefixOf(RecordSide.Dst));
+        var lost = 0;
+        foreach (var slot in names.SlotSet())
+        {
+            foreach (var logical in await records.SetMembersAsync(names.WitnessIndex(Moving, slot)))
+            {
+                await records.SetAddAsync(names.WitnessRecords(RecordSide.Dst, Moving, logical.ToString()).PeerWitnesses, "lost");
+                lost++;
+            }
+        }
+
+        lost.Should().BeGreaterThan(0, "the group has witnessed keys");
+    }
+
+    /// <summary>Moves the clock while a step of the leader runs: the leader keeps its lease, and every node reads its flag, applies the state and writes its entry.</summary>
+    public async Task PassAsync(TimeSpan by)
+    {
+        await LeadAsync();
+        await ReadFlagsAsync();
+        await ApplyAsync();
+        Clock.Advance(by);
     }
 
     /// <summary>Steps the leader until a new transition reaches <paramref name="at"/>, and runs <paramref name="cut"/> there, inside the step.</summary>
@@ -1511,7 +1540,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         var mux = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
         _sources.Add(mux);
-        return new PrefixingConnector(mux, SourcePrefix);
+        var connector = new PrefixingConnector(mux, SourcePrefix);
+        return _options.OnSource is { } wrap
+            ? InterceptingProxy.Wrap<IRedisConnector>(connector, (method, _) => method.Name == "get_" + nameof(IRedisConnector.Database) ? wrap(connector.Database) : InterceptingProxy.Proceed)
+            : connector;
     }
 
     private Dictionary<string, string?> Connection(string endpoint) => new()
@@ -1683,6 +1715,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The clock regression bound of the move; null for the usual three seconds.</summary>
         public TimeSpan? ClockRegressionBound { get; init; }
+
+        /// <summary>Wraps each database the source connector of a node hands out.</summary>
+        public Func<IDatabase, IDatabase>? OnSource { get; init; }
 
         /// <summary>How far the clock moves between two steps; null for the usual pause.</summary>
         public TimeSpan? StepPause { get; init; }

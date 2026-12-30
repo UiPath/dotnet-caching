@@ -7,13 +7,12 @@ internal interface IGenerationSource
 
     bool MatchesProof(RecordSide side, ServerGeneration generation, ConnectionProof proof) => generation.Includes(proof.RunId, proof.ReplicationId);
 
+    // Each side proves itself, so the two are read at the same time.
     async Task<GenerationPair?> ReadPairAsync(CancellationToken cancellationToken)
     {
-        if (await ReadAsync(RecordSide.Src, cancellationToken).ConfigureAwait(false) is not { } src)
-        {
-            return null;
-        }
-
-        return await ReadAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false) is { } dst ? new GenerationPair(src, dst) : null;
+        var src = ReadAsync(RecordSide.Src, cancellationToken);
+        var dst = ReadAsync(RecordSide.Dst, cancellationToken);
+        await Task.WhenAll(src, dst).ConfigureAwait(false);
+        return await src.ConfigureAwait(false) is { } source && await dst.ConfigureAwait(false) is { } destination ? new GenerationPair(source, destination) : null;
     }
 }

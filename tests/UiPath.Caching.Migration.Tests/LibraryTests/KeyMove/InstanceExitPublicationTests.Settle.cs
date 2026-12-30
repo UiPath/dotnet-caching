@@ -235,6 +235,27 @@ public sealed partial class InstanceExitPublicationTests
         (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, logical).Effect.Data)).Should().Be(changed is null);
     }
 
+    [Fact]
+    public async Task A_settle_pass_that_can_repair_works_on_few_keys_at_once()
+    {
+        const int atOnce = 32;
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var copied = await CopiedBackAsync(kit);
+        var lease = await LeaseAsync(kit);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        var logical = Enumerable.Range(0, 200).Select(i => (RedisValue)$"{kit.LibraryPrefix}key{i}").ToArray();
+        await kit.RawSrc.SetAddAsync(kit.Placement.Names(RecordSide.Src).WitnessIndex(kit.Group, 0), logical);
+        var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
+        var samples = new HeldSamples(atOnce, Ct);
+        var views = MoveViews.Create(samples.On(kit.RawSrc), samples.On(kit.RawDst), kit.SrcPrefix);
+        var placement = new MovePlacement(views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, kit.DstCapabilities, dstCluster: false);
+
+        var verdict = await placement.Witnesses(kit.Generations, kit.Time).SettleExitAsync(kit.Group, settle, null, () => true, lease.Fence, Ct);
+
+        verdict.Should().Be(ExitSettleVerdict.Settled);
+        samples.MostKeys.Should().Be(atOnce);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -15,6 +15,7 @@ internal sealed class FakeMarkServer
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, string> _mark = [];
     private int _ids;
+    private FakeMarkServer? _next;
 
     public FakeMarkServer(TimeProvider clock, string runId = "run1", string host = "primary")
     {
@@ -36,7 +37,7 @@ internal sealed class FakeMarkServer
             _ => InterceptingProxy.Proceed,
         });
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => Equals(call.Arg<EndPoint>(), address) ? Server : Elsewhere(call.Arg<EndPoint>()));
+        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => ServerAt(call.Arg<EndPoint>()));
         var database = Substitute.For<IDatabase>();
         database.Multiplexer.Returns(multiplexer);
         database.Database.Returns(Database);
@@ -44,16 +45,19 @@ internal sealed class FakeMarkServer
         {
             (nameof(IDatabase.IdentifyEndpointAsync), _) => Answer("OWNER", () => Owner),
             (nameof(IDatabase.ScriptEvaluateAsync), _) => Answer("ROUTED", () => RedisResult.Create([(RedisValue)("m" + new string('0', 32)), "1", 0])),
-            (nameof(IDatabase.ExecuteAsync), ["ECHO", ICollection<object> echoed, _]) => Task.FromResult(RedisResult.Create((RedisValue)(Prefix + echoed.Single()))),
+            (nameof(IDatabase.ExecuteAsync), ["ECHO", ICollection<object> echoed, _]) => EchoAsync(echoed.Single()),
             (nameof(IDatabase.HashGetAsync), _) => Answer("LOOK", () => (RedisValue)_mark.GetValueOrDefault("t")),
             _ => InterceptingProxy.Proceed,
         });
         Mark = new MarkRecord(marked, "lib:mg:mark");
+        Proof = new MarkProof(marked, "lib:mg:mark");
     }
 
     public IServer Server { get; }
 
     public MarkRecord Mark { get; }
+
+    public MarkProof Proof { get; }
 
     public string RunId { get; set; }
 
@@ -73,6 +77,9 @@ internal sealed class FakeMarkServer
     /// <summary>What each command waits for before its answer.</summary>
     public Task Held { get; set; } = Task.CompletedTask;
 
+    /// <summary>What the answer to the read of the connection's prefix waits for.</summary>
+    public Task PrefixHeld { get; set; } = Task.CompletedTask;
+
     public List<string> Commands { get; } = [];
 
     public int Raises => Commands.Count(command => command == "RAISE");
@@ -85,6 +92,9 @@ internal sealed class FakeMarkServer
     public IReadOnlyDictionary<string, string> Fields => _mark;
 
     public void Delete() => _mark.Clear();
+
+    /// <summary>Makes another server the owner of the mark, as the client of this one sees it.</summary>
+    public void FailOverTo(FakeMarkServer next) => (_next, Owner) = (next, next.Server.EndPoint);
 
     /// <summary>Takes the mark of another server as replication brings it.</summary>
     public void Replicate(FakeMarkServer from)
@@ -101,6 +111,22 @@ internal sealed class FakeMarkServer
         var server = Substitute.For<IServer>();
         server.EndPoint.Returns(endpoint);
         return server;
+    }
+
+    private IServer ServerAt(EndPoint endpoint)
+    {
+        if (Equals(endpoint, Server.EndPoint))
+        {
+            return Server;
+        }
+
+        return _next is { } next && Equals(endpoint, next.Server.EndPoint) ? next.Server : Elsewhere(endpoint);
+    }
+
+    private async Task<RedisResult> EchoAsync(object echoed)
+    {
+        await PrefixHeld;
+        return RedisResult.Create((RedisValue)(Prefix + echoed));
     }
 
     private async Task<T> Answer<T>(string command, Func<T> answer)

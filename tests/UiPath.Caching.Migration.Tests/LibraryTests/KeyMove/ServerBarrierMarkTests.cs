@@ -22,6 +22,23 @@ public sealed class ServerBarrierMarkTests : ServerBarrierTests
         fake.Roles.Should().Be(2);
     }
 
+    // Writes of the move can wait for this one, so what closes its proof takes one round trip.
+    [Fact]
+    public async Task Everything_that_closes_the_proof_is_sent_behind_the_raise_without_its_reply()
+    {
+        var raised = new TaskCompletionSource();
+        var fake = new Fake(Marked);
+        fake.Mark.RaiseHeld = raised.Task;
+
+        var write = fake.Barrier().WriteAndWaitAsync(Fake.Write, wayBack: false);
+
+        write.IsCompleted.Should().BeFalse();
+        fake.Mark.Commands.Should().EndWith(["RAISE", "CLIENT ID", "INFO server"]);
+        fake.Roles.Should().Be(2, "the role is the last answer of the proof");
+        raised.SetResult();
+        (await write).Should().Be(BarrierOutcome.Confirmed);
+    }
+
     [Fact]
     public async Task The_confirmed_proof_names_the_connection_the_process_and_the_mark()
     {

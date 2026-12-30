@@ -93,23 +93,57 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
         return (await BracketAsync(mark, (owner, runId) => mark.RaiseSeenAsync(owner, runId, seen, cancellationToken), cancellationToken).ConfigureAwait(false))?.Raised;
     }
 
-    // The raise between two reads of the connection and the process, all on the owner of the mark: only then is the mark that of the server that the run id names.
+    // The owner of the last bracket is taken as the owner until the close of this one shows another, so it is looked up only after a miss.
     private static async Task<(string RunId, T Raised)?> BracketAsync<T>(MarkRecord mark, Func<IServer, string, Task<T?>> raise, CancellationToken cancellationToken)
         where T : struct
     {
+        if (mark.LastOwner is { } known)
+        {
+            if (await BracketOnAsync(mark, known, raise, cancellationToken).ConfigureAwait(false) is { } read)
+            {
+                return read;
+            }
+
+            mark.LastOwner = null;
+        }
+
         try
         {
-            if (await mark.OwnerAsync(cancellationToken).ConfigureAwait(false) is not { } owner ||
-                await ReadConnectionAsync(owner, cancellationToken).ConfigureAwait(false) is not { } before ||
-                await raise(owner, before.RunId).ConfigureAwait(false) is not { } raised)
+            if (!await mark.CanRaiseAsync(cancellationToken).ConfigureAwait(false) || await mark.OwnerAsync(cancellationToken).ConfigureAwait(false) is not { } owner)
             {
                 return null;
             }
 
-            var bound = await ReadConnectionAsync(owner, cancellationToken).ConfigureAwait(false) == before &&
-                await IsMasterAsync(owner, cancellationToken).ConfigureAwait(false) &&
-                Equals((await mark.OwnerAsync(cancellationToken).ConfigureAwait(false))?.EndPoint, owner.EndPoint);
-            return bound ? (before.RunId, raised) : null;
+            var first = await BracketOnAsync(mark, owner, raise, cancellationToken).ConfigureAwait(false);
+            mark.LastOwner = first is null ? null : owner;
+            return first;
+        }
+        catch (Exception ex) when (Unreadable(ex))
+        {
+            return null;
+        }
+    }
+
+    // The raise between two reads of the connection and the process, all on the owner of the mark: only then is the mark that of the server that the run id names.
+    // What closes the bracket is sent right behind the raise on the same connection, so the server runs it after the raise. A reconnect in between shows as another client id.
+    private static async Task<(string RunId, T Raised)?> BracketOnAsync<T>(MarkRecord mark, IServer owner, Func<IServer, string, Task<T?>> raise, CancellationToken cancellationToken)
+        where T : struct
+    {
+        try
+        {
+            if (await ReadConnectionAsync(owner, cancellationToken).ConfigureAwait(false) is not { } before)
+            {
+                return null;
+            }
+
+            var raising = raise(owner, before.RunId);
+            var after = ReadConnectionAsync(owner, cancellationToken);
+            var master = IsMasterAsync(owner, cancellationToken);
+            var ownerNow = mark.OwnerAsync(cancellationToken);
+            await Task.WhenAll(raising, after, master, ownerNow).ConfigureAwait(false);
+            var bound = await after.ConfigureAwait(false) == before && await master.ConfigureAwait(false) &&
+                Equals((await ownerNow.ConfigureAwait(false))?.EndPoint, owner.EndPoint);
+            return bound && await raising.ConfigureAwait(false) is { } raised ? (before.RunId, raised) : null;
         }
         catch (Exception ex) when (Unreadable(ex))
         {
@@ -130,10 +164,13 @@ internal sealed class MarkedGenerationSource(Func<RecordSide, MarkRecord> marks,
         }
     }
 
+    // Sent together, as in the proof of a write.
     private static async Task<Connection?> ReadConnectionAsync(IServer server, CancellationToken cancellationToken)
     {
-        var clientId = (long)await SendAsync(server, "CLIENT", "ID", cancellationToken).ConfigureAwait(false);
-        return await ReadRunIdAsync(server, cancellationToken).ConfigureAwait(false) is { } runId ? new Connection(clientId, runId) : null;
+        var clientId = SendAsync(server, "CLIENT", "ID", cancellationToken);
+        var process = ReadRunIdAsync(server, cancellationToken);
+        await Task.WhenAll(clientId, process).ConfigureAwait(false);
+        return await process.ConfigureAwait(false) is { } runId ? new Connection((long)await clientId.ConfigureAwait(false), runId) : null;
     }
 
     private static async Task<string?> ReadRunIdAsync(IServer server, CancellationToken cancellationToken)

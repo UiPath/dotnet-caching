@@ -12,16 +12,27 @@ internal sealed partial class InstanceWitness
         CheckpointRolled,
     }
 
-    /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; the generation pair of a clean, bracketed pass, else null.</summary>
-    internal async Task<GenerationPair?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken)
+    /// <summary>Reads every key and checkpoint of a durable two-copy state before the exit fences; what a pass bracketed by one generation pair found, else null.</summary>
+    /// <remarks>What a pass from before found, <paramref name="kept"/>, stands for this one until a server shows another generation. The caller compares it with the generations of its own write anyway.</remarks>
+    internal async Task<ExitPrefence?> ExitPrefenceAsync(string group, string id, CancellationToken cancellationToken, ExitPrefence? kept = null)
     {
         try
         {
-            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
-                await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false) == ExitScan.Clean &&
-                await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
-                    ? before
-                    : null;
+            var now = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
+            if (kept is { } known && (now is null || now == known.Pair))
+            {
+                return kept;
+            }
+
+            if (now is not { } before)
+            {
+                return null;
+            }
+
+            var scan = await ExitScanAsync(group, id, null, static () => true, cancellationToken).ConfigureAwait(false);
+            return scan is ExitScan.Clean or ExitScan.Rolled && await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before
+                ? new ExitPrefence(before, scan == ExitScan.Clean)
+                : null;
         }
         catch (Exception ex) when (Unreachable(ex))
         {
@@ -81,26 +92,25 @@ internal sealed partial class InstanceWitness
             return default;
         }
 
-        var (src, srcReason) = await fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
-        var (dst, dstReason) = await fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp).ConfigureAwait(false);
+        // Both sides hold their fence since before the exit was written, so the order carries no meaning here.
+        var source = fences.FenceAsync(group, RecordSide.Src, settle.CopiedId, settle.CopiedEp, settle.FenceEp);
+        var destination = fences.FenceAsync(group, RecordSide.Dst, settle.CopiedId, settle.CopiedEp, settle.FenceEp);
+        await Task.WhenAll(source, destination).ConfigureAwait(false);
+        var (src, srcReason) = await source.ConfigureAwait(false);
+        var (dst, dstReason) = await destination.ConfigureAwait(false);
         return src is not null && dst is not null
             ? new Refence((src.LiveGeneration, dst.LiveGeneration), false)
             : new Refence(null, srcReason == MoveScripts.ExitFenceControlRefused || dstReason == MoveScripts.ExitFenceControlRefused);
     }
 
-    // A side is rolled when its tokens lack what its peer witnessed. With a settle, each rolled side gets a miss and the missing tokens.
-    private static async Task<bool?> ExitSetsAsync(WitnessSets src, WitnessSets dst, ExitSettleRecord? settle, Func<RecordSide, RedisValue[], Task<bool>> repair)
+    // A side is rolled when its tokens lack what its peer witnessed. Each rolled side gets a miss and the missing tokens.
+    private static async Task<bool?> ExitSetsAsync(WitnessSets src, WitnessSets dst, Func<RecordSide, RedisValue[], Task<bool>> repair)
     {
         var srcRolled = !src.Covers(dst);
         var dstRolled = !dst.Covers(src);
         if (!srcRolled && !dstRolled)
         {
             return true;
-        }
-
-        if (settle is null)
-        {
-            return false;
         }
 
         return (!srcRolled || await repair(RecordSide.Src, Missing(dst.PeerWitnesses, src.Tokens)).ConfigureAwait(false)) &&
@@ -163,7 +173,21 @@ internal sealed partial class InstanceWitness
             return null;
         }
 
-        return await ExitSetsAsync(pair.Src.Key, pair.Dst.Key, settle, (side, add) => RepairExitKeyAsync(group, logical, side, settle!, add, holdsLease)).ConfigureAwait(false);
+        return settle is null
+            ? await KeepsAcknowledgedAsync(group, logical, pair.Src.Key, pair.Dst.Key, id, cancellationToken).ConfigureAwait(false)
+            : await ExitSetsAsync(pair.Src.Key, pair.Dst.Key, (side, add) => RepairExitKeyAsync(group, logical, side, settle, add, holdsLease)).ConfigureAwait(false);
+    }
+
+    // Before the fences the writes of the group go on, and one that landed between the two samples looks like a lost one until its side is read again.
+    private async Task<bool?> KeepsAcknowledgedAsync(string group, string logical, WitnessSets src, WitnessSets dst, string id, CancellationToken cancellationToken)
+    {
+        if (await ConfirmRolledAsync(group, logical, RecordSide.Src, Missing(dst.PeerWitnesses, src.Tokens), id, cancellationToken).ConfigureAwait(false) is not { } srcLost ||
+            await ConfirmRolledAsync(group, logical, RecordSide.Dst, Missing(src.PeerWitnesses, dst.Tokens), id, cancellationToken).ConfigureAwait(false) is not { } dstLost)
+        {
+            return null;
+        }
+
+        return srcLost.Length == 0 && dstLost.Length == 0;
     }
 
     private async Task<ExitScan> ExitCheckpointsAsync(string group, string id, ExitSettleRecord? settle)

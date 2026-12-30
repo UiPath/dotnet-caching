@@ -10,14 +10,24 @@ internal sealed class MarkProof(IDatabase database, RedisKey mark)
     /// <summary>Sends the reads of the connection right before a write and does not wait for them, so they cost no round trip. The role is asked only where ROLE is denied.</summary>
     public Opened Open(IServer server, bool roleDenied) => new(this, server, Reads.Send(server, roleDenied));
 
+    /// <summary>Whether <see cref="CloseAsync"/> sends everything before it returns; a caller can then send more behind it on the same connection.</summary>
+    public Task<bool> CanCloseAsync() => _record.CanRaiseAsync(CancellationToken.None);
+
     /// <summary>Raises the mark of the write on its server with the run id read before it, then reads the connection again; null when a part did not answer. A server that does not own the mark refuses the raise, and another mark stays as it is.</summary>
     public async Task<Proven?> CloseAsync(IServer server, ConnectionProof sent, bool roleDenied)
     {
         try
         {
-            return await _record.RaiseHeldAsync(server, sent.RunId, sent.ReplicationId, CancellationToken.None).ConfigureAwait(false) is { } raise
-                ? await Reads.Send(server, roleDenied).ProofAsync(raise.Id).ConfigureAwait(false)
-                : null;
+            // The first raise of a connection waits until its prefix is known, and a read sent meanwhile would run before the raise.
+            if (!await CanCloseAsync().ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            // The reads follow the raise on the same connection, so the server runs them after it.
+            var raising = _record.RaiseHeldAsync(server, sent.RunId, sent.ReplicationId, CancellationToken.None);
+            var reads = Reads.Send(server, roleDenied);
+            return await raising.ConfigureAwait(false) is { } raise ? await reads.ProofAsync(raise.Id).ConfigureAwait(false) : null;
         }
         catch (Exception ex) when (Unreadable(ex))
         {

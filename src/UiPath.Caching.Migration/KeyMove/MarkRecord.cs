@@ -11,12 +11,23 @@ internal sealed class MarkRecord(IDatabase database, RedisKey key)
     private static readonly TimeSpan LifeAfterMove = TimeSpan.FromHours(1);
 
     private byte[]? _prefix;
+    private IServer? _lastOwner;
+
+    /// <summary>The owner the last raise was proven on; null when none is known.</summary>
+    public IServer? LastOwner
+    {
+        get => Volatile.Read(ref _lastOwner);
+        set => Volatile.Write(ref _lastOwner, value);
+    }
 
     /// <summary>The primary that owns the slot of the mark; null when none does.</summary>
     public async Task<IServer?> OwnerAsync(CancellationToken cancellationToken) =>
         await database.IdentifyEndpointAsync(key, Master).WaitAsync(cancellationToken).ConfigureAwait(false) is { } endpoint
             ? database.Multiplexer.GetServer(endpoint)
             : null;
+
+    /// <summary>Whether the prefix of the connection is known. From then on a raise is sent before its call returns, so what is sent after the call runs after the raise.</summary>
+    public async Task<bool> CanRaiseAsync(CancellationToken cancellationToken) => await PrefixAsync(cancellationToken).ConfigureAwait(false) is not null;
 
     /// <summary>The raise of a read, on the server itself: sets the time of the mark, with a new id when the stored one no longer proves anything, removes the expiry, and writes the receipt when one is given. Null when the reply cannot be read.</summary>
     public async Task<MarkRaise?> RaiseAsync(IServer owner, string runId, MarkReceipt? receipt, CancellationToken cancellationToken) =>

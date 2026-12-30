@@ -358,6 +358,20 @@ internal static partial class InstanceMoveGates
         return reading.Generation is null ? InstanceDurabilityProbe.GenerationChanged : null;
     }
 
+    // Both sides at once, as the replica readings: a recheck reads them while the writes of the group wait.
+    private static async Task<(StartSideReading Src, StartSideReading Dst)> ReadStartSidesAsync(
+        InstanceMoveGateInput input, Func<CancellationToken, ValueTask<bool>> srcConfirms, Func<CancellationToken, ValueTask<bool>> dstConfirms, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        List<GateFailure> srcFailures = [];
+        List<GateFailure> dstFailures = [];
+        var src = ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, srcConfirms, srcFailures, cancellationToken);
+        var dst = ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, dstConfirms, dstFailures, cancellationToken);
+        await Task.WhenAll(src, dst).ConfigureAwait(false);
+        failures.AddRange(srcFailures);
+        failures.AddRange(dstFailures);
+        return (await src.ConfigureAwait(false), await dst.ConfigureAwait(false));
+    }
+
     private static async Task<StartSideReading> ReadStartSideAsync(
         InstanceMoveGateSide side, RecordSide role, IReadOnlyList<InstanceMoveCacheRequirements> caches, Func<CancellationToken, ValueTask<bool>> confirms, List<GateFailure> failures, CancellationToken cancellationToken)
     {

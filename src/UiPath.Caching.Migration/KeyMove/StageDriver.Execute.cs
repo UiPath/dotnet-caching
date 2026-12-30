@@ -178,7 +178,7 @@ internal sealed partial class StageDriver
             StepKind.RunDryRun => await RunDryRunAsync(group, state, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Transit => await TransitAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false),
             StepKind.Abandon => await AbandonAsync(group, state, input, cancellationToken).ConfigureAwait(false),
-            StepKind.Resume => await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false),
+            StepKind.Resume => await ResumePendingAsync(group, state, input, memory, cancellationToken).ConfigureAwait(false),
             StepKind.ColdStart => await ColdStartAsync(group, state, input, cancellationToken).ConfigureAwait(false),
             StepKind.RebuildCaches => await RebuildCachesAsync(group, state, plan, cancellationToken).ConfigureAwait(false),
             StepKind.DiscardSets => await DiscardSetsAsync(group, state, plan).ConfigureAwait(false),
@@ -293,12 +293,13 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        if (spec.Pre != PreStep.None && !spec.WayBack && !await StillPlannedAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false))
+        var (scanned, early) = await ScanBeforeCheckpointAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
+        if (await StillPlannedAsync(group, state, plan, scanned, memory, cancellationToken).ConfigureAwait(false) is not { } current)
         {
             return null;
         }
 
-        var prefence = await ExitPrefenceAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
+        var prefence = early ?? await ExitPrefenceAsync(group, state, input, spec, memory, cancellationToken).ConfigureAwait(false);
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
@@ -306,7 +307,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep, plan);
+        var target = CreateTransitTarget(group, state, spec, token, ep, current);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;
@@ -332,13 +333,15 @@ internal sealed partial class StageDriver
 
         if (result.Outcome == TransitionOutcome.Completed)
         {
-            CountForceReverse(group, plan.OverriddenGates);
-            await RaiseCommitAlertsAsync(group, plan, target.Id).ConfigureAwait(false);
+            CountForceReverse(group, current.OverriddenGates);
+            await RaiseCommitAlertsAsync(group, current, target.Id).ConfigureAwait(false);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (LeavesPending(result.Outcome))
         {
-            memory.Seed($"{ep}:{target.Id}", time);
+            var pending = $"{ep}:{target.Id}";
+            memory.Seed(pending, time);
+            memory.NoteEvidence(result, pending);
         }
 
         return result;
@@ -417,16 +420,29 @@ internal sealed partial class StageDriver
         }
     }
 
-    // A pre-step can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
-    private async Task<bool> StillPlannedAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    // A pre-step or a scan of the keys can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
+    // A step that goes on commits what is planned now, since a gate that failed only meanwhile is overridden by this plan and not by the first one.
+    private async Task<StepPlan?> StillPlannedAsync(string group, StateRecord state, StepPlan plan, bool scanned, GroupMemory memory, CancellationToken cancellationToken)
     {
-        if (await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Ep != state.Ep || current.Id != state.Id)
+        var spec = plan.Spec!;
+        if (!scanned && (spec.Pre == PreStep.None || spec.WayBack))
         {
-            return false;
+            return plan;
         }
 
-        var plan = await StepPlanner.DecideAsync(await InputAsync(group, current, memory, cancellationToken).ConfigureAwait(false), options).ConfigureAwait(false);
-        return plan is { Kind: StepKind.Transit, Spec: { } again } && again.Code == spec.Code && again.State == spec.State && again.Direction == spec.Direction;
+        if (await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false) is not { } current || current.Ep != state.Ep || current.Id != state.Id)
+        {
+            return null;
+        }
+
+        var again = await StepPlanner.DecideAsync(await InputAsync(group, current, memory, cancellationToken).ConfigureAwait(false), options).ConfigureAwait(false);
+        if (again is not { Kind: StepKind.Transit, Spec: { } next } || next.Code != spec.Code || next.State != spec.State || next.Direction != spec.Direction)
+        {
+            return null;
+        }
+
+        RaiseStepAlerts(group, again.AlertList);
+        return again;
     }
 
     private async Task<string?> ClaimForTransitAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
@@ -465,28 +481,69 @@ internal sealed partial class StageDriver
         return null;
     }
 
+    // A two-copy stage that enters another one gets a new checkpoint, which needs a scan of every witnessed key. The writes of the group wait from the pending state on, so the scan runs before it.
+    // The checkpoint takes the pair only while both generations are still those of the scan, and scans the keys itself otherwise, so a step that was put off can use it again.
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanBeforeCheckpointAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (services.Sequence is not IStagedExitSequence staged || !InstanceWitness.IsTwoCopyStage(state.State, state.Direction) ||
+            !InstanceWitness.IsCheckpointEntry(spec.State, spec.Direction, state.State, state.Direction))
+        {
+            return (false, null);
+        }
+
+        // One read that failed among many keys is no reason to scan them all behind closed writes.
+        var (ran, pair) = await ScanKeysAsync(staged, group, state, null, memory, cancellationToken).ConfigureAwait(false);
+        return pair is null ? (true, (await ScanKeysAsync(staged, group, state, null, memory, cancellationToken).ConfigureAwait(false)).Pair) : (ran, pair);
+    }
+
     // The exit's witness scan grows with the key count and would spend the gate approval, so it runs before the approval, once per Copied identity.
     // A pair it read is used only while both exit fences still carry it, so a later generation change costs a scan in the settle, never a wrong one.
-    private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, StepInput input, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
     {
         if (services.Sequence is not IStagedExitSequence exits || !IsStagedExit(state, spec.State, spec.Direction))
         {
             return null;
         }
 
-        if (memory.ExitPrefence is { } known && known.Identity == state.Identity)
+        // A scan that could not read a key runs again on the next attempt, since an unreadable server or a failover may clear by then.
+        var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
+        return (await ScanKeysAsync(exits, group, state, gate, memory, cancellationToken).ConfigureAwait(false)).Pair;
+    }
+
+    // With many keys the scan takes longer than an advert lives. Two reads of a node list that far apart do not show that it stayed the same, so the step reads the lists on until the scan ends.
+    // The gate of a close judges how long both node lists have shown its flag, in a history of its own, so that one goes on too.
+    // A failover since the last clean scan of the state makes its pair useless for good, so then the keys are scanned again here and not behind closed writes.
+    // Reads of the generations alone can take that long as well, and what the step saw meanwhile asks for a new plan just as after a scan.
+    private async Task<(bool Ran, GenerationPair? Pair)> ScanKeysAsync(IStagedExitSequence staged, string group, StateRecord state, InstanceMoveGateInput? gate, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        var known = memory.ExitPrefence is { } last && last.Identity == state.Identity ? memory.ExitPrefence : null;
+        ExitPrefence? kept = known is { Stands: true } ? known.Value.Found : null;
+
+        // The scan ends with the token too, so a stopped driver leaves none behind.
+        var scan = staged.ReadExitPrefenceAsync(group, state, cancellationToken, kept);
+        var looked = false;
+        while (!await PendingRecheck.EndAsync(scan, options.AdvertFresh / 3, time, CancellationToken.None).ConfigureAwait(false))
         {
-            return known.Pair;
+            looked = true;
+            try
+            {
+                await (gate is null ? Task.CompletedTask : PendingRecheck.ObserveViewsAsync(gate, group, cancellationToken)).ConfigureAwait(false);
+                await ObserveViewsAsync(group, state, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The failed read started the views over, and the step is judged by them once the scan has ended.
+            }
         }
 
-        // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
-        var pair = await exits.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false);
-        if (pair is { } clean)
+        if (await scan.ConfigureAwait(false) is not { } found)
         {
-            memory.ExitPrefence = (state.Identity, clean);
+            return (true, null);
         }
 
-        return pair;
+        // A lost write stays lost until the settle, and a scan of it on every attempt would outlast the evidence of the gate each time. A write in flight can look lost once, so the second scan decides.
+        memory.ExitPrefence = (state.Identity, found, found.Clean || known?.Found == found);
+        return (looked || kept != found, found.CleanPair);
     }
 
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
@@ -497,7 +554,7 @@ internal sealed partial class StageDriver
         {
             // A forward step is refused at its publication once a hold is set; the way back never waits for one.
             var expected = StateExpectation.Holding(state.Ep, state.Id, 1) with { Unheld = !wayBack };
-            return await services.Sequence.RunAsync(group, expected, target, sequence, cancellationToken).ConfigureAwait(false);
+            return await services.Sequence.RunAsync(group, expected, target, sequence with { WitnessScan = prefence }, cancellationToken).ConfigureAwait(false);
         }
 
         var published = await exits.PublishExitAsync(group, state, target, sequence, prefence, cancellationToken).ConfigureAwait(false);
@@ -930,6 +987,13 @@ internal sealed partial class StageDriver
         var fence = Fence(group);
         return await services.Scripts.GuardAsync(services.Names.State(group), state.Id, fence).ConfigureAwait(false) == MoveScripts.Written &&
             await services.Claim.ReconcileAbandonAsync(group, state.Claim, fence, cancellationToken).ConfigureAwait(false) ? ClaimStatus.Open : status;
+    }
+
+    private async Task<TransitionResult?> ResumePendingAsync(string group, StateRecord state, StepInput input, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        var result = await ResumeAsync(group, state, input, true, cancellationToken).ConfigureAwait(false);
+        memory.NoteEvidence(result, state.Identity);
+        return result;
     }
 
     private async Task<TransitionResult?> ResumeAsync(string group, StateRecord state, StepInput input, bool recheck, CancellationToken cancellationToken)

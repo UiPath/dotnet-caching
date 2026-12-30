@@ -5,6 +5,9 @@ internal sealed partial class InstanceWitness
     internal const int DefaultDedupeLimit = 1_000_000;
 
     private const int WitnessBatchSize = 32;
+
+    // For a scan that closed writes wait for. With open writes this many reads at once slow them down.
+    private const int WitnessReadsAtOnce = 256;
     private const int WitnessRetireConcurrency = 8;
 
     internal static async Task<bool> EveryShardAsync(IReadOnlyCollection<int> slots, Func<int, Task<bool>> operation, CancellationToken cancellationToken)
@@ -41,10 +44,10 @@ internal sealed partial class InstanceWitness
     }
 
     private static async Task<bool> VisitWitnessIndexAsync(
-        MoveScripts scripts, RedisKey index, Func<string, Task<bool>> visit, VisitedKeys visited, CancellationToken cancellationToken)
+        MoveScripts scripts, RedisKey index, Func<string, Task<bool>> visit, int atOnce, VisitedKeys visited, CancellationToken cancellationToken)
     {
-        var batch = new List<string>(WitnessBatchSize);
-        await foreach (var member in scripts.ScanWitnessKeysAsync(index, cancellationToken).ConfigureAwait(false))
+        var batch = new List<string>(atOnce);
+        await foreach (var member in scripts.ScanWitnessKeysAsync(index, cancellationToken, 4 * atOnce).ConfigureAwait(false))
         {
             var logical = member.ToString();
             if (!visited.TryVisit(logical))
@@ -53,7 +56,7 @@ internal sealed partial class InstanceWitness
             }
 
             batch.Add(logical);
-            if (batch.Count == WitnessBatchSize)
+            if (batch.Count == atOnce)
             {
                 if (!await VisitBatchAsync(batch, visit).ConfigureAwait(false))
                 {
@@ -293,10 +296,11 @@ internal sealed partial class InstanceWitness
             finalDst.Tokens.Length == finalSrc.PeerWitnesses.Length;
     }
 
-    private async Task<bool> VisitWitnessKeysAsync(string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken, IReadOnlyCollection<int>? dstSlots = null)
+    private async Task<bool> VisitWitnessKeysAsync(
+        string group, Func<string, Task<bool>> visit, CancellationToken cancellationToken, IReadOnlyCollection<int>? dstSlots = null, int atOnce = WitnessBatchSize)
     {
         // Slot scans run concurrently, with one shared limit on the key operations they dispatch.
-        using var inFlight = new SemaphoreSlim(WitnessBatchSize);
+        using var inFlight = new SemaphoreSlim(atOnce);
         var visited = new VisitedKeys(dedupeLimit);
         return await VisitSideAsync(RecordSide.Src).ConfigureAwait(false) && await VisitSideAsync(RecordSide.Dst).ConfigureAwait(false);
 
@@ -306,7 +310,7 @@ internal sealed partial class InstanceWitness
             var database = scripts(side);
             return EveryShardAsync(
                 side == RecordSide.Dst && dstSlots is not null ? dstSlots : names.SlotSet(),
-                slot => VisitWitnessIndexAsync(database, names.WitnessIndex(group, slot), VisitAsync, visited, cancellationToken),
+                slot => VisitWitnessIndexAsync(database, names.WitnessIndex(group, slot), VisitAsync, atOnce, visited, cancellationToken),
                 cancellationToken);
         }
 

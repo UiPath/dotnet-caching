@@ -646,16 +646,23 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     private async Task<bool> StillBoundAsync(Target target, Proven sent, Func<Role.Master, bool>? checkRole = null)
     {
         var server = target.Server;
-        var now = _marked is null
-            ? await ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand)).ConfigureAwait(false)
-            : await _marked.CloseAsync(server, sent.Proof, target.MasterRole is null).ConfigureAwait(false);
-        if (now is not { } bound || bound.Proof != sent.Proof)
+        if (_marked is not null && !await _marked.CanCloseAsync().ConfigureAwait(false))
         {
             return false;
         }
 
-        return target.MasterRole is null ? bound.IsMaster : await server.RoleAsync().ConfigureAwait(false) is Role.Master master &&
-            (checkRole is null || checkRole(master));
+        // ROLE goes out behind the proof on the same connection, so it is still the last answer.
+        var closing = _marked is null
+            ? ProofOfAsync(server.ExecuteAsync(ClientCommand, "ID"), server.ExecuteAsync(InfoCommand))
+            : _marked.CloseAsync(server, sent.Proof, target.MasterRole is null);
+        var role = target.MasterRole is null ? null : server.RoleAsync();
+        role?.Forget();
+        if (await closing.ConfigureAwait(false) is not { } bound || bound.Proof != sent.Proof)
+        {
+            return false;
+        }
+
+        return role is null ? bound.IsMaster : await role.ConfigureAwait(false) is Role.Master master && (checkRole is null || checkRole(master));
     }
 
     private async Task<BarrierOutcome?> ConfirmAsync(ReplicaRule read, Target target, Proven sent, PromotionNodeList? nodeList)

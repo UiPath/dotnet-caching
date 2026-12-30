@@ -6,21 +6,26 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed partial class InstanceWitness
 {
     /// <summary>Called after both sides have committed their controls and before the state becomes adoptable.</summary>
-    internal Task<bool> CheckpointAsync(string group, string id, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken)
+    internal Task<bool> CheckpointAsync(string group, string id, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken, GenerationPair? scanned = null)
     {
         if (placement.Names(RecordSide.Src).NeedsContractSlotIndex)
         {
             return Task.FromResult(false);
         }
 
-        return CheckpointShardsAsync(group, id, placement.Names(RecordSide.Dst).SlotSet(), holdsLease, cancellationToken);
+        return CheckpointShardsAsync(group, id, placement.Names(RecordSide.Dst).SlotSet(), holdsLease, cancellationToken, scanned);
     }
 
-    internal async Task<bool> CheckpointShardsAsync(string group, string id, IReadOnlyList<int> slots, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken)
+    /// <remarks>
+    /// A clean scan of the keys right before the pending state, on the generation pair <paramref name="scanned"/>, stands for the scan here while that pair still holds: a write it did not see was
+    /// acknowledged after it, and the generations rule out a failover that could have taken one back.
+    /// </remarks>
+    internal async Task<bool> CheckpointShardsAsync(
+        string group, string id, IReadOnlyList<int> slots, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken, GenerationPair? scanned = null)
     {
         // A failover during the checkpoint can restore evidence that a verification already accepted, so it must end on the generations it began with.
         return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } before &&
-            await CheckpointWindowAsync(group, id, slots, holdsLease, cancellationToken).ConfigureAwait(false) &&
+            await CheckpointWindowAsync(group, id, slots, before == scanned, holdsLease, cancellationToken).ConfigureAwait(false) &&
             await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } after && after == before;
     }
 
@@ -55,12 +60,15 @@ internal sealed partial class InstanceWitness
     private static string CheckpointPeerScope(RecordSide side, int slot) =>
         side == RecordSide.Src ? "src:" + slot.ToString(CultureInfo.InvariantCulture) : "dst";
 
-    private async Task<bool> CheckpointWindowAsync(string group, string id, IReadOnlyList<int> slots, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken)
+    private async Task<bool> CheckpointWindowAsync(string group, string id, IReadOnlyList<int> slots, bool scanned, Func<Task<bool>>? holdsLease, CancellationToken cancellationToken)
     {
+        // A flush changes no replication history. It takes the checkpoint of the stage before with it, so without one on both sides the keys are scanned here.
+        var checkpointed = true;
         var source = scripts(RecordSide.Src);
         var destination = scripts(RecordSide.Dst);
         var pending = new ConcurrentDictionary<int, PreparedCheckpoint>();
-        if (!await VerifyCheckpointWindowAsync(group, id, slots, source, destination, cancellationToken, Inspect).ConfigureAwait(false) ||
+        if (!await EveryShardAsync(slots, slot => NoRollAsync(group, id, slot, source, destination, Inspect), cancellationToken).ConfigureAwait(false) ||
+            !await KeysCoveredAsync().ConfigureAwait(false) ||
             holdsLease is not null && !await holdsLease().ConfigureAwait(false))
         {
             return false;
@@ -80,10 +88,19 @@ internal sealed partial class InstanceWitness
         var sourceToken = CreateCheckpointToken(local, sourceSets, id);
         return await SaveCheckpointTokensAsync(source, id, [sourceToken], holdsLease).ConfigureAwait(false) &&
             await WitnessShardsAsync(group, id, slots[0], pending.OrderBy(pair => pair.Key), source, destination, sourceToken.Token, holdsLease, cancellationToken).ConfigureAwait(false) &&
-            await VerifyCheckpointWindowAsync(group, id, slots, source, destination, cancellationToken).ConfigureAwait(false);
+            await EveryShardAsync(slots, slot => NoRollAsync(group, id, slot, source, destination, null), cancellationToken).ConfigureAwait(false) &&
+            await KeysCoveredAsync().ConfigureAwait(false);
+
+        async Task<bool> KeysCoveredAsync() =>
+            (scanned && Volatile.Read(ref checkpointed)) || await NoKeyRolledAsync(group, id, slots, cancellationToken).ConfigureAwait(false);
 
         void Inspect(int slot, WitnessSets src, WitnessSets dst)
         {
+            if (src.PeerWitnesses.Length == 0 || dst.PeerWitnesses.Length == 0)
+            {
+                Volatile.Write(ref checkpointed, false);
+            }
+
             var prefix = WitnessTokenPrefix(id);
             if (!HasCheckpointWitness(src, dst, prefix) || !HasCheckpointWitness(dst, src, prefix))
             {
@@ -102,17 +119,11 @@ internal sealed partial class InstanceWitness
             names.WitnessShardKey(group, slot, "checkpoint-retired-" + CheckpointPeerScope(side, slot)));
     }
 
-    private async Task<bool> VerifyCheckpointWindowAsync(
-        string group, string id, IReadOnlyList<int> slots, MoveScripts source, MoveScripts destination, CancellationToken cancellationToken, Action<int, WitnessSets, WitnessSets>? onVerified = null)
+    private async Task<bool> NoKeyRolledAsync(string group, string id, IReadOnlyList<int> slots, CancellationToken cancellationToken)
     {
-        if (!await EveryShardAsync(slots, slot => NoRollAsync(group, id, slot, source, destination, onVerified), cancellationToken).ConfigureAwait(false))
-        {
-            return false;
-        }
-
         var scope = slots.ToHashSet();
         var names = placement.Names(RecordSide.Dst);
-        return await VisitWitnessKeysAsync(group, VerifyKeyAsync, cancellationToken, slots).ConfigureAwait(false);
+        return await VisitWitnessKeysAsync(group, VerifyKeyAsync, cancellationToken, slots, WitnessReadsAtOnce).ConfigureAwait(false);
 
         Task<bool> VerifyKeyAsync(string key) => scope.Contains(names.SlotOfContractKey(key))
             ? KeyHasNoRollAsync(group, key, id, cancellationToken)

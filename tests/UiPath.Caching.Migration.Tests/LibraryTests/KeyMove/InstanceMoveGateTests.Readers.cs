@@ -241,6 +241,35 @@ public sealed partial class InstanceMoveGateTests
         failures.Should().Contain(failure => failure.Reason == "src:generation_changed");
     }
 
+    // A recheck reads the preflight while the writes of the group wait, so one side does not wait for the other.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_preflight_of_both_sides_is_read_at_the_same_time(bool copy)
+    {
+        var input = Ready();
+        var destinationAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = input.Source with
+        {
+            ReadPreflight = async _ =>
+            {
+                await destinationAsked.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+                return Preflight(input.Time.GetUtcNow(), RecordSide.Src);
+            },
+        };
+        var destination = input.Destination with
+        {
+            ReadPreflight = _ =>
+            {
+                destinationAsked.TrySetResult();
+                return Task.FromResult(Preflight(input.Time.GetUtcNow(), RecordSide.Dst));
+            },
+        };
+
+        var test = input with { Source = source, Destination = destination };
+        (copy ? await CopyAsync(test) : await CheckAsync(test)).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task A_long_preflight_can_pass_with_fresh_adverts_and_readings()
     {

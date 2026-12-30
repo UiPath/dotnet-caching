@@ -36,6 +36,9 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
         CopyAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
+    /// <summary>Makes the next copy decision wait for a destination scan begun after now. The leader calls it before it goes on with the approval of a copy, since the attempt can write to the destination; one it puts off wrote nothing.</summary>
+    public static void FenceNextCopy(InstanceMoveGateInput input) => input.Destination.RenewInventoryFence?.Invoke();
+
     public static Task<InstanceGateDecision> BeforeCloseAsync(
         InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
         CloseAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
@@ -245,10 +248,10 @@ internal static partial class InstanceMoveGates
         }
 
         var decision = Decide(input, options, window, generations, failures, noOrigin ? "X3" : "X3o");
-        if (decision.Approval is not null)
+        if (decision.Approval is not null && window.Pending is not null)
         {
-            // The next copy decision needs a destination scan begun after this approval.
-            input.Destination.RenewInventoryFence?.Invoke();
+            // A copy that is already pending goes on with its approval at once.
+            FenceNextCopy(input);
         }
 
         return decision;
@@ -387,8 +390,7 @@ internal static partial class InstanceMoveGates
 
         var plainWritesDrained = await ReadAsync(OffGate, ReadPlainWritesAsync, failures).ConfigureAwait(false);
         input = input with { PlainWritesDrained = plainWritesDrained };
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, sourceConfirms, failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, destinationConfirms, failures, cancellationToken).ConfigureAwait(false);
+        var (src, dst) = await ReadStartSidesAsync(input, sourceConfirms, destinationConfirms, failures, cancellationToken).ConfigureAwait(false);
         var (srcView, dstView) = await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (!await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
         {
@@ -459,8 +461,7 @@ internal static partial class InstanceMoveGates
             await CheckAuthoritativeStateAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         }
 
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
+        var (src, dst) = await ReadStartSidesAsync(input, token => WritesWaitAsync(input, RecordSide.Src, token), token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         var drain = InstanceCapabilityGates.NeedsDrain(input, source);
         var checkFleet = window.AuthorizesTransition || drain;
         var (srcView, dstView) = checkFleet ? await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false) : default;
