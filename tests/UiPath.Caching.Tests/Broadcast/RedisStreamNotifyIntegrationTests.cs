@@ -89,6 +89,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        const int Burst = 20;
         var spacing = TimeSpan.FromMilliseconds(500);
         var (a, _) = Topic("urn:a", FarPoll);
         var (b, received) = Topic("urn:b", FarPoll, configure: o => o.MinReadInterval = spacing);
@@ -101,7 +102,7 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 
         for (var round = 1; round <= 3; round++)
         {
-            for (var i = 0; i < 20; i++)
+            for (var i = 0; i < Burst; i++)
             {
                 (await a.PublishAsync(Event("urn:a", $"{round}-{i}"), TestContext.Current.CancellationToken)).Should().BeTrue();
             }
@@ -109,14 +110,13 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
             // The first doorbell of the burst reached node b, whose clock stands where its last read began.
             await run.Clock.WhenTimerAsync(() => run.Clock.HasTimerDueIn(spacing));
             run.Reader.Reads.Should().Be(reads + round - 1, "no doorbell causes a read before the least time has passed");
-            received.Next.Task.IsCompleted.Should().BeFalse();
+            received.Count.Should().Be((round - 1) * Burst);
 
             await AdvanceAsync(b, spacing);
 
-            await received.Next.Task.WaitAsync(TestContext.Current.CancellationToken);
-            received.Next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await received.Heard.UntilAsync(() => received.Count == round * Burst, TestContext.Current.CancellationToken);
             (await CaughtUpAsync("urn:b")).Should().BeTrue("the one read takes the whole burst");
-            run.Reader.Reads.Should().Be(reads + round, "20 writes cost one read");
+            run.Reader.Reads.Should().Be(reads + round, "the writes of a burst cost one read");
         }
     }
 
@@ -949,11 +949,22 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 
     private sealed class Received : IObserver<ICacheEvent>, IMissedEventsObserver
     {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public Fakes.TestSignal Heard { get; } = new();
+
         public TaskCompletionSource<ICacheEvent> Next { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource Missed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void OnNext(ICacheEvent value) => Next.TrySetResult(value);
+        public void OnNext(ICacheEvent value)
+        {
+            Interlocked.Increment(ref _count);
+            Next.TrySetResult(value);
+            Heard.Pulse();
+        }
 
         public void OnEventsMissed(MissedEventsReason reason) => Missed.TrySetResult();
 

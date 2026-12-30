@@ -840,6 +840,8 @@ public class SignalingFetchWaiterTests
         sut.ReadStarting();
         sut.Ring();
         await sut.WaitAsync(30.Seconds(), CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        clock.TimersCreated.Should().Be(0, "a wait that holds a doorbell sets a timer");
     }
 
     [Theory]
@@ -881,12 +883,15 @@ public class SignalingFetchWaiterTests
     [Fact]
     public async Task A_disposed_waiter_holds_nothing()
     {
-        var sut = NewSpaced(NewClock());
+        var clock = NewClock();
+        var sut = NewSpaced(clock);
         sut.ReadStarting();
         sut.Ring();
         sut.Dispose();
 
         await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+
+        clock.TimersCreated.Should().Be(0, "a wait that holds a doorbell sets a timer");
     }
 
     private static ManualTimeProvider NewClock() => new(DateTimeOffset.UnixEpoch);
