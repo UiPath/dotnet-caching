@@ -22,7 +22,8 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null,
     bool AcceptForeignKeys = false,
     Func<string, bool>? RouterAckName = null,
-    Func<string, string?>? SetGroup = null)
+    Func<string, string?>? SetGroup = null,
+    Func<string, string?>? StreamGroup = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -215,9 +216,13 @@ internal sealed record InstanceKeyRegistration(
         type is not (RedisType.Unknown or RedisType.VectorSet) && side.IsOwnedLogicalKey(logical) && !Matches(PinnedPatterns, logical) &&
         ClassifyLibrary(side, logical, type) is null && !ClaimedAsAny(logical);
 
-    /// <summary>The group whose set cache alone owns a set key on the destination, or null; a pinned name and a record of the library are no cache's.</summary>
-    public string? DestinationSetGroup(InstanceSide side, string logical) =>
-        side.IsDestination && !Matches(PinnedPatterns, logical) && ClassifyLibrary(side, logical, RedisType.Set) is null or InstanceKeyClass.Set ? SetGroup?.Invoke(logical) : null;
+    /// <summary>The group whose set cache alone owns a set key, or null; a pinned name and a record of the library are no cache's, and on the source a string or hash cache may have an in-place key of the name.</summary>
+    public string? GroupOfSet(InstanceSide side, string logical) =>
+        !Matches(PinnedPatterns, logical) && ClassifyLibrary(side, logical, RedisType.Set) is (null or InstanceKeyClass.Set) && InPlaceOwnership(side, logical) is (null, false) ? SetGroup?.Invoke(logical) : null;
+
+    /// <summary>The group whose caches alone use a stream, or null; a name that a cache may have a key of is not surely the stream of a group.</summary>
+    public string? GroupOfStream(InstanceSide side, string logical) =>
+        StreamGroup?.Invoke(logical) is { } group && !ClaimedAsAny(logical) && InPlaceOwnership(side, logical) is (null, false) ? group : null;
 
     /// <summary>Why an operator may not allow the key, given without the connector prefix, or null when it may be: a registered cache scans it on either side, a string, hash or set cache claims it, or it is a name of the library (a move or claim record, a stream, the node list, the maintainer's lock or quarantine). A key left out of the inventory must be one the move can never select.</summary>
     public string? AllowedKeyRefusal(InstanceSide side, string key)

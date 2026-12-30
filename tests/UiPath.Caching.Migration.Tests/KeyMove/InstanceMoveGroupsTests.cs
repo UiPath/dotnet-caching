@@ -129,6 +129,41 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
         }
     }
 
+    // Takes the group from Off, or from the stage it is at, to a later one.
+    internal static async Task MoveAsync(InstanceMoveFleet fleet, string group, string to, string from = KeyMoveStates.Off)
+    {
+        fleet.Moving = group;
+        if (from == KeyMoveStates.Off)
+        {
+            await fleet.SetFlagAsync(Copying);
+            await fleet.StampDryRunAsync();
+        }
+
+        var steps = Forward.Append((Stage: KeyMoveStates.Done, Flag: Done)).ToList();
+        foreach (var (stage, flag) in steps.Skip(steps.FindIndex(step => step.Stage == from) + 1))
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+            if (stage == to)
+            {
+                return;
+            }
+        }
+    }
+
+    // The sweep of the moving group is stored and its claim closed.
+    internal static async Task FinishAsync(InstanceMoveFleet fleet)
+    {
+        await fleet.StepUntilSweptAsync();
+        for (var i = 0; i < 10 && !await ClosedAsync(fleet); i++)
+        {
+            await fleet.StepUntilAsync(_ => true);
+            await fleet.StepUpkeepAsync();
+        }
+
+        (await ClosedAsync(fleet)).Should().BeTrue(fleet.Diagnostics());
+    }
+
     private static bool RefusedForTheOther(InstanceMoveFleet fleet) =>
         fleet.Alerts.Any(alert => alert.Group == InstanceMoveFleet.SecondGroup && alert.Code == GateRefused && alert.Detail.Contains("instance.other_groups", StringComparison.Ordinal));
 
@@ -160,41 +195,6 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     private static string CacheOf(string group) => group == InstanceMoveFleet.Group ? InstanceMoveFleet.CacheName : InstanceMoveFleet.SecondCacheName;
 
     private static IEnumerable<string> KeysOf(string group) => Enumerable.Range(0, KeysOfAGroup).Select(i => $"{CacheOf(group)}:k{i}");
-
-    // Takes the group from Off, or from the stage it is at, to a later one.
-    private static async Task MoveAsync(InstanceMoveFleet fleet, string group, string to, string from = KeyMoveStates.Off)
-    {
-        fleet.Moving = group;
-        if (from == KeyMoveStates.Off)
-        {
-            await fleet.SetFlagAsync(Copying);
-            await fleet.StampDryRunAsync();
-        }
-
-        var steps = Forward.Append((Stage: KeyMoveStates.Done, Flag: Done)).ToList();
-        foreach (var (stage, flag) in steps.Skip(steps.FindIndex(step => step.Stage == from) + 1))
-        {
-            await fleet.SetFlagAsync(flag);
-            await fleet.AdvanceAsync(stage);
-            if (stage == to)
-            {
-                return;
-            }
-        }
-    }
-
-    // The sweep of the moving group is stored and its claim closed.
-    private static async Task FinishAsync(InstanceMoveFleet fleet)
-    {
-        await fleet.StepUntilSweptAsync();
-        for (var i = 0; i < 10 && !await ClosedAsync(fleet); i++)
-        {
-            await fleet.StepUntilAsync(_ => true);
-            await fleet.StepUpkeepAsync();
-        }
-
-        (await ClosedAsync(fleet)).Should().BeTrue(fleet.Diagnostics());
-    }
 
     private static async Task<bool> ClosedAsync(InstanceMoveFleet fleet) =>
         (await fleet.ClaimsAsync()).All(claim => claim.StartsWith(ClaimGrammar.Closed + "|", StringComparison.Ordinal));

@@ -46,10 +46,11 @@ internal static class InstanceCapabilityGates
         }
     }
 
-    public static bool NeedsStreams(InstanceMoveGateInput input, InstanceInventory source) => source.Streams > 0 || input.Caches.Any(cache => cache.Streams);
+    public static bool NeedsStreams(InstanceMoveGateInput input, InstanceInventory source) =>
+        source.Streams > InstanceMoveGates.CountOf(source.StreamsByGroup, input.OtherGroups) || input.Caches.Any(cache => cache.Streams);
 
     public static bool NeedsDrain(InstanceMoveGateInput input, InstanceInventory source) =>
-        NeedsStreams(input, source) || source.Sets > 0 || input.Caches.Any(cache => cache.Sets);
+        NeedsStreams(input, source) || source.Sets > InstanceMoveGates.CountOf(source.SetsByGroup, input.OtherGroups) || input.Caches.Any(cache => cache.Sets);
 
     public static IEnumerable<GateFailure> CheckDrain(InstanceMoveGateInput input, InstanceInventory source) =>
         DrainRequirements(input.Source.Capabilities, input, source, "src").Concat(DrainRequirements(input.Destination.Capabilities, input, source, "dst"));

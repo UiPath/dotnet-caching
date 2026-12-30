@@ -7,6 +7,7 @@ namespace UiPath.Caching.Migration;
 internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams> streams, string prefix, KeyComposer? composer = null)
 {
     private readonly Dictionary<string, bool> _lasts = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, string> _soleGroups = SoleGroupsOf(streams);
     private readonly HashSet<string> _caches = new(streams.Values.SelectMany(held => held.Caches), StringComparer.Ordinal);
     private readonly Dictionary<string, long> _reads = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
@@ -172,6 +173,18 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
 
     /// <summary>The stream keys of a group's caches; empty for any other group, and for every group when no stack of the attempt writes Redis Streams, where a stream of the name is another writer's and is neither exempted, drained nor retired.</summary>
     public IReadOnlyList<string> KeysOf(string group) => _selected && streams.TryGetValue(group, out var held) ? held.Keys : [];
+
+    /// <summary>The streams of <see cref="KeysOf"/> that no cache of another group uses too.</summary>
+    public IReadOnlyList<string> OwnKeysOf(string group) => [.. KeysOf(group).Where(key => GroupOf(key) == group)];
+
+    /// <summary>The group whose caches alone use the stream; null for a stream of no group and for one that caches of two groups share.</summary>
+    public string? GroupOf(string stream) => _selected ? _soleGroups.GetValueOrDefault(stream) : null;
+
+    private static Dictionary<string, string> SoleGroupsOf(Dictionary<string, Streams> streams) =>
+        streams.SelectMany(held => held.Value.Keys.Distinct(StringComparer.Ordinal), (held, key) => (Key: key, Group: held.Key))
+            .GroupBy(use => use.Key, use => use.Group, StringComparer.Ordinal)
+            .Where(uses => uses.Count() == 1)
+            .ToDictionary(uses => uses.Key, uses => uses.Single(), StringComparer.Ordinal);
 
     // The reads the rules stand on, not the count now: rules evaluated from an earlier attempt's read stay refused however many reads come after.
     private bool ReadSinceRearm(string group, long stamped) => ReadsOf is null || stamped > _reads.GetValueOrDefault(group);

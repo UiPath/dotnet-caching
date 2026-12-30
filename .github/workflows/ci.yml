@@ -158,7 +158,7 @@ jobs:
 
       # The classes that move a group between two servers; their tests are skipped where the two primaries are not set.
       - name: Two-server tests
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
         run: eng/two-server-tests.sh ${{ matrix.tfm }}
@@ -217,7 +217,7 @@ jobs:
         run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
 
       - name: Two-server tests
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
         run: eng/two-server-tests.sh net10.0
