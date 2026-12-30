@@ -12,6 +12,7 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
 {
     // Far enough that only a signal, or the clock the test moves, lets a read go.
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Spacing = TimeSpan.FromMilliseconds(500);
 
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly CancellationTokenSource _stop = new();
@@ -560,6 +561,90 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         await Reached(read);
     }
 
+    [Fact]
+    public async Task Doorbells_inside_the_least_time_between_reads_cause_one_read_at_its_end()
+    {
+        var (_, bell, reader) = await StartSpacedAsync();
+        var reads = _stream.Calls(Op.Read);
+        for (var i = 0; i < 10; i++)
+        {
+            Add($"{i}", "urn:other");
+            bell.Ring();
+        }
+
+        await HeldForAsync(Spacing);
+        _clock.Advance(Spacing - TimeSpan.FromMilliseconds(1));
+        _stream.Calls(Op.Read).Should().Be(reads, "the least time has not passed");
+        var idle = reader.NextIdleAsync();
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await idle;
+
+        _stream.Calls(Op.Read).Should().Be(reads + 1);
+        _stream.AcknowledgedCount.Should().Be(10, "the one read takes every entry");
+    }
+
+    [Fact]
+    public async Task The_least_time_counts_from_the_start_of_the_read_before()
+    {
+        var (_, bell, reader) = await StartSpacedAsync();
+        var slow = _stream.Hold(Op.Read);
+        var read = reader.ReadAsync();
+        await Reached(slow);
+        _clock.Advance(TimeSpan.FromMilliseconds(200));
+        slow.Release();
+        await read;
+
+        bell.Ring();
+
+        await HeldForAsync(Spacing - TimeSpan.FromMilliseconds(200));
+    }
+
+    [Fact]
+    public async Task A_full_batch_is_read_on_at_once_despite_the_least_time()
+    {
+        var (_, bell, reader) = await StartSpacedAsync();
+        _clock.Advance(Spacing);
+        var reads = _stream.Calls(Op.Read);
+        for (var i = 0; i < 150; i++)
+        {
+            Add($"{i}", "urn:other");
+        }
+
+        var idle = reader.NextIdleAsync();
+        bell.Ring();
+        await idle;
+
+        _stream.Calls(Op.Read).Should().Be(reads + 2, "the clock did not move after the full batch of 100");
+        _stream.AcknowledgedCount.Should().Be(150);
+    }
+
+    [Fact]
+    public async Task A_recovery_reads_at_once_though_a_doorbell_is_held()
+    {
+        var (_, bell, reader) = await StartSpacedAsync();
+        var reads = _stream.Calls(Op.Read);
+        bell.Ring();
+        await HeldForAsync(Spacing);
+
+        var idle = reader.NextIdleAsync();
+        _redis.OnConnectionRestored += Raise.Event<EventHandler>(_redis, EventArgs.Empty);
+        await idle;
+
+        _stream.Calls(Op.Read).Should().Be(reads + 1);
+    }
+
+    [Fact]
+    public async Task A_disposed_reader_ends_though_a_doorbell_is_held()
+    {
+        var (sut, bell, _) = await StartSpacedAsync();
+        bell.Ring();
+        await HeldForAsync(Spacing);
+
+        sut.Dispose();
+
+        await sut.FetchTask.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
     private static Task Reached(Held held) => held.Reached.WaitAsync(TestContext.Current.CancellationToken);
 
     /// <summary>Decodes a payload to an event with the payload as its id, from this node for <c>own</c>, from <c>urn:SELF</c> for <c>OWN</c>, and from another node otherwise.</summary>
@@ -634,8 +719,27 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         return (sut, waiter);
     }
 
+    /// <summary>A reader with a live doorbell and <see cref="Spacing"/> between two reads, waiting at the head after a read that began now.</summary>
+    private async Task<(RedisStreamSubjectWriter<ICacheEvent> Sut, SignalingFetchWaiter Bell, ObservedFetchWaiter Reader)> StartSpacedAsync()
+    {
+        var bell = new SignalingFetchWaiter(_context.PollInterval, FarPoll, _clock, minReadInterval: Spacing);
+        bell.SetNotifyLive(true);
+        var reader = new ObservedFetchWaiter(bell);
+        _disposables.Add(reader);
+        var sut = Create(reader);
+        _disposables.Add(sut);
+        await reader.ReadAsync();
+        (await WaitUntil(() => _stream.HasGroup)).Should().BeTrue();
+        await reader.ReadAsync();
+        await reader.ReadAsync();
+        return (sut, bell, reader);
+    }
+
+    /// <summary>Ends once the reader waits out the last <paramref name="left"/> of the least time.</summary>
+    private Task HeldForAsync(TimeSpan left) => _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(left));
+
     private RedisStreamSubjectWriter<ICacheEvent> Create(
-        ObservedWaiter? waiter = null,
+        IFetchWaiter? waiter = null,
         TimeSpan? pollInterval = null,
         IEventFormatterProxy<ICacheEvent>? formatter = null,
         ICachingTelemetryProvider? telemetry = null,
@@ -697,6 +801,8 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
 
         /// <summary>Completes when a wait longer than the poll has begun that was not yet awaited; fails if none begins in time.</summary>
         public Task LongWait() => _longWait.WaitAsync(TestContext.Current.CancellationToken);
+
+        public void ReadStarting() => inner.ReadStarting();
 
         public Task WaitAsync(CancellationToken cancellationToken) => inner.WaitAsync(cancellationToken);
 

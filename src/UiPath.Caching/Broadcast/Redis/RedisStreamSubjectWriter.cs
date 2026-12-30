@@ -321,6 +321,7 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
             return;
         }
 
+        _waiter.ReadStarting();
         var events = await ReadBatchAsync().ConfigureAwait(false);
         if (_readSkipped)
         {

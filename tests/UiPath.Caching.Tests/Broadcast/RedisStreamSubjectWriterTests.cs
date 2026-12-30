@@ -2931,6 +2931,10 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public int TimedWaits => Volatile.Read(ref _timedWaits);
 
+        public void ReadStarting()
+        {
+        }
+
         public Task WaitAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _plainWaits);
@@ -2980,6 +2984,10 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public int WaitsWithoutRead => Volatile.Read(ref _waitsWithoutRead);
 
+        public void ReadStarting()
+        {
+        }
+
         public Task WaitAsync(CancellationToken cancellationToken)
         {
             var read = reads();
@@ -3021,6 +3029,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         private int _held;
 
         public bool ObservesReads => inner.ObservesReads;
+
+        public void ReadStarting() => inner.ReadStarting();
 
         public Task WaitAsync(CancellationToken cancellationToken) => inner.WaitAsync(cancellationToken);
 

@@ -355,6 +355,7 @@ public class RedisStreamsTopicProviderTests : IAsyncLifetime
     {
         _redisStreamsTopicOptions = _fixture.Create<RedisStreamsTopicOptions>();
         _redisStreamsTopicOptions.NotifiedPollInterval = null;
+        _redisStreamsTopicOptions.MinReadInterval = null;
         _redisStreamsTopicOptions.Enabled = true;
         _redisStreamsTopicOptions.ConnectionMonitorEnabled = true;
         _fixture.Inject(Options.Create(_redisStreamsTopicOptions));

@@ -121,6 +121,10 @@ public sealed class ObservedFetchWaiterTests
 
         public bool ObservesReads => false;
 
+        public void ReadStarting()
+        {
+        }
+
         public Task WaitAsync(CancellationToken cancellationToken) => Wait();
 
         public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => Wait();

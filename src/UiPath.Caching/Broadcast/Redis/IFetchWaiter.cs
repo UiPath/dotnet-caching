@@ -5,6 +5,9 @@ internal interface IFetchWaiter : IDisposable
     /// <summary>Whether <see cref="ObserveRead"/> needs to know if a read found entries of other nodes.</summary>
     bool ObservesReads { get; }
 
+    /// <summary>Tells the waiter that a read of new entries is about to start; the least time between two reads counts from here.</summary>
+    void ReadStarting();
+
     /// <summary>Waits the poll interval out, or less when woken.</summary>
     Task WaitAsync(CancellationToken cancellationToken);
 

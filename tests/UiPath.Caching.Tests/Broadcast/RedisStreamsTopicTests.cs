@@ -1142,6 +1142,7 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         _fixture.Inject(_cancellationTokenSource.Token);
         _redisStreamsTopicOptions = _fixture.Create<RedisStreamsTopicOptions>();
         _redisStreamsTopicOptions.NotifiedPollInterval = null;
+        _redisStreamsTopicOptions.MinReadInterval = null;
         _redisStreamsTopicOptions.PollInterval = TimeSpan.FromHours(1);
         _redisStreamsTopicOptions.NotifyMinInterval = null;
         _fixture.Inject(_redisStreamsTopicOptions);
