@@ -1401,7 +1401,7 @@ public static partial class RouterServiceCollectionExtensions
             return null;
         }
 
-        return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination);
+        return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination, keyMove.Monitor.AwaitedBy);
     }
 
     private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions, string prefix)

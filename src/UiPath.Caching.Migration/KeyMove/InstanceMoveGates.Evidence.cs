@@ -195,7 +195,7 @@ internal static partial class InstanceMoveGates
         var group = current.Group;
         var state = current.State;
         if (current.Advertised.Any(node =>
-            (window.NeedsFlag && node.FlagOf(group) is not >= 3) || (!node.Acknowledges(group, state) && (window.Pending is null || !node.Acknowledges(group, window.Pending)))))
+            (window.NeedsFlag && node.FlagOf(group) is not >= 3) || (!node.Acknowledges(group, state) && !node.Follows(group, window.Pending))))
         {
             failures.Add(new GateFailure(DrainGate, $"{SideCapabilities.Label(role)}:missing_copy_flag_or_acknowledgement"));
         }

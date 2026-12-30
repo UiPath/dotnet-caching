@@ -584,7 +584,7 @@ internal static partial class InstanceMoveGates
         }
 
         if (!input.PlainWritesDrained || start.State is not { State: KeyMoveStates.Off, Durable: true, NPop: 0, HoldAuto.Length: 0, HoldOp.Length: 0 }
-            || start.Advertised.Any(node => !node.Acknowledges(start.Group, start.State) && (pending is null || !node.Acknowledges(start.Group, pending))))
+            || start.Advertised.Any(node => !node.Acknowledges(start.Group, start.State) && !node.Follows(start.Group, pending)))
         {
             failures.Add(new GateFailure(OffGate,"off_identity_or_plain_writes_unsettled"));
         }

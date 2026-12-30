@@ -22,6 +22,8 @@ internal sealed class AckCoordinator(GroupStateMonitor monitor, EpochGate gate, 
                 });
             }
 
+            // No switch of the gate: it holds no identity, so it admits no unit of a moving state.
+            monitor.UnderLatest(group, (latest, _) => latest.Acting is null && monitor.Await(group, id => gate.SettledBefore(group, id)));
             return false;
         }
 

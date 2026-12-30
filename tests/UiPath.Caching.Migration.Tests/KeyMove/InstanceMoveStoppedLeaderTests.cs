@@ -56,6 +56,134 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(GatedSteps))]
+    public async Task A_half_committed_step_completes_with_a_node_that_started_after_its_leader_stopped(string stage, bool noOrigin)
+    {
+        await using var fleet = await StartAsync(noOrigin);
+        var history = new InstanceMoveHistory();
+        var load = new InstanceMoveEndToEndTests.Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await BeforeAsync(fleet, stage, noOrigin);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException());
+        await fleet.StopLeaderAsync();
+
+        (await fleet.JoinAsync()).Monitor.KnowsNoState(InstanceMoveFleet.Group).Should().BeTrue();
+        await RefuseWritesAsync(fleet, node: 1);
+
+        (await fleet.AdvanceAsync(stage)).Id.Should().Be(stuck.Id, "the pending step completes, no other one replaces it");
+        await LoadAsync(load, stage);
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_half_committed_step_completes_when_every_node_is_new(string stage, bool noOrigin)
+    {
+        await using var fleet = await StartAsync(noOrigin);
+        var history = new InstanceMoveHistory();
+        var load = new InstanceMoveEndToEndTests.Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await BeforeAsync(fleet, stage, noOrigin);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException());
+        await fleet.StopLeaderAsync();
+
+        await fleet.RestartAllAsync();
+        await RefuseWritesAsync(fleet, node: 0);
+
+        (await fleet.AdvanceAsync(stage)).Id.Should().Be(stuck.Id, "the pending step completes, no other one replaces it");
+        await LoadAsync(load, stage);
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_move_whose_nodes_are_all_new_after_each_half_committed_step_reaches_its_end()
+    {
+        await using var fleet = await StartAsync(noOrigin: false);
+        var history = new InstanceMoveHistory();
+        var load = new InstanceMoveEndToEndTests.Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Stages(noOrigin: false))
+        {
+            await fleet.SetFlagAsync(flag);
+            if (stage != KeyMoveStates.Copied)
+            {
+                await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException());
+                await fleet.ReleaseLeaseAsync();
+                await fleet.RestartAllAsync();
+            }
+
+            await fleet.AdvanceAsync(stage);
+            await LoadAsync(load, stage);
+        }
+
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing, false)]
+    [InlineData(KeyMoveStates.Switching, true)]
+    [InlineData(KeyMoveStates.Copying, false)]
+    public async Task A_step_completed_by_new_nodes_with_the_flag_at_zero_then_goes_back(string stage, bool noOrigin)
+    {
+        await using var fleet = await StartAsync(noOrigin);
+        var history = new InstanceMoveHistory();
+        var load = new InstanceMoveEndToEndTests.Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await BeforeAsync(fleet, stage, noOrigin);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException());
+        await fleet.StopLeaderAsync();
+        await fleet.RestartAllAsync();
+
+        await fleet.SetFlagAsync(Lowered);
+        (await fleet.AdvanceAsync(stage)).Id.Should().Be(stuck.Id);
+        await LoadAsync(load, stage);
+
+        await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 60);
+        await load.StageAsync("back at " + KeyMoveStates.Off);
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_half_committed_step_waits_for_the_work_a_new_node_began_before_it_read_the_step(string stage, bool noOrigin)
+    {
+        await using var fleet = await StartAsync(noOrigin);
+        await BeforeAsync(fleet, stage, noOrigin);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException());
+        await fleet.StopLeaderAsync();
+
+        // The node starts without the record, so its unit is older than its first read of the step.
+        var held = await fleet.CopyStateAsync();
+        await fleet.DropStateAsync();
+        var joined = await fleet.JoinAsync();
+        var unit = joined.Gate.EnterIdle(InstanceMoveFleet.Group);
+        await fleet.RestoreStateAsync(held);
+
+        await PassAsync(fleet);
+        (await fleet.StateAsync()).Should().Match<StateRecord>(state => state.Id == stuck.Id && !state.Durable, "a plain write may still be under way");
+
+        unit.Dispose();
+        (await fleet.AdvanceAsync(stage)).Id.Should().Be(stuck.Id);
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_step_that_stopped_before_its_commit_marker_waits_for_a_node_that_started_since(string stage, bool noOrigin)
+    {
+        await using var fleet = await StartAsync(noOrigin);
+        await BeforeAsync(fleet, stage, noOrigin);
+        var stuck = await fleet.CutCommitAsync(stage, () => throw new InstanceMoveFleet.LeaderStoppedException(), beforeMarker: true);
+        await fleet.StopLeaderAsync();
+        await fleet.JoinAsync();
+
+        await PassAsync(fleet);
+
+        (await fleet.StateAsync()).Should().Match<StateRecord>(state => state.Id == stuck.Id && !state.Durable && !state.HasBegunCommit);
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
     public async Task The_same_leader_completes_the_step_whose_approval_ran_out_half_committed(string stage, bool noOrigin)
     {
         await using var fleet = await StartAsync(noOrigin);
@@ -163,6 +291,23 @@ public sealed class InstanceMoveStoppedLeaderTests(TwoServerFixture fixture)
     // Switching holds the writes of a no-origin cache.
     private static Task LoadAsync(InstanceMoveEndToEndTests.Load load, string stage) =>
         stage == KeyMoveStates.Switching ? Task.CompletedTask : load.StageAsync(stage);
+
+    // The group stays closed until the step completes: nothing a new node writes gets past the servers in between.
+    private static async Task RefuseWritesAsync(InstanceMoveFleet fleet, int node)
+    {
+        await fleet.ApplyAsync();
+        var write = await fleet.Cache(node).SetAsync("items:closed", new Item("refused"), TestContext.Current.CancellationToken);
+        write.Should().BeFalse();
+    }
+
+    private static async Task PassAsync(InstanceMoveFleet fleet)
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            fleet.Clock.Advance(StepPause);
+            await fleet.StepAsync();
+        }
+    }
 
     private static async Task BeforeAsync(InstanceMoveFleet fleet, string stage, bool noOrigin)
     {

@@ -67,6 +67,122 @@ public sealed partial class InstanceMoveGateTests
         decision.Failures.Should().NotBeEmpty();
     }
 
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_step_past_its_commit_marker_completes_with_a_node_that_read_no_durable_state(string step)
+    {
+        var stuck = await StuckStep.CreateAsync(step, StageFlagOf(step));
+        await stuck.StartNodeAsync(stuck.Marked);
+
+        var decision = await stuck.RecheckAsync(committed: true);
+
+        decision.Failures.Should().BeEmpty();
+        decision.Approval!.Matches(Group, stuck.Pending).Should().BeTrue();
+        (await stuck.RecheckAsync(committed: false)).Approval.Should().BeNull("the record of the gate has no marker, so no node may stand in for an acknowledgement");
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_step_past_its_commit_marker_waits_for_a_new_node_that_awaits_another_identity(string step)
+    {
+        var stuck = await StuckStep.CreateAsync(step, StageFlagOf(step));
+        var otherId = stuck.Pending with { Id = "other" };
+        await stuck.StartNodeAsync(otherId.With((StateFields.CommitBegun, otherId.Id)));
+        (await stuck.RecheckAsync(committed: true)).Approval.Should().BeNull();
+
+        var otherEpoch = stuck.Marked with { Ep = stuck.Pending.Ep + 1 };
+        await stuck.StartNodeAsync(otherEpoch);
+        (await stuck.RecheckAsync(committed: true)).Approval.Should().BeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(GatedSteps))]
+    public async Task A_step_past_its_commit_marker_waits_for_the_plain_work_of_a_new_node(string step)
+    {
+        var stuck = await StuckStep.CreateAsync(step, StageFlagOf(step));
+        var gate = new EpochGate();
+        var unit = gate.EnterIdle(Group);
+        var node = await stuck.StartNodeAsync(stuck.Marked, gate);
+        (await stuck.RecheckAsync(committed: true)).Approval.Should().BeNull();
+
+        unit.Dispose();
+        await node.ReadHalfCommittedAsync(stuck.Marked);
+
+        (await stuck.RecheckAsync(committed: true)).Failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_new_node_awaits_a_step_out_of_off_while_its_own_reads_go_on()
+    {
+        var pending = MarkedPending("X1");
+        var gate = new EpochGate();
+        var node = new Node("n1", new ManualTimeProvider(), instanceMove: true, gate: gate);
+        var older = gate.EnterIdle(Group);
+        await node.ReadHalfCommittedAsync(pending);
+        node.Advert().Follows(Group, pending).Should().BeFalse();
+        older.Dispose();
+
+        using var read = InstanceAdmission.EnterRead(gate, node.Monitor.FollowedState, Group);
+        await node.ReadHalfCommittedAsync(pending);
+
+        read.Should().NotBeNull();
+        node.Advert().Follows(Group, pending).Should().BeTrue();
+        InstanceAdmission.Enter(gate, node.Monitor.FollowedState, Group).Should().BeNull("no write runs under a state that is not durable");
+    }
+
+    [Fact]
+    public async Task A_new_node_that_awaits_a_step_takes_no_plain_work_after_both_records_are_lost()
+    {
+        var node = new Node("n1", new ManualTimeProvider(), instanceMove: true);
+        await node.ReadHalfCommittedAsync(null);
+        node.Monitor.FollowedState(Group)!.State.Should().Be(KeyMoveStates.Off, "nothing says that the group moves");
+        var pending = MarkedPending("X3o");
+        await node.ReadHalfCommittedAsync(pending);
+        node.Advert().Follows(Group, pending).Should().BeTrue();
+
+        await node.ReadHalfCommittedAsync(null);
+
+        node.Monitor.FollowedState(Group).Should().BeNull();
+        node.Advert().Follows(Group, pending).Should().BeFalse();
+        node.Advert().KnowsNoState(Group).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_new_node_gives_its_acknowledgement_once_the_awaited_state_is_durable()
+    {
+        var pending = MarkedPending("X3o");
+        var node = new Node("n1", new ManualTimeProvider(), instanceMove: true);
+        await node.ReadHalfCommittedAsync(pending);
+        node.Advert().Acknowledges(Group, pending).Should().BeFalse();
+        node.Advert().KnowsNoState(Group).Should().BeTrue();
+
+        await node.AcknowledgeAsync(pending with { Durable = true });
+
+        node.Advert().Acknowledges(Group, pending).Should().BeTrue();
+        node.Advert().Has(NodeAdvert.AwaitsCommit(Group, pending)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("no_marker")]
+    [InlineData("control_conflict")]
+    [InlineData("off")]
+    [InlineData("key_move")]
+    public async Task A_new_node_awaits_no_other_pending_record(string reason)
+    {
+        var marked = MarkedPending("X3o");
+        var pending = reason switch
+        {
+            "no_marker" => marked.With((StateFields.CommitBegun, string.Empty)),
+            "off" => marked with { State = KeyMoveStates.Off },
+            _ => marked,
+        };
+        var node = new Node("n1", new ManualTimeProvider(), instanceMove: reason != "key_move");
+
+        await node.ReadHalfCommittedAsync(pending, sampleId: reason == "control_conflict" ? "other" : null);
+
+        node.Advert().Has(NodeAdvert.AwaitsCommit(Group, pending)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_node_of_a_key_move_still_withdraws_its_acknowledgement_on_a_commit_mismatch()
     {
@@ -136,18 +252,26 @@ public sealed partial class InstanceMoveGateTests
         return (prior, TwoServerKit.Target(prior, to) with { NPop = population });
     }
 
+    private static StateRecord MarkedPending(string step)
+    {
+        var (prior, target) = TransitionOf(step);
+        var pending = ToPending(prior, target);
+        return pending.With((StateFields.CommitBegun, pending.Id));
+    }
+
     /// <summary>A node of the group with its own monitor, gate, flag poll and advert tokens.</summary>
     private sealed class Node
     {
         private readonly FakeStateReader _reader = new();
-        private readonly EpochGate _gate = new();
+        private readonly EpochGate _gate;
         private readonly GroupRegistration _registration;
         private readonly StageFlagPoller _flags;
         private readonly AckCoordinator _acks;
         private readonly string _name;
 
-        public Node(string name, TimeProvider time, bool instanceMove, int flag = 3)
+        public Node(string name, TimeProvider time, bool instanceMove, int flag = 3, EpochGate? gate = null)
         {
+            _gate = gate ?? new EpochGate();
             _name = name;
             _registration = new GroupRegistration(Group, false, true, InstanceMove: instanceMove);
             Monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), time);
@@ -191,7 +315,7 @@ public sealed partial class InstanceMoveGateTests
             }
 
             new KeyMoveAdvertTokens([_registration], _ => ["a"], _flags, Monitor, _gate, Monitor).AddTo(tokens, _ => true);
-            new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly: !LibraryNotRemoved, IndependentSlots: true), [Group], Monitor.RulesFor, _ => true).AddTo(tokens);
+            new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly: !LibraryNotRemoved, IndependentSlots: true), [Group], Monitor.RulesFor, _ => true, Monitor.AwaitedBy).AddTo(tokens);
             if (Bypasses)
             {
                 tokens.Add(NodeAdvert.Bypass);
@@ -225,7 +349,6 @@ public sealed partial class InstanceMoveGateTests
             _nodes = nodes;
             _input = input with
             {
-                ReadPlainWritesDrained = _ => Task.FromResult(InstanceGateInputs.Acknowledged(Adverts(), Group, pending, ConfirmedClose.AdvertFresh)),
                 Source = input.Source with { ReadView = (_, _) => View(null) },
                 Destination = input.Destination with { ReadView = (_, _) => View(pending), ReadState = (group, _) => Task.FromResult(group == Group ? pending : null) },
             };
@@ -234,6 +357,9 @@ public sealed partial class InstanceMoveGateTests
         public StateRecord Prior { get; }
 
         public StateRecord Pending { get; }
+
+        /// <summary>The pending state as the server holds it past the commit marker.</summary>
+        public StateRecord Marked => Pending.With((StateFields.CommitBegun, Pending.Id));
 
         public static async Task<StuckStep> CreateAsync(string step, int flag)
         {
@@ -254,6 +380,14 @@ public sealed partial class InstanceMoveGateTests
             }
 
             return new StuckStep(prior, pending, step == "X1" ? input : WithOwnClaims(input), flag, nodes);
+        }
+
+        /// <summary>Puts a new node in the place of the second one; <paramref name="read"/> is the first record it reads.</summary>
+        public async Task<Node> StartNodeAsync(StateRecord read, EpochGate? gate = null)
+        {
+            _nodes = [_nodes[0], new Node("n2", _input.Time, true, _flag, gate)];
+            await _nodes[1].ReadHalfCommittedAsync(read);
+            return _nodes[1];
         }
 
         public async Task BreakAsync(string fault)
@@ -289,8 +423,13 @@ public sealed partial class InstanceMoveGateTests
         {
             var adverts = Adverts();
             var fresh = adverts.Where(advert => advert.Age <= ConfirmedClose.AdvertFresh).ToArray();
-            var input = _input with { Start = _input.Start with { Advertised = adverts, Fresh = fresh } };
-            return RecoverAsync(input, committed ? Pending.With((StateFields.CommitBegun, Pending.Id)) : Pending, ConfirmedClose);
+            var stored = committed ? Marked : Pending;
+            var input = _input with
+            {
+                Start = _input.Start with { Advertised = adverts, Fresh = fresh },
+                ReadPlainWritesDrained = _ => Task.FromResult(InstanceGateInputs.Acknowledged(Adverts(), Group, stored, ConfirmedClose.AdvertFresh)),
+            };
+            return RecoverAsync(input, stored, ConfirmedClose);
         }
 
         private NodeAdvert[] Adverts() => [.. _nodes.Select(node => node.Advert())];

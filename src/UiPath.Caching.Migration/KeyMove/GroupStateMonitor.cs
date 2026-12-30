@@ -166,6 +166,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     public bool Acknowledge(string group, long ep, string id) =>
         _groups.TryGetValue(group, out var tracker) && tracker.Acknowledge(ep, id);
 
+    /// <inheritdoc cref="GroupTracker.Await"/>
+    public bool Await(string group, Func<string, bool> settled) => _groups.TryGetValue(group, out var tracker) && tracker.Await(settled);
+
+    /// <inheritdoc cref="GroupTracker.Awaited"/>
+    public StateRecord? AwaitedBy(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Awaited : null;
+
     public bool KnowsNoState(string group) => _groups.TryGetValue(group, out var tracker) && tracker.KnowsNoState;
 
     public AckedIdentity? AckedFor(string group)

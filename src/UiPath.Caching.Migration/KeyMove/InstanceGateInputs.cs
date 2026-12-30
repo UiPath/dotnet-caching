@@ -74,7 +74,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     public void ForgetViews(string group) => _views.Forget(group);
 
     // No plain write of the state is in flight once every node is fresh and acknowledges it, or, while it is pending, its committed predecessor:
-    // a node acknowledges only a durable identity, and only after the writes of older identities drained.
+    // a node acknowledges only a durable identity, and only after the writes of older identities drained. A node that awaits the pending one drained its plain writes too.
     internal static bool Acknowledged(IReadOnlyList<NodeAdvert> advertised, string group, StateRecord? state, TimeSpan fresh)
     {
         if (state is null || advertised.Count == 0)
@@ -84,7 +84,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
 
         var prior = state.Durable ? null : InstanceGateApproval.PreviousState(state);
         return advertised.All(advert => advert.Age >= TimeSpan.Zero && advert.Age <= fresh &&
-            (advert.Acknowledges(group, state) || (prior is not null && advert.Acknowledges(group, prior))));
+            (advert.Follows(group, state) || (prior is not null && advert.Acknowledges(group, prior))));
     }
 
     /// <summary>The start failure for the first allowed key, source list first, that a cache could own or scan or that is a library name, then for the first such key prefix; null when there is none.</summary>

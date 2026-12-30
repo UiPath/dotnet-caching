@@ -473,8 +473,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
-    /// <summary>Steps the leader until the control records of a new transition are committed and its state is not, and runs <paramref name="cut"/> there, inside the step.</summary>
-    public async Task<StateRecord> CutCommitAsync(string target, Action cut, int steps = 30)
+    /// <summary>Steps the leader until the control records of a new transition are committed and its state is not, or until its state is pending with no commit marker, and runs <paramref name="cut"/> there, inside the step.</summary>
+    public async Task<StateRecord> CutCommitAsync(string target, Action cut, int steps = 30, bool beforeMarker = false)
     {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
@@ -486,7 +486,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         void Look()
         {
-            if (!Leading.Value || HalfCommitted() is not { } found)
+            if (!Leading.Value || (beforeMarker ? Unmarked() : HalfCommitted()) is not { } found)
             {
                 Clock.BeforeNextRead(Look);
                 return;
@@ -502,6 +502,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             var state = StateRecord.Parse(dst.GetDatabase().HashGetAll(stateKey));
             return state is { Durable: false } && state.State == target && Committed(dst, destination, state) && Committed(src, source, state) ? state : null;
         }
+
+        StateRecord? Unmarked() =>
+            StateRecord.Parse(dst.GetDatabase().HashGetAll(stateKey)) is { Durable: false, HasBegunCommit: false } state && state.State == target ? state : null;
 
         static bool Committed(ConnectionMultiplexer mux, RedisKey control, StateRecord state) =>
             mux.GetDatabase().HashGet(control, [StateFields.Id, StateFields.Durable]) is [var id, var durable] && id == state.Id && durable == "1";
@@ -541,6 +544,35 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await ClearNodeListAsync(TwoServerFixture.Src!);
         await ClearNodeListAsync(TwoServerFixture.Dst!);
         await ApplyAsync();
+    }
+
+    /// <summary>Starts one node more, second in the list, so the load of a test uses it.</summary>
+    public async Task<KeyMoveNode> JoinAsync()
+    {
+        var node = await StartNodeAsync("j" + _nodes.Count);
+        _nodes.Insert(1, node);
+        _providers.Insert(1, _providers[^1]);
+        _providers.RemoveAt(_providers.Count - 1);
+        return node.KeyMove!;
+    }
+
+    /// <summary>Stops every node and starts as many new ones, which know nothing of the group; the entries of the old ones are gone.</summary>
+    public async Task RestartAllAsync()
+    {
+        var count = _nodes.Count;
+        foreach (var provider in _providers)
+        {
+            await provider.DisposeAsync();
+        }
+
+        _providers.Clear();
+        _nodes.Clear();
+        await ClearNodeListAsync(TwoServerFixture.Src!);
+        await ClearNodeListAsync(TwoServerFixture.Dst!);
+        for (var i = 0; i < count; i++)
+        {
+            _nodes.Add(await StartNodeAsync("a" + i));
+        }
     }
 
     /// <summary>Steps the move until the group is durable in <paramref name="target"/>, moving the clock past the waits between steps.</summary>
