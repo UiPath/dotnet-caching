@@ -61,7 +61,7 @@ internal sealed partial class KeyMoveNode
         }
 
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
-        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf, records: new InstanceAllowedKeyRecords(parts.Placement));
+        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf, records: new InstanceAllowedKeyRecords(parts.Placement)) { Report = Alert };
         var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf, allowedKeys: AllowedKeysBeforeStart);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }

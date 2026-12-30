@@ -34,7 +34,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         _dstData = new KeyMoveData(effects.Database(RecordSide.Dst), parts.EffectScripts.Dst, placement.Names(RecordSide.Dst), () => changes.DestinationCurrent, () => effects.Dst.IsConnected);
         Witness = parts.Reads;
         Breaker = parts.Breaker;
-        Writer = new InstanceWriter(parts.Effects, parts.Breaker, InstanceWriter.FenceLife, parts.Wait);
+        Writer = new InstanceWriter(parts.Effects, parts.Breaker, InstanceWriter.FenceLife, parts.Wait, node.Setup.Alert);
         Fences = new InstanceFenceClock(time, node.Setup.State.TransitionWait);
         Promotion = new InstancePromotionOptions(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax, changes);
         NodeParts = parts.Node;

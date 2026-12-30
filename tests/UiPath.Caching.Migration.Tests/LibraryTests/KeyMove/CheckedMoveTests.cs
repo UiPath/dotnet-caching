@@ -575,6 +575,70 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Release_clears_the_operator_hold_and_never_the_hold_of_a_broken_contract(bool useScripts, bool operatorHold)
+    {
+        await using var env = await MoveTestEnvironment.CreateAsync(fixture, useScripts);
+        var names = new MoveKeyNames(string.Empty, env.KeyPrefix, false);
+        var state = names.State("group");
+        var store = new StateStore(env.Db, names, env.Scripts, null!, new ManualTimeProvider(fixture.TimeOrigin));
+        var commands = new StageCommands(store, env.Scripts, names);
+        await env.Db.HashSetAsync(state, StateFields.State, KeyMoveStates.Copying);
+        try
+        {
+            if (operatorHold)
+            {
+                await commands.HoldAsync("group", "investigating");
+            }
+
+            await store.HoldBrokenContractAsync("group", "contract_broken:source", "first", "a:key");
+
+            var released = await commands.ReleaseHoldAsync("group", TestContext.Current.CancellationToken);
+            var resumed = await commands.ResumeAsync("group", TestContext.Current.CancellationToken);
+
+            released.Resumed.Should().BeTrue();
+            released.PendingKeys.Should().BeEmpty();
+            released.Detail.Should().BeNull();
+            (await env.Db.HashExistsAsync(state, StateFields.HoldOp)).Should().BeFalse();
+            (await env.Db.HashGetAsync(state, StateFields.HoldAuto)).Should().Be((RedisValue)"contract_broken:source");
+            (await env.Db.HashGetAsync(state, StateFields.ContractPendingPrefix + "first")).Should().Be((RedisValue)"a:key");
+            resumed.Resumed.Should().BeFalse("the pending key still blocks Resume");
+        }
+        finally
+        {
+            await env.Db.KeyDeleteAsync(state);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Release_keeps_the_operator_hold_until_a_recovery_is_published(bool useScripts)
+    {
+        await using var env = await MoveTestEnvironment.CreateAsync(fixture, useScripts);
+        var names = new MoveKeyNames(string.Empty, env.KeyPrefix, false);
+        var state = names.State("group");
+        var store = new StateStore(env.Db, names, env.Scripts, null!, new ManualTimeProvider(fixture.TimeOrigin));
+        var commands = new StageCommands(store, env.Scripts, names);
+        await env.Db.HashSetAsync(state, [new(StateFields.Id, "id"), new(StateFields.RecoveryHoldIdentity, "id"), new(StateFields.HoldOp, "reassert")]);
+        try
+        {
+            var released = await commands.ReleaseHoldAsync("group", TestContext.Current.CancellationToken);
+
+            released.Resumed.Should().BeFalse();
+            released.Detail.Should().Contain("recovery");
+            (await env.Db.HashGetAsync(state, StateFields.HoldOp)).Should().Be((RedisValue)"reassert");
+        }
+        finally
+        {
+            await env.Db.KeyDeleteAsync(state);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Resume_reports_a_journal_outage_with_or_without_known_pending_keys(bool hasPendingKey)

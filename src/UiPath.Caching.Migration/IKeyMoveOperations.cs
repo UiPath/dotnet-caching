@@ -48,7 +48,7 @@ public interface IKeyMoveOperations
     /// <exception cref="InvalidOperationException">The router's library has not started.</exception>
     Task<KeyMoveRebuildResult> RebuildStateAsync(string group, string confirm, string operatorId, string reason, CancellationToken cancellationToken = default);
 
-    /// <summary>Holds the group at its stage until <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>
+    /// <summary>Holds the group at its stage until <see cref="ReleaseHoldAsync"/> or <see cref="ResumeAsync"/>; a step back to the in-place keys still runs.</summary>
     /// <param name="reason">Why, as it appears in the status and the alerts.</param>
     /// <returns>False when the group has no state.</returns>
     Task<bool> HoldAsync(string group, string reason, CancellationToken cancellationToken = default);
@@ -56,6 +56,11 @@ public interface IKeyMoveOperations
     /// <summary>Clears the operator's hold and a hold the move set itself.</summary>
     /// <returns>Whether the holds cleared and the keys still awaiting reconciliation.</returns>
     Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default);
+
+    /// <summary>Clears only the operator's hold and leaves a hold the move set itself, such as one for a broken contract.</summary>
+    /// <remarks>The operator's hold is the one of <see cref="HoldAsync"/>. A rebuild or a recovery of the state, or a claim conflict, writes its hold in the same place, so this call clears that one too.</remarks>
+    /// <returns>Whether the operator's hold is clear, also when none was set; false when the group has no state or its recovery is not published yet. The group can still be held by the move: see <see cref="KeyMoveStatus.AutomaticHold"/>.</returns>
+    Task<ContractResumeResult> ReleaseHoldAsync(string group, CancellationToken cancellationToken = default);
 
     /// <summary>Stores an exception approval for the group’s current state identity.</summary>
     /// <param name="kind">One of <see cref="KeyMoveApprovalKinds"/>.</param>

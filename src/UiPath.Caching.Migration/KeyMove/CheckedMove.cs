@@ -9,6 +9,9 @@ internal sealed class CheckedMove(
     TimeProvider? time = null,
     long tokenLifetime = MoveScripts.DefaultCheckedTokenLifetime)
 {
+    /// <summary>The alert of a lost contract, which a write of an instance move raises too.</summary>
+    internal const string ContractBrokenAlert = "move_contract_broken";
+
     public async Task<CheckedMoveOutcome> ApplyAsync(
         string group,
         CheckedMoveKeys keys,
@@ -136,7 +139,7 @@ internal sealed class CheckedMove(
                 detail += $" Pending key '{key}'.";
             }
 
-            alert(new KeyMoveAlert(group, "move_contract_broken", detail));
+            alert(new KeyMoveAlert(group, ContractBrokenAlert, detail));
         }
     }
 }

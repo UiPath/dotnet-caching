@@ -12,6 +12,10 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     public Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default) =>
         store.ResumeAsync(group, [HoldKind.Operator, HoldKind.Automatic], cancellationToken);
 
+    /// <summary>Clears the operator hold only; the automatic hold, where a broken contract is kept, stays.</summary>
+    public Task<ContractResumeResult> ReleaseHoldAsync(string group, CancellationToken cancellationToken = default) =>
+        store.ResumeAsync(group, [HoldKind.Operator], cancellationToken);
+
     /// <summary>Stores an exception consent for the current state identity.</summary>
     public async Task<ApproveResult> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken)
     {

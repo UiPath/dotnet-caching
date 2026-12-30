@@ -81,6 +81,9 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     public Task<ContractResumeResult> ResumeAsync(string group, CancellationToken cancellationToken = default) =>
         Runtime().Commands.ResumeAsync(Registered(group), cancellationToken).WaitAsync(cancellationToken);
 
+    public Task<ContractResumeResult> ReleaseHoldAsync(string group, CancellationToken cancellationToken = default) =>
+        Runtime().Commands.ReleaseHoldAsync(Registered(group), cancellationToken).WaitAsync(cancellationToken);
+
     public async Task<KeyMoveApproval> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken = default)
     {
         var method = kind switch

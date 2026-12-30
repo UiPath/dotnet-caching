@@ -725,6 +725,10 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         report.Caches["items"].SizeBuckets.Should().HaveCount(KeyMoveDryRunCache.SizeBucketLimits.Count + 1).And.Contain(1);
         (await operations.RunDryRunAsync(Group, reverse: true, Ct)).Caches.Should().NotContainKey("items", "no standard key is there to count");
         var stateKey = $"{Library}mg:{{{Group}}}:state";
+        await Db.HashSetAsync(stateKey, StateFields.HoldAuto, "canary");
+        (await operations.ReleaseHoldAsync(Group, Ct)).Resumed.Should().BeTrue();
+        (await operations.GetStatusAsync(Group, Ct)).Should().Match<KeyMoveStatus>(s => s.OperatorHold == null && s.AutomaticHold == "canary");
+        (await operations.HoldAsync(Group, "maintenance", Ct)).Should().BeTrue();
         await Db.HashSetAsync(stateKey, StateFields.ContractPendingPrefix + "attempt", "affected:key");
         var blocked = await operations.ResumeAsync(Group, Ct);
         blocked.Resumed.Should().BeFalse();

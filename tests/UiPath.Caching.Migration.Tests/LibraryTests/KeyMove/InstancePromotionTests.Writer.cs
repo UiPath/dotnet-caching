@@ -191,8 +191,8 @@ public sealed partial class InstancePromotionTests
 
     // A writer with a replica wait that returns at once, so durable no-origin caches are admitted; a test that needs none passes noWait.
     private static InstanceWriter Writer(
-        TwoServerKit kit, IDatabase? src = null, IDatabase? dst = null, InstanceSourceBreaker? breaker = null, Action<string, string, RecordSide>? report = null, bool noWait = false) =>
-        new(Witness(kit, src, dst, report), breaker ?? Breaker(kit), TimeSpan.FromHours(1), noWait ? null : new ReplicaWaitHook((_, _, _) => Task.FromResult(true)));
+        TwoServerKit kit, IDatabase? src = null, IDatabase? dst = null, InstanceSourceBreaker? breaker = null, Action<string, string, RecordSide>? report = null, bool noWait = false, Action<KeyMoveAlert>? alert = null) =>
+        new(Witness(kit, src, dst, report), breaker ?? Breaker(kit), TimeSpan.FromHours(1), noWait ? null : new ReplicaWaitHook((_, _, _) => Task.FromResult(true)), alert);
 
     private static InstanceSourceBreaker Breaker(TwoServerKit kit, int failures = 20) =>
         new(new InstanceSourceBreakerOptions { SrcDownBreaker = failures }, kit.Time, _ => Task.CompletedTask);
