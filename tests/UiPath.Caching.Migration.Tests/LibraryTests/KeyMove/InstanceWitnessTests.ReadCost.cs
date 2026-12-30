@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -57,6 +58,39 @@ public sealed partial class InstanceWitnessTests
         (await CountingReader(kit, scripts: false, samples).ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"d");
         samples.Take(2).Should().AllBe(SummarySample);
         samples.Skip(2).Should().Equal(FullSample, FullSample);
+    }
+
+    [Fact]
+    public async Task A_read_of_equal_evidence_is_one_script_call_on_each_server()
+    {
+        const int Reads = 3;
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "calls";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Src, RedisValue.Null, "s")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Dst, RedisValue.Null, "d")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+
+        // The first read loads the script.
+        (await witness.ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"d");
+        var (src, dst) = (await ScriptCallsAsync(kit.RawSrc), await ScriptCallsAsync(kit.RawDst));
+
+        for (var read = 0; read < Reads; read++)
+        {
+            (await witness.ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"d");
+        }
+
+        ((await ScriptCallsAsync(kit.RawSrc)) - src).Should().Be(Reads);
+        ((await ScriptCallsAsync(kit.RawDst)) - dst).Should().Be(Reads);
+    }
+
+    // The tests of this collection run one at a time, so the counts of a server are the running test's own.
+    private static async Task<long> ScriptCallsAsync(IDatabase database)
+    {
+        const string Entry = "cmdstat_evalsha:calls=";
+        var stats = (string)(await database.ExecuteAsync("INFO", "commandstats"))!;
+        var line = stats.Split('\n').FirstOrDefault(line => line.StartsWith(Entry, StringComparison.Ordinal));
+        return line is null ? 0 : long.Parse(line[Entry.Length..].Split(',')[0], CultureInfo.InvariantCulture);
     }
 
     private static InstanceWitness CountingReader(TwoServerKit kit, bool scripts, ConcurrentQueue<string> samples) =>

@@ -8,14 +8,20 @@ internal sealed partial class MoveScripts
     /// <summary>A watched write that aborted while every condition held: a watched key changed under it, so its result is unknown. Never a script reply.</summary>
     internal const long WatchAborted = long.MinValue + 1;
 
+    // A summary is one flat list, as nested arrays cost the server time: the checkpoint sets come last, after the size of the first one.
+    // A digest field that is missing is false, which keeps its place in the list as a null.
     internal const string SampleWitnessScript = InstanceHashBlob.Lua + """
         local identity = redis.call('HGET', KEYS[1], 'id')
         if identity ~= ARGV[1] then return false end
         local value = false
         if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) elseif ARGV[2] == 'h' then value = hash_blob(KEYS[2]) end
-        local checkpoints = {redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])}
-        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), checkpoints[1], checkpoints[2]} end
-        return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
+        local tokens, peers = redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])
+        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), tokens, peers} end
+        local token_digest, peer_digest = redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's')
+        local summary = {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), token_digest[1], token_digest[2], peer_digest[1], peer_digest[2], #tokens}
+        for i = 1, #tokens do summary[#summary + 1] = tokens[i] end
+        for i = 1, #peers do summary[#summary + 1] = peers[i] end
+        return summary
         """;
 
     // A set's digest holds its size and the sum of a 40-bit hash per member, so two sets of equal size and sum are equal for a read's purposes.
@@ -224,7 +230,7 @@ internal sealed partial class MoveScripts
 
         return full
             ? new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], ReadWitnessSets(parts, 2), ReadWitnessSets(parts, 4))
-            : new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], default, ReadWitnessSets(parts, 6), ReadWitnessSummary(parts));
+            : new WitnessSample((RedisValue)parts[0], (RedisValue)parts[1], default, ReadSummaryCheckpoints(parts), ReadWitnessSummary(parts));
     }
 
     internal async Task<bool> WriteWitnessAsync(RedisKey control, RedisKey witnesses, string id, RedisValue[] tokens, WitnessIndex? index = null) =>
@@ -475,7 +481,35 @@ internal sealed partial class MoveScripts
     private static WitnessDigest ParseDigest(RedisValue[]? fields) => fields is [var count, var sum] ? WitnessDigest.Parse(count, sum) : default;
 
     private static WitnessSummary ReadWitnessSummary(RedisResult[] parts) =>
-        new((long)parts[2], ParseDigest((RedisValue[]?)parts[4]), (long)parts[3], ParseDigest((RedisValue[]?)parts[5]));
+        new(
+            (long)parts[2],
+            WitnessDigest.Parse((RedisValue)parts[4], (RedisValue)parts[5]),
+            (long)parts[3],
+            WitnessDigest.Parse((RedisValue)parts[6], (RedisValue)parts[7]));
+
+    private static WitnessSets ReadSummaryCheckpoints(RedisResult[] parts)
+    {
+        const int CountAt = 8;
+        var members = parts.AsSpan(CountAt + 1);
+        var tokens = (int)parts[CountAt];
+        return new WitnessSets(ReadMembers(members[..tokens]), ReadMembers(members[tokens..]));
+    }
+
+    private static RedisValue[] ReadMembers(ReadOnlySpan<RedisResult> parts)
+    {
+        if (parts.IsEmpty)
+        {
+            return [];
+        }
+
+        var members = new RedisValue[parts.Length];
+        for (var i = 0; i < members.Length; i++)
+        {
+            members[i] = (RedisValue)parts[i];
+        }
+
+        return members;
+    }
 
     // The proven token joins its set in the transaction that checks the identity and the token, so a key that changed or went away gets no proven set.
     private static string DataLetter(WitnessData data) => data switch
