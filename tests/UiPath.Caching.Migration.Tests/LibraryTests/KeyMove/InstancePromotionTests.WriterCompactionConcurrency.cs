@@ -8,7 +8,6 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 // Compaction beside other writers, reads, promotions and repairs. The retire is two steps, so a sampler that holds an older sample must never report a retired token as a rollback.
 public sealed partial class InstancePromotionTests
 {
-    private const string SampleStep = "local checkpoints = {";
     private const string RetireStep = "local marker = KEYS[5] and redis.call('GET', KEYS[5])";
 
     // Source calls of a compacting origin-backed write on the script path: 1 the source delete, 2 its CHK, 3 WIT of the destination token, 4 the retire of the
@@ -437,7 +436,7 @@ public sealed partial class InstancePromotionTests
         var fired = 0;
         return InterceptingProxy.Wrap(database, (method, args) =>
             method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags] &&
-            script.Contains(SampleStep, StringComparison.Ordinal) && values[2] == "1" && Interlocked.Exchange(ref fired, 1) == 0
+            script == MoveScripts.SampleWitnessScript && values[2] == "1" && Interlocked.Exchange(ref fired, 1) == 0
                 ? RunAsync(script, keys, values, flags)
                 : InterceptingProxy.Proceed);
 
