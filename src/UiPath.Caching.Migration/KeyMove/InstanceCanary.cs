@@ -62,7 +62,7 @@ internal sealed class InstanceCanary(
         if (found > 0 && (!_told.TryGetValue(group, out var told) || time.GetElapsedTime(told) >= StageDriver.DirectAlertEvery))
         {
             _told[group] = time.GetTimestamp();
-            Report?.Invoke(group, KeysFoundAlert, $"{SideCapabilities.Label(RecordSide.Src)}: {found} keys were written after the copy");
+            Report?.Invoke(group, KeysFoundAlert, $"{SideCapabilities.Label(RecordSide.Src)}: up to {found} keys were written after the copy");
         }
 
         return evidence;

@@ -472,7 +472,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
             await node.ReadCanary(kit.Group, state, Ct);
 
             using var scope = new AwesomeAssertions.Execution.AssertionScope();
-            afterReuse.Should().ContainSingle("a reused pass is not told again").Which.Should().Match<KeyMoveAlert>(a => a.Group == kit.Group && a.Detail.StartsWith("src: 2 "));
+            afterReuse.Should().ContainSingle("a reused pass is not told again").Which.Should().Match<KeyMoveAlert>(a => a.Group == kit.Group && a.Detail.StartsWith("src: up to 2 "));
             afterReuse.Should().OnlyContain(a => !a.Detail.Contains("late") && !a.Detail.Contains(kit.LibraryPrefix));
             afterSecondPass.Should().ContainSingle("the passes come every few seconds");
             afterAMinute.Should().HaveCount(2);

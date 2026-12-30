@@ -703,7 +703,7 @@ Normal stage changes follow the flag and pass through the gates without approval
 Two alerts tell an application that runs a move by itself to stop and look:
 
 - `move_contract_broken` means a write of an instance move lost the token or the witness that proves it. The detail starts with `contract_broken:` and the side, `Src` or `Dst`. The move does not hold the group for it: the node of the write refuses further writes of the group for that move, and each node raises the alert once per group and state id. The counter `uipath.caching.keymove.contract_broken` counts each of those writes. The handler does not run on the path of the write, so a slow handler does not delay it.
-- `canary_keys_found` means the close check of an instance move found keys that were written to the source after the copy. The detail is the side and the count, such as `src: 3 keys were written after the copy`. It is raised at most once a minute while keys are found, and only while the leader checks the gates of Close. The move is not held, but Close waits with `close.canary`.
+- `canary_keys_found` means the close check of an instance move found keys that were written to the source after the copy. The detail is the side and the count, such as `src: up to 3 keys were written after the copy`. A scan can return a key twice, so the count is an upper bound. It is raised at most once a minute while keys are found, and only while the leader checks the gates of Close. The move is not held, but Close waits with `close.canary`.
 
 Instance recovery also emits these alerts.
 
