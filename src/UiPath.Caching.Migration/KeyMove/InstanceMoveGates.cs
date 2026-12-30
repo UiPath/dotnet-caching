@@ -54,17 +54,21 @@ internal static partial class InstanceMoveGates
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint.</summary>
-    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false)
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint. The keys, the sets, and the slot and admission controls of the other registered groups are left out too, but never their transfer records or checkpoints: a finished move leaves none.</summary>
+    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false, IReadOnlyCollection<string>? otherGroups = null, IReadOnlySet<string>? otherCaches = null)
     {
-        var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
-        var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
+        var movable = destination.Movable - CountOf(destination.Residue, otherCaches);
+        var slots = destination.SlotControlsByGroup.GetValueOrDefault(group) + CountOf(destination.SlotControlsByGroup, otherGroups);
+        var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group) - CountOf(destination.AdmissionControlsByGroup, otherGroups);
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
-        var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+        var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource) - CountOf(destination.SetsByGroup, otherGroups);
         var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-        return StartGates.StandardEmpty((destination.Movable + drainKeys + records - checkpoint + foreign, destination.Invalid > 0), DestinationEmpty);
+        return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > CountOf(destination.InvalidSetsByGroup, otherGroups)), DestinationEmpty);
     }
+
+    private static long CountOf(IReadOnlyDictionary<string, long> counts, IReadOnlyCollection<string>? names) =>
+        names is null ? 0 : counts.Where(entry => names.Contains(entry.Key)).Sum(entry => entry.Value);
 
     private static async Task<InstanceGateDecision> StartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
@@ -537,7 +541,7 @@ internal static partial class InstanceMoveGates
         // An unclaimed key has no cache that explains it, so the close reads that kind with this leader's caps: with both at zero it is an invalid key, as before the kind existed, and so blocks the close; with a cap above zero it never fails the close.
         // Either kind only reports growth, and only when this leader's cap for it is above zero and the count passes it.
         window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true, unclaimedCap: input.Settings.UnclaimedCap(inventory.CapBase), foreignAccepted: input.Settings.AcceptForeignKeys, foreignCap: input.Settings.MaxForeignKeys);
-        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        if (inventory.Invalid > 0 || !CloseCachesKnown(input, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -552,10 +556,11 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static bool CloseCachesKnown(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory) =>
-        state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(caches.Select(cache => cache.Cache)) &&
+    // A key that one cache of another registered group owns is left for that group's own move.
+    private static bool CloseCachesKnown(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory) =>
+        state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(input.Caches.Select(cache => cache.Cache)) &&
         state.CacheIds.All(cache => state.Residue?.ContainsKey(cache) == true) &&
-        inventory.Residue.Keys.All(state.CacheIds.Contains) && inventory.Residue.Values.Sum() == inventory.Movable;
+        inventory.Residue.Keys.All(cache => state.CacheIds.Contains(cache) || input.OtherCaches.Contains(cache)) && inventory.Residue.Values.Sum() == inventory.Movable;
 
     private static void CheckCapabilityGenerations(InstanceMoveGateInput input, GenerationPair generations, List<GateFailure> failures)
     {
@@ -699,7 +704,7 @@ internal static partial class InstanceMoveGates
 
         // The gate let the transition commit onto a destination with no checkpoint, so one found past the marker of a transition that writes one is its own.
         var ownCheckpoint = window?.Pending is { HasBegunCommit: true } pending && InstanceWitness.NeedsCheckpoint(pending);
-        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, ownCheckpoint) is { } empty)
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, ownCheckpoint, input.OtherGroups, input.OtherCaches) is { } empty)
         {
             failures.Add(empty);
         }

@@ -21,7 +21,8 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? FinalScanPatterns = null,
     IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null,
     bool AcceptForeignKeys = false,
-    Func<string, bool>? RouterAckName = null)
+    Func<string, bool>? RouterAckName = null,
+    Func<string, string?>? SetGroup = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -36,7 +37,8 @@ internal sealed record InstanceKeyRegistration(
 
     private static readonly RedisType[] NativeTypes = [RedisType.String, RedisType.Hash, RedisType.Set, RedisType.List, RedisType.SortedSet, RedisType.Stream];
 
-    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
+    /// <summary>The one cache that owns the key as its data, or null. In a move of several groups a cache of another type, or one of <paramref name="sets"/>, must not claim the name either: the gates leave out what another group owns.</summary>
+    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type, SetCacheKeys? sets = null)
     {
         if (KeyInventory.KindOf(type) is null)
         {
@@ -57,15 +59,16 @@ internal sealed record InstanceKeyRegistration(
                 continue;
             }
 
-            if (owner is not null || inspection.Owners.Count != 1)
+            // The key space judges the owners over every group, so each group names the same one.
+            if (inspection.Owners is not [var only] || (owner is not null && owner != only))
             {
                 return null;
             }
 
-            owner = inspection.Owners[0];
+            owner = only;
         }
 
-        return owner;
+        return owner is null || groups.Count == 1 || (space.ClaimantsOf(key).Count == 1 && sets?.Claims(key) != true) ? owner : null;
     }
 
     /// <summary>Whether any group's cache claims the key as its data, whether or not the claim is valid: an owner, a second one, a blocker, or a key a version of it left behind. Unlike <see cref="FinalDataOwner"/>, a claim that is invalid still counts.</summary>
@@ -119,25 +122,7 @@ internal sealed record InstanceKeyRegistration(
     public static bool IsDurabilityProbe(string library, string logical, RedisType type)
     {
         const string record = "durable:";
-        var prefix = library + MoveKeyNames.Keyspace + ":";
-        if (type != RedisType.String || !logical.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        var suffix = logical[prefix.Length..];
-        if (suffix.StartsWith('{'))
-        {
-            var close = suffix.IndexOf("}:", StringComparison.Ordinal);
-            if (close < 0 || !IsSlotTag(suffix[1..close]))
-            {
-                return false;
-            }
-
-            suffix = suffix[(close + 2)..];
-        }
-
-        if (!suffix.StartsWith(record, StringComparison.Ordinal))
+        if (type != RedisType.String || SlotRecord(library, logical) is not { } suffix || !suffix.StartsWith(record, StringComparison.Ordinal))
         {
             return false;
         }
@@ -189,15 +174,15 @@ internal sealed record InstanceKeyRegistration(
         return null;
     }
 
+    /// <summary>The group of a slot control, whose name has no tag or the tag of a slot, or null.</summary>
     public static string? SlotControlGroup(string library, string logical)
     {
-        var suffix = MoveRecordSuffix(library, logical);
-        if (!suffix.StartsWith("ctl:", StringComparison.Ordinal))
+        if (SlotRecord(library, logical) is not { } record || !record.StartsWith("ctl:", StringComparison.Ordinal))
         {
             return null;
         }
 
-        var group = suffix[4..].ToString();
+        var group = record[4..];
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
@@ -229,6 +214,10 @@ internal sealed record InstanceKeyRegistration(
     public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>
         type is not (RedisType.Unknown or RedisType.VectorSet) && side.IsOwnedLogicalKey(logical) && !Matches(PinnedPatterns, logical) &&
         ClassifyLibrary(side, logical, type) is null && !ClaimedAsAny(logical);
+
+    /// <summary>The group whose set cache alone owns a set key on the destination, or null; a pinned name and a record of the library are no cache's.</summary>
+    public string? DestinationSetGroup(InstanceSide side, string logical) =>
+        side.IsDestination && !Matches(PinnedPatterns, logical) && ClassifyLibrary(side, logical, RedisType.Set) is null or InstanceKeyClass.Set ? SetGroup?.Invoke(logical) : null;
 
     /// <summary>Why an operator may not allow the key, given without the connector prefix, or null when it may be: a registered cache scans it on either side, a string, hash or set cache claims it, or it is a name of the library (a move or claim record, a stream, the node list, the maintainer's lock or quarantine). A key left out of the inventory must be one the move can never select.</summary>
     public string? AllowedKeyRefusal(InstanceSide side, string key)
@@ -303,6 +292,25 @@ internal sealed record InstanceKeyRegistration(
         IsAcceptedForeign(side, inner, type, Matches(PinnedPatterns, inner));
 
     private static bool IsSlotTag(string tag) => tag.Length is > 0 and <= SlotTags.MaxLength && SlotTags.For(HashSlot.Of(tag)) == tag;
+
+    // The record after the move's keyspace and the tag of a slot, if it has one; null under any other tag.
+    private static string? SlotRecord(string library, string logical)
+    {
+        var prefix = library + MoveKeyNames.Keyspace + ":";
+        if (!logical.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var record = logical[prefix.Length..];
+        if (!record.StartsWith('{'))
+        {
+            return record;
+        }
+
+        var close = record.IndexOf("}:", StringComparison.Ordinal);
+        return close > 0 && IsSlotTag(record[1..close]) ? record[(close + 2)..] : null;
+    }
 
     // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
     private static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)

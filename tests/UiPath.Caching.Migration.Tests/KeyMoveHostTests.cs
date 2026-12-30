@@ -710,6 +710,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public KeyInspection InspectForSweep(string group, string key) => Inspect(group, MoveSide.InPlace, key);
 
+        public IReadOnlyList<string> ClaimantsOf(string standardKey) => [];
+
         public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners) => [];
 
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];

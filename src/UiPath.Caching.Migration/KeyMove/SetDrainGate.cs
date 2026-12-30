@@ -105,9 +105,7 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
         return (deleted, isVoid);
     }
 
-    private static bool Owns(KeyMoveCache cache, string side, string key) => side == DrainSides.Old
-        ? cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false
-        : cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false;
+    private static MoveSide KeysOf(string side) => side == DrainSides.Old ? MoveSide.InPlace : MoveSide.Standard;
 
     // A cache that already keys the new side has no old side: its live sets are never counted, so a discard can never reach them.
     private KeyMoveCache[] SetCaches(string group) => [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && (sidesOnInstances || !c.KeysOnNewSide))];
@@ -145,7 +143,7 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
             var residue = known is { IsEmpty: false } ? await RecountAsync(known).ConfigureAwait(false) : SetResidue.None;
             if (residue.IsEmpty)
             {
-                var patterns = sets.Select(c => side == DrainSides.Old ? c.InPlacePattern : c.StandardPattern).Distinct(StringComparer.Ordinal).ToArray();
+                var patterns = SetCacheKeys.Patterns(sets, KeysOf(side));
                 residue = await scanner.RunAsync(patterns, keys => ReadAsync(keys, sets, side), stop.Token).ConfigureAwait(false);
             }
 
@@ -176,7 +174,7 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
         var batch = new List<string>(Batch);
         await foreach (var key in keys.ConfigureAwait(false))
         {
-            if (sets.Any(c => Owns(c, side, key)))
+            if (sets.Any(c => SetCacheKeys.Owns(c, KeysOf(side), key)))
             {
                 batch.Add(key);
             }

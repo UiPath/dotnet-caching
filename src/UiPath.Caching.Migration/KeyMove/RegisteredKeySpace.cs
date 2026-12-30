@@ -71,6 +71,25 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) =>
         Names(FindMatches(group, side, key, kind).Owners);
 
+    public IReadOnlyList<string> ClaimantsOf(string standardKey)
+    {
+        if (!IsInKeySpace(MoveSide.Standard, standardKey))
+        {
+            return [];
+        }
+
+        var claimants = new List<string>();
+        foreach (var format in _formats)
+        {
+            // A format that fails says nothing about the key, so each cache whose scan covers the key may own it.
+            var parsed = Read(format.First().StandardBinding, standardKey, out var failed);
+            claimants.AddRange(format.Where(cache => (failed && GlobPatterns.Matches(cache.StandardPattern, standardKey))
+                || TryMatch(cache, MoveSide.Standard, standardKey, parsed, underLibrary: false, includeUnversionedStandard: true).MayOwn).Select(cache => cache.Name));
+        }
+
+        return claimants;
+    }
+
     public KeyInspection Inspect(string group, MoveSide side, string key, KeyMoveKind? kind = null, bool includeUnversionedStandard = false)
     {
         var matches = FindMatches(group, side, key, kind, includeUnversionedStandard);
@@ -166,14 +185,18 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private static string[] Names(List<Claim> matches) => [.. matches.Select(c => c.Cache.Name).Order(StringComparer.Ordinal)];
 
-    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key)
+    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key) => Read(binding, key, out _);
+
+    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key, out bool failed)
     {
+        failed = false;
         try
         {
             return binding?.Parse(key) ?? default;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            failed = true;
             return default;
         }
     }
@@ -273,7 +296,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return GlobPatterns.Matches(cache.PatternOf(side), key) ? new Match(Blocker: UnownedKey) : default;
+            return GlobPatterns.Matches(cache.PatternOf(side), key) ? new Match(Blocker: UnownedKey, Failed: true) : default;
         }
     }
 
@@ -535,7 +558,11 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             ? key.StartsWith(libraryPrefix, StringComparison.Ordinal) || caches.Any(cache => GlobPatterns.Matches(cache.PatternOf(MoveSide.Standard), key)) || guardedPatterns?.Any(pattern => GlobPatterns.Matches(pattern, key)) == true
             : composer.OwnsKey(key, libraryPrefix);
 
-    private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false, bool Dead = false, bool Obsolete = false);
+    private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false, bool Dead = false, bool Obsolete = false, bool Failed = false)
+    {
+        // A key of a sibling in a shared layout blocks as unowned as well, but that says whose it is not.
+        public bool MayOwn => Owner is not null || Failed || ForeignVersion || Blocker is UnparseableStandardKey or UnversionedStandardKey;
+    }
 
     private readonly record struct Claim(KeyMoveCache Cache, string? Caller, bool Parsed, string? Version = null)
     {

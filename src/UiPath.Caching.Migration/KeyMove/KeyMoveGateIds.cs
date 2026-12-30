@@ -9,6 +9,7 @@ internal static class KeyMoveGateIds
     public const string CloseInventory = "close.inventory";
     public const string CloseViews = "close.views";
     public const string CloseInPlaceReaders = "close.in_place_readers";
+    public const string CloseCacheSet = "close.cache_set";
     public const string StartKeyMoveSupport = "start.km_support";
     public const string StartBinding = "start.binding";
     public const string StartCutovers = "start.cutovers";
