@@ -151,7 +151,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
     public InstanceAdmission? Admit(string group) => InstanceAdmission.Enter(_node.Gate, State, group);
 
-    public InstanceAdmission? AdmitRead(string group) => InstanceAdmission.Enter(_node.Gate, ReadState, group);
+    public InstanceAdmission? AdmitRead(string group) => InstanceAdmission.EnterRead(_node.Gate, State, group);
 
     public InstanceCommitCheck CommitCheck(string group) => _commits.GetOrAdd(group, name => new InstanceCommitCheck(_time, () => _node.Monitor.StateReads(name)));
 
@@ -328,8 +328,6 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         configurationFactory: cancellationToken => new ValueTask<ConfigurationOptions>(SideConnections.ConfigurationOfAsync(connector, cancellationToken)));
 
     private static IReadOnlyList<IServer> Primaries(IDatabase view) => [.. ClusterServers.Nodes(view.Multiplexer.GetServers()).Where(server => !server.IsReplica)];
-
-    private StateRecord? ReadState(string group) => InstanceAdmission.ReadState(State(group));
 
     private bool SwitchGate(string group) => _node.Monitor.RulesFor(group).Acting is { } acting && _node.Gate.Switch(group, acting.Ep, acting.Id);
 

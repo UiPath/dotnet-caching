@@ -19,8 +19,8 @@ internal static partial class InstanceMoveGates
     /// <summary>The most tolerated key names the start report carries when the settings ask for them.</summary>
     private const int LoggedKeyNames = InstanceLeftoverListing.SmallestKept;
 
-    /// <summary>The oldest primary reading a gate accepts.</summary>
-    private static readonly TimeSpan ReadingMaxAge = TimeSpan.FromMinutes(1);
+    /// <summary>The oldest primary reading a gate accepts, so the longest life of the approval of the step out of off.</summary>
+    internal static TimeSpan ReadingMaxAge { get; } = TimeSpan.FromMinutes(1);
 
     public static Task<InstanceGateDecision> BeforeStartAsync(
         InstanceMoveGateInput input, StageDriverOptions options, CancellationToken cancellationToken, StateTarget? target = null) =>
@@ -54,15 +54,16 @@ internal static partial class InstanceMoveGates
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
-    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams and its witness checkpoint.</summary>
+    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, bool allowCheckpoint = false)
     {
         var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
         var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
+        var checkpoint = allowCheckpoint ? destination.CheckpointsByGroup.GetValueOrDefault(group) : 0;
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-        return StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
+        return StartGates.StandardEmpty((destination.Movable + drainKeys + records - checkpoint + foreign, destination.Invalid > 0), DestinationEmpty);
     }
 
     private static async Task<InstanceGateDecision> StartAsync(
@@ -415,7 +416,7 @@ internal static partial class InstanceMoveGates
         {
             CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
             var allowStreams = InstanceCapabilityGates.NeedsStreams(input, source);
-            CheckInventories(input, null, destination, failures, allowStreams);
+            CheckInventories(input, null, destination, failures, allowStreams, window);
         }
 
         return destination;
@@ -583,7 +584,7 @@ internal static partial class InstanceMoveGates
         }
 
         if (!input.PlainWritesDrained || start.State is not { State: KeyMoveStates.Off, Durable: true, NPop: 0, HoldAuto.Length: 0, HoldOp.Length: 0 }
-            || start.Advertised.Any(node => !node.Acknowledges(start.Group, start.State) && (pending is null || !node.Acknowledges(start.Group, pending))))
+            || start.Advertised.Any(node => !node.Acknowledges(start.Group, start.State) && !node.Follows(start.Group, pending)))
         {
             failures.Add(new GateFailure(OffGate,"off_identity_or_plain_writes_unsettled"));
         }
@@ -696,7 +697,9 @@ internal static partial class InstanceMoveGates
             CheckHashSizes(input, source, failures);
         }
 
-        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams) is { } empty)
+        // The gate let the transition commit onto a destination with no checkpoint, so one found past the marker of a transition that writes one is its own.
+        var ownCheckpoint = window?.Pending is { HasBegunCommit: true } pending && InstanceWitness.NeedsCheckpoint(pending);
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, ownCheckpoint) is { } empty)
         {
             failures.Add(empty);
         }

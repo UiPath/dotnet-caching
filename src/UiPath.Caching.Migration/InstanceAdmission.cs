@@ -24,7 +24,7 @@ internal sealed class InstanceAdmission : IDisposable
 
     /// <summary>Counts the unit before the state is read, as the key move client does, so a move that starts afterwards drains the operation.</summary>
     /// <returns>Null while the node has no identity or no state; a unit that holds another identity than the state it then reads is given back and admitted again.</returns>
-    internal static InstanceAdmission? Enter(EpochGate gate, Func<string, StateRecord?> state, string group)
+    internal static InstanceAdmission? Enter(EpochGate gate, Func<string, StateRecord?> state, string group, string pendingId = "")
     {
         for (var attempt = 0; attempt < Attempts; attempt++)
         {
@@ -33,7 +33,7 @@ internal sealed class InstanceAdmission : IDisposable
                 return null;
             }
 
-            var unit = seen.State == KeyMoveStates.Off ? gate.EnterIdle(group) : gate.Enter(group);
+            var unit = seen.State == KeyMoveStates.Off ? gate.EnterIdle(group, pendingId) : gate.Enter(group);
             if (unit is null)
             {
                 return null;
@@ -49,6 +49,10 @@ internal sealed class InstanceAdmission : IDisposable
 
         return null;
     }
+
+    /// <summary>Admits a read under <see cref="ReadState"/> of <paramref name="state"/>.</summary>
+    internal static InstanceAdmission? EnterRead(EpochGate gate, Func<string, StateRecord?> state, string group) =>
+        Enter(gate, name => ReadState(state(name)), group, state(group) is { Durable: false } pending ? pending.Id : string.Empty);
 
     /// <summary>The state a read runs under: until its control records commit, a pending state's data belongs to the durable state it leaves, and once they commit the witness refuses a read under that one.</summary>
     /// <remarks>A pending Off is read under itself, where its writes go.</remarks>

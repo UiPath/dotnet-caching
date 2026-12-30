@@ -34,7 +34,7 @@ internal static class CloseGates
             failures.Add(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));
         }
 
-        if (i.Flag.Confirmed < options.CloseConfirm)
+        if (i.Flag.Confirmed < options.CloseConfirm && pending?.HasBegunCommit != true)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseViews, "views_not_confirmed"));
         }
@@ -42,7 +42,7 @@ internal static class CloseGates
         return failures;
 
         bool MissingAck(NodeAdvert advert) =>
-            !advert.Acknowledges(i.Group, state) && (pending is null || !advert.Acknowledges(i.Group, pending));
+            !advert.Acknowledges(i.Group, state) && !advert.Follows(i.Group, pending);
     }
 
     public static IEnumerable<GateFailure> AdvertFailures(IReadOnlyList<NodeAdvert> fresh, string group, IReadOnlyList<string> managed)

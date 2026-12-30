@@ -217,7 +217,7 @@ internal static partial class InstanceMoveGates
             // The label goes ahead of every reason here, so the node list reason is not given the side as well.
             failures.AddRange((await CloseGates.CheapAsync(bound, options, window.Pending).ConfigureAwait(false))
                 .Select(failure => failure with { Reason = $"{label}:{failure.Reason}" }));
-            if (current.Fresh.Any(advert => advert.FlagOf(current.Group) is not >= 5))
+            if (window.NeedsFlag && current.Fresh.Any(advert => advert.FlagOf(current.Group) is not >= 5))
             {
                 failures.Add(new GateFailure(KeyMoveGateIds.CloseViews, $"{label}:views_not_confirmed"));
             }
@@ -227,6 +227,9 @@ internal static partial class InstanceMoveGates
     private sealed record GateWindow(StateTarget? Target = null, StateRecord? Pending = null, TimeProvider? Clock = null)
     {
         public bool AuthorizesTransition => Target is not null || Pending is not null;
+
+        /// <summary>Whether the stage flag still decides: a transition past its commit marker can only complete, whatever the flag asks for by then.</summary>
+        public bool NeedsFlag => AuthorizesTransition && Pending?.HasBegunCommit != true;
 
         /// <summary>The allowed keys of the move's record, read once at the head of the gate; null for a fresh start, which has none.</summary>
         public InstanceAllowedKeys? Allowed { get; set; }

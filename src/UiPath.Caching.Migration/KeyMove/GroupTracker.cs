@@ -37,6 +37,8 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private (long Ep, string Id, bool Finished)? _priorKeyMove;
     private (long Ep, string Id, string State)? _priorAttempt;
     private long _conflictGeneration;
+    private StateRecord? _awaited;
+    private bool _awaitedSettled;
     private (long Ep, string Id, string State)? _priorConflict;
 
     public GroupRegistration Registration { get; } = registration;
@@ -79,6 +81,18 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>The pending state the node awaits, while its latest snapshot still shows it; null once it read a durable one.</summary>
+    public StateRecord? Awaited
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _awaitedSettled && _awaited is { } awaited && Awaitable() is { } pending && pending.Identity == awaited.Identity ? pending : null;
+            }
+        }
+    }
+
     /// <summary>No state read has ended yet, neither with an answer nor with a failure.</summary>
     public bool Unanswered
     {
@@ -116,7 +130,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
             if (_lastKnown is not { } last)
             {
-                return _sampled && (_sample is null || IsFinishedFormatMove(_sample)) ? NoStateYet : null;
+                return _awaited is null && _sampled && (_sample is null || IsFinishedFormatMove(_sample)) ? NoStateYet : null;
             }
 
             // A newer identity on the control records is a move this node missed, so the old state no longer stands.
@@ -337,6 +351,26 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>Notes that the node awaits the pending state of its latest snapshot while <paramref name="settled"/> says that none of its earlier work is left. From the first time on, a lost record admits no write as in off.</summary>
+    public bool Await(Func<string, bool> settled)
+    {
+        lock (_gate)
+        {
+            if (Awaitable() is not { } pending)
+            {
+                return false;
+            }
+
+            _awaitedSettled = settled(pending.Id) && (!_dstReadFailed || _awaited?.Identity == pending.Identity);
+            if (_awaitedSettled)
+            {
+                _awaited = pending;
+            }
+
+            return _awaitedSettled;
+        }
+    }
+
     public GroupView View()
     {
         lock (_gate)
@@ -387,6 +421,13 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ when sample.Ep == state.Ep && sample.Durable && !state.Durable => "commit_mismatch",
         _ => null,
     };
+
+    // A pending off is left out: the writes of the node go to the source under it. Whether nothing can abandon the state any more is for the gates to say, as the leader can know it before the marker is written.
+    private StateRecord? Awaitable() =>
+        Registration.InstanceMove && _lastKnown is null && _answer == StateAnswer.Present && !_regressed &&
+        _state is { Durable: false, State: not KeyMoveStates.Off } pending && StateConflict(pending, _sample, newerIsPending: false) != IdentityConflict
+            ? pending
+            : null;
 
     // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies. Both servers have to support it: the record is the source's, and a destination record that is newer than the enrollment, or at its epoch under another identity, leaves the plain conflict.
     private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>

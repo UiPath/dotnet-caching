@@ -143,7 +143,7 @@ internal static partial class InstanceMoveGates
 
             failures.AddRange(OlderNodeWrites(input.Caches, current.Fresh).Except(failures).ToArray());
             CheckRegistration(input with { Start = current }, window.Pending, failures);
-            if (window.AuthorizesTransition && current.Advertised.Any(node => node.FlagOf(current.Group) is not >= 3))
+            if (window.NeedsFlag && current.Advertised.Any(node => node.FlagOf(current.Group) is not >= 3))
             {
                 failures.Add(new GateFailure(OffGate, $"{label}:missing_start_flag"));
             }
@@ -195,7 +195,7 @@ internal static partial class InstanceMoveGates
         var group = current.Group;
         var state = current.State;
         if (current.Advertised.Any(node =>
-            node.FlagOf(group) is not >= 3 || (!node.Acknowledges(group, state) && (window.Pending is null || !node.Acknowledges(group, window.Pending)))))
+            (window.NeedsFlag && node.FlagOf(group) is not >= 3) || (!node.Acknowledges(group, state) && !node.Follows(group, window.Pending))))
         {
             failures.Add(new GateFailure(DrainGate, $"{SideCapabilities.Label(role)}:missing_copy_flag_or_acknowledgement"));
         }

@@ -36,6 +36,7 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     private const string SourcelessPrefix = "ns=";
     private const string NewSideSetsPrefix = "sn=";
     private const string LastDurablePrefix = "ld=";
+    private const string AwaitsCommitPrefix = "aw=";
 
     // An entry of the cache list that names the node's factory cache prefixes. '@' and '=' are refused in a cache name, so an older build counts it as a cache
     // no state holds, which fails its own cache set check, and never adopts it into a state.
@@ -89,6 +90,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     /// <summary>The token of a node that has never read a durable state of the group; it reads as no identity, as <c>&lt;g&gt;@0</c> does.</summary>
     public static string NoState(string group) => $"{group}@-";
+
+    /// <summary>The token of a node that has never read a durable state of the group and refuses its writes until <paramref name="pending"/> is one; no acknowledgement.</summary>
+    public static string AwaitsCommit(string group, StateRecord pending) => $"{AwaitsCommitPrefix}{group}:{pending.Identity}";
 
     /// <summary>The token of a node that stopped every use of the source of the group's instance move.</summary>
     public static string SourceRetired(string group) => $"sx={group}:0";
@@ -189,6 +193,10 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     }
 
     public bool Acknowledges(string group, StateRecord state) => IdentityOf(group) is { } identity && identity.Matches(state);
+
+    /// <summary>Whether a gate can count the node for the pending state: it acknowledges that state, or awaits it once nothing can abandon it, which the marker of the record tells.</summary>
+    public bool Follows(string group, StateRecord? pending) =>
+        pending is not null && (Acknowledges(group, pending) || (pending is { Durable: false, HasBegunCommit: true } && Has(AwaitsCommit(group, pending))));
 
     private static string Ids(string prefix, string group, IEnumerable<string> cacheIds) => $"{prefix}{group}:{string.Join(',', cacheIds.Order(StringComparer.Ordinal))}";
 

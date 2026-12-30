@@ -38,6 +38,9 @@ internal sealed partial class InstanceTransitionSequence(
 
     private FinalVerification? _lastFinal;
 
+    /// <summary>The part of an approval that the marker, the control commits and the Redis TIME read of the state write must all fit in.</summary>
+    internal static TimeSpan CommitReserve { get; } = TimeSpan.FromMilliseconds(500);
+
     internal FinalVerification? LastFinal => Volatile.Read(ref _lastFinal);
 
     public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
@@ -188,9 +191,33 @@ internal sealed partial class InstanceTransitionSequence(
 
     private static async Task RefreshApprovalAsync(string group, StateRecord state, Episode episode, Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> recheck, CancellationToken cancellationToken)
     {
-        var decision = await recheck(group, state, cancellationToken).ConfigureAwait(false);
+        var decision = await recheck(group, IsPastAbandon(state, episode) ? WithCommitMarker(state) : state, cancellationToken).ConfigureAwait(false);
         episode.Approval = decision.Failures.Count == 0 ? decision.Approval : null;
         episode.GateFailures = decision.Failures;
+    }
+
+    // A committed control, an entered exit or the entry a repair joined proves what the marker of the state would, which can be lost or not be read yet.
+    private static bool IsPastAbandon(StateRecord state, Episode episode) =>
+        episode.PastMarker || episode.ExitEntered || InstanceWitness.IsJoinedGatedEntryRepair(state);
+
+    private static StateRecord WithCommitMarker(StateRecord state) =>
+        state.HasBegunCommit ? state : state with { Values = new Dictionary<string, string>(state.Values ?? new Dictionary<string, string>(), StringComparer.Ordinal) { [StateFields.CommitBegun] = state.Id } };
+
+    // Nothing is called off past the marker, so an approval that would run out before the state commits is renewed here, or stops the transition while it can still be abandoned.
+    private static async Task<TransitionResult?> CheckApprovalReserveAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
+    {
+        if (episode.PastMarker || ApprovalOutlasts(episode, CommitReserve))
+        {
+            return null;
+        }
+
+        if (episode.Sequence.RecheckInstanceGate is { } recheck)
+        {
+            await RefreshApprovalAsync(group, state, episode, recheck, cancellationToken).ConfigureAwait(false);
+        }
+
+        // A step that cannot be abandoned goes on with what is left: a stop would only keep it pending.
+        return IsPastAbandon(state, episode) || episode.Approval?.Outlasts(CommitReserve) == true ? null : GateBlocked(episode);
     }
 
     // The hook can open or restore the claim. Read both exact OPEN records before the transition
@@ -526,8 +553,8 @@ internal sealed partial class InstanceTransitionSequence(
             return null;
         }
 
-        // The witness scan can outlast the approval that authorized the control writes.
-        if (episode.AlreadyDurable || !InstanceWitness.NeedsCheckpoint(state) || !RequiresGate(state) || episode.Sequence.RecheckInstanceGate is not { } recheck)
+        // The control writes and the witness scan can outlast the approval that authorized them.
+        if (episode.AlreadyDurable || !RequiresGate(state) || episode.Sequence.RecheckInstanceGate is not { } recheck)
         {
             return await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
         }
@@ -636,6 +663,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         return await CheckAdmissionBeforeMarkerAsync(episode, cancellationToken).ConfigureAwait(false)
+            ?? await CheckApprovalReserveAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckPendingGateAsync(group, state, episode, cancellationToken).ConfigureAwait(false)
             ?? await CheckApprovedClaimsAsync(episode, cancellationToken).ConfigureAwait(false)
             ?? await CommitBeginStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false);
@@ -703,7 +731,8 @@ internal sealed partial class InstanceTransitionSequence(
             episode,
             gate => MoveScripts.CommitBeginOp(key, state.Id, episode.Sequence.Fence, guarded, gate, refreshMarkerProof || gate is not null)
                 .Under(guarded ? Guard(RecordSide.Dst, group, null) : null),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            reserve: IsPastAbandon(state, episode) ? TimeSpan.Zero : CommitReserve).ConfigureAwait(false);
         if (write.Code == MoveScripts.LeaseNotHeld)
         {
             return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
@@ -799,13 +828,13 @@ internal sealed partial class InstanceTransitionSequence(
             owner is { } primary ? server => VerifyOwnerAsync(server, primary, episode, cancellationToken) : null);
     }
 
-    private async Task<RecordWrite> WriteStateAsync(Episode episode, Func<InstanceGateWrite?, RecordOp> plan, CancellationToken cancellationToken, Func<IServer, Task<bool>>? verifyOwner = null)
+    private async Task<RecordWrite> WriteStateAsync(Episode episode, Func<InstanceGateWrite?, RecordOp> plan, CancellationToken cancellationToken, Func<IServer, Task<bool>>? verifyOwner = null, TimeSpan reserve = default)
     {
         InstanceGateWrite? gate = null;
         if (!episode.AlreadyDurable && episode.Approval is { } approval)
         {
             if (await dstState.ReadOwnerTimeAsync(cancellationToken).ConfigureAwait(false) is not { } redisTime ||
-                approval.ForWrite(redisTime) is not { } authorizedWrite)
+                approval.ForWrite(redisTime, reserve) is not { } authorizedWrite)
             {
                 return new RecordWrite(BarrierOutcome.NotConfirmed, MoveScripts.GateExpired, null, 0);
             }

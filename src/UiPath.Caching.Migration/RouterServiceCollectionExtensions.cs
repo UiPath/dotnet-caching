@@ -19,6 +19,7 @@ public static partial class RouterServiceCollectionExtensions
     private const string MoverSection = "Mover";
     private const string PauseSection = "Pause";
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
+    private const string LivenessSetting = FormatNegotiationSection + ":LivenessWindow";
 
     private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
     private const string StreamMaxLengthSetting = "Broadcast:RedisStreams:MaxLength";
@@ -26,6 +27,7 @@ public static partial class RouterServiceCollectionExtensions
     // The router's streams carry key names, and a node behind the trimmed window only clears its local tier, so they keep far fewer entries than the library default.
     private const long DefaultStreamMaxLength = 2_048;
     private static readonly ConditionalWeakTable<IServiceProvider, TransportSelection> Selections = [];
+    private static readonly CompositeFormat BoundTakesLiveness = CompositeFormat.Parse("The instance move's ClockRegressionBound ({0}) comes off the time the gate evidence lives, which is {1} ({2}) and at most {3} for the step out of off, and leaves less than the {4} a step needs to commit. Lower ClockRegressionBound, or raise {1} while it is below {3}.");
     private static readonly CompositeFormat LivenessBelowSteps = CompositeFormat.Parse("{0} ({1}) is too short for an instance move: it compares the node lists of each leader pass, which come every {2}, so {0} must be at least 2 x that step interval + Redis:FormatNegotiation:AdvertiseInterval ({3}), which is {4}. Raise {0} or lower Redis:FormatNegotiation:AdvertiseInterval.");
     private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
@@ -416,7 +418,7 @@ public static partial class RouterServiceCollectionExtensions
     }
 
     /// <summary>The driver's options for the move: the router section's settings over <paramref name="driver"/>. With an instance move the leader's passes watch each node list, so the advert lifetime must cover two step intervals and one advertise interval, or the view could never count as continuous and the move would wait forever.</summary>
-    internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime, bool instanceMove = false, TimeSpan advertiseInterval = default)
+    internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime, bool instanceMove = false, TimeSpan advertiseInterval = default, TimeSpan? clockRegressionBound = null)
     {
         var section = router.GetSection(KeyMoveSection);
         var stable = section.GetValue<TimeSpan?>(nameof(StageDriverOptions.NodeListStableWindow));
@@ -434,7 +436,14 @@ public static partial class RouterServiceCollectionExtensions
         var minimum = driver.MinimumAdvertFresh(advertiseInterval);
         if (instanceMove && lifetime < minimum)
         {
-            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, driver.StepInterval, advertiseInterval, minimum));
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, LivenessSetting, lifetime, driver.StepInterval, advertiseInterval, minimum));
+        }
+
+        // An approval is used only while more than the bound and the commit reserve is left of it.
+        var approvalLife = lifetime < InstanceMoveGates.ReadingMaxAge ? lifetime : InstanceMoveGates.ReadingMaxAge;
+        if (instanceMove && clockRegressionBound + InstanceTransitionSequence.CommitReserve >= approvalLife)
+        {
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, BoundTakesLiveness, clockRegressionBound, LivenessSetting, lifetime, InstanceMoveGates.ReadingMaxAge, InstanceTransitionSequence.CommitReserve));
         }
 
         return driver with
@@ -1261,7 +1270,7 @@ public static partial class RouterServiceCollectionExtensions
             claimKey = new MoveKeyNames(string.Empty, setup.LibraryPrefix, false).Claim(app);
         }
 
-        var driver = ReadKeyMoveDriver(setup.Driver, section, advertisement?.LivenessWindow, setup.Groups.Any(group => group.InstanceMove), advertisement?.RefreshInterval ?? default);
+        var driver = ReadKeyMoveDriver(setup.Driver, section, advertisement?.LivenessWindow, setup.Groups.Any(group => group.InstanceMove), advertisement?.RefreshInterval ?? default, builder.InstanceMove?.ClockRegressionBound);
         var state = ReadKeyMoveState(setup.State, section);
         if (setup.Groups.Any(group => group.InstanceMove))
         {
@@ -1393,7 +1402,7 @@ public static partial class RouterServiceCollectionExtensions
             return null;
         }
 
-        return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination);
+        return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination, keyMove.Monitor.AwaitedBy);
     }
 
     private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions, string prefix)
