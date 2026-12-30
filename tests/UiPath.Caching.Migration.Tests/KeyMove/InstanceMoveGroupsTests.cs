@@ -147,6 +147,59 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
         await fleet.StepUntilSweptAsync();
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Done)]
+    [InlineData(KeyMoveStates.Copied)]
+    [InlineData(null)]
+    public async Task A_finished_group_that_falls_back_while_the_second_one_copies_takes_nothing_from_the_source(string? stage)
+    {
+        // The record of the first group falls back to its Done before the sweep, to its Copied, or is gone, and its first values stand on the source again.
+        await using var fleet = await StartAsync();
+        await WriteAsync(fleet, "first");
+        var firstValues = await CopySourceAsync(fleet);
+        await MoveAsync(fleet, InstanceMoveFleet.Group, KeyMoveStates.Copied);
+        var copied = await fleet.CopyStateAsync();
+        await MoveAsync(fleet, InstanceMoveFleet.Group, KeyMoveStates.Done, from: KeyMoveStates.Copied);
+        var unswept = await fleet.CopyStateAsync();
+        await FinishAsync(fleet);
+        await MoveAsync(fleet, InstanceMoveFleet.SecondGroup, KeyMoveStates.Copying);
+        await WriteAsync(fleet, "last");
+        await PutOnSourceAsync(firstValues);
+
+        fleet.Moving = InstanceMoveFleet.Group;
+        await (stage switch
+        {
+            KeyMoveStates.Done => fleet.RestoreStateAsync(unswept),
+            KeyMoveStates.Copied => fleet.RestoreStateAsync(copied),
+            _ => fleet.DropStateAsync(),
+        });
+        await fleet.ApplyAsync();
+
+        var unanswered = stage == KeyMoveStates.Copied;
+        await ShouldReadAsync(fleet, InstanceMoveFleet.Group, unanswered ? null : "last");
+        await ShouldReadAsync(fleet, InstanceMoveFleet.SecondGroup, "last");
+        await TryToFinishTheSecondAsync(fleet);
+        RefusedForTheOther(fleet).Should().Be(stage is not null, fleet.Diagnostics());
+
+        var written = KeysOf(InstanceMoveFleet.Group).First();
+        var write = fleet.Cache(0, CacheOf(InstanceMoveFleet.Group)).SetAsync(written, new Item("last"), token: Ct).AsTask();
+        await fleet.WithRunningClockAsync(write);
+        (await write).Should().Be(!unanswered, fleet.Diagnostics());
+        (await fleet.SourceDataKeysAsync()).Should().HaveCount(stage == KeyMoveStates.Done ? KeysOfAGroup - 1 : KeysOfAGroup, "a write deletes the source copy first until the sweep is stored, and a node that saw it stored writes the destination alone");
+
+        if (stage == KeyMoveStates.Done)
+        {
+            fleet.Moving = InstanceMoveFleet.Group;
+            await fleet.StepUntilSweptAsync();
+            (await fleet.SourceDataKeysAsync()).Should().BeEmpty();
+        }
+
+        await fleet.RestartAllAsync();
+        await fleet.ApplyAsync();
+        await ShouldReadAsync(fleet, InstanceMoveFleet.Group, stage == KeyMoveStates.Done ? "last" : null);
+        await ShouldReadAsync(fleet, InstanceMoveFleet.SecondGroup, "last");
+    }
+
     // Takes the group from Off, or from the stage it is at, to a later one.
     internal static async Task MoveAsync(InstanceMoveFleet fleet, string group, string to, string from = KeyMoveStates.Off)
     {
@@ -232,13 +285,49 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     {
         foreach (var group in BothGroups)
         {
-            foreach (var key in KeysOf(group))
+            await ShouldReadAsync(fleet, group, value);
+        }
+    }
+
+    private static async Task ShouldReadAsync(InstanceMoveFleet fleet, string group, string? value)
+    {
+        foreach (var key in KeysOf(group))
+        {
+            for (var node = 0; node < 2; node++)
             {
-                for (var node = 0; node < 2; node++)
-                {
-                    ((await fleet.Cache(node, CacheOf(group)).GetAsync(key, Ct))?.Name).Should().Be(value, $"node {node} reads {key}: {fleet.Diagnostics()}");
-                }
+                ((await fleet.Cache(node, CacheOf(group)).GetAsync(key, Ct))?.Name).Should().Be(value, $"node {node} reads {key}: {fleet.Diagnostics()}");
             }
+        }
+    }
+
+    // Steps the second group towards its next stages until a gate refuses it for the first one.
+    private static async Task TryToFinishTheSecondAsync(InstanceMoveFleet fleet)
+    {
+        fleet.Moving = InstanceMoveFleet.SecondGroup;
+        await fleet.DrainAsync();
+        await fleet.SetFlagAsync(Done);
+        await fleet.StepUntilAsync(_ => RefusedForTheOther(fleet));
+    }
+
+    private static async Task<Dictionary<string, byte[]>> CopySourceAsync(InstanceMoveFleet fleet)
+    {
+        await using var source = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var copies = new Dictionary<string, byte[]>();
+        foreach (var key in await fleet.SourceDataKeysAsync())
+        {
+            copies[key] = (await source.GetDatabase().KeyDumpAsync(key))!;
+        }
+
+        copies.Should().HaveCount(KeysOfAGroup);
+        return copies;
+    }
+
+    private static async Task PutOnSourceAsync(Dictionary<string, byte[]> copies)
+    {
+        await using var source = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        foreach (var (key, copy) in copies)
+        {
+            await source.GetDatabase().KeyRestoreAsync(key, copy);
         }
     }
 
