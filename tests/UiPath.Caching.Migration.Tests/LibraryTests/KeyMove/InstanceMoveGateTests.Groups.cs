@@ -37,6 +37,40 @@ public sealed partial class InstanceMoveGateTests
         (await InstanceMoveGates.CloseInventoryAsync(input, Ct)).Should().Equal(new GateFailure(KeyMoveGateIds.CloseInventory, reason));
     }
 
+    // The mover never copied such a cache, so after Done the newer node would read it on the destination alone and the older one on the source.
+    [Theory]
+    [InlineData("a,b", true)]
+    [InlineData("a,c", false)]
+    public async Task A_close_refuses_while_a_node_registers_a_cache_the_move_did_not_copy(string caches, bool peerHasKeys)
+    {
+        var (closing, target) = CloseCase();
+        var residue = new Dictionary<string, long> { ["a"] = 0 };
+        if (peerHasKeys)
+        {
+            residue[PeerCache] = 7;
+        }
+
+        closing = WithSource(closing, Inventory(movable: residue.Values.Sum()) with { Residue = residue }) with { OtherGroups = [Peer], OtherCaches = new HashSet<string> { PeerCache } };
+        var older = closing.Start.Fresh.Single();
+        var newer = PlannerKit.Advert("newer", fl: 5, ca: caches, acks: closing.Start.State);
+
+        (await InstanceMoveGates.BeforeCloseAsync(OnNodes(older), CloseOptions, target, Ct)).Failures.Should().BeEmpty();
+        (await InstanceMoveGates.BeforeCloseAsync(OnNodes(older, newer), CloseOptions, target, Ct)).Failures
+            .Should().Equal(new GateFailure("close.cache_set", "src:newer"), new GateFailure("close.cache_set", "dst:newer"));
+
+        InstanceMoveGateInput OnNodes(params NodeAdvert[] nodes)
+        {
+            var start = closing.Start with { Advertised = nodes, Fresh = nodes };
+            var view = new InstanceSideView(start.State, nodes, start.ViewStable);
+            return closing with
+            {
+                Start = start,
+                Source = closing.Source with { ReadView = (_, _) => Task.FromResult(view) },
+                Destination = closing.Destination with { ReadView = (_, _) => Task.FromResult(view) },
+            };
+        }
+    }
+
     [Theory]
     [InlineData("done_and_swept", false)]
     [InlineData("done_and_swept", true)]

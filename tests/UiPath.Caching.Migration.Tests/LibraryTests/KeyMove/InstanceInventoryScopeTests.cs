@@ -138,6 +138,39 @@ public sealed class InstanceInventoryScopeTests
         InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["other"])!.Reason.Should().Be("standard_keys:1");
     }
 
+    [Fact]
+    public async Task A_unit_record_of_a_key_move_is_not_read_as_a_record_of_a_group_whose_name_holds_the_unit()
+    {
+        var names = new MoveKeyNames(string.Empty, Library, cluster: false);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [names.UnitLease("a", "b").ToString()] = "string",
+            [names.UnitCursor("a", "b", "fwd", 1).ToString()] = "string",
+            [names.UnitPass("a", "b", "fwd", 1).ToString()] = "hash",
+            [names.UnitPace("a", "b", "fwd", 1).ToString()] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: ["a", "a:b"])!.Reason.Should().Be("standard_keys:4");
+    }
+
+    [Theory]
+    [InlineData("state", "hash")]
+    [InlineData("lead", "string")]
+    [InlineData("later", "hash")]
+    public async Task A_record_that_names_the_group_after_a_slot_tag_still_counts(string record, string type)
+    {
+        var tag = SlotTags.For(5000);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [$"lib:mg:{{{tag}}}:{record}:g2"] = type };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false, otherGroups: [tag, "g2"])!.Reason.Should().Be("standard_keys:1");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

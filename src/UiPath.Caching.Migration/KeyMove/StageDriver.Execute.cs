@@ -735,6 +735,11 @@ internal sealed partial class StageDriver
         }
 
         var failures = CloseGates.AdvertFailures(fresh, group, caches);
+        if (IsInstanceGroup(group))
+        {
+            failures = failures.Concat(CloseGates.UncopiedCacheFailures(fresh, group, caches));
+        }
+
         if (nodeList is not null)
         {
             failures = failures.Append(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));

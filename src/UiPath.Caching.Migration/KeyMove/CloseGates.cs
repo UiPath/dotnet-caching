@@ -60,6 +60,13 @@ internal static class CloseGates
         }
     }
 
+    /// <summary>The fresh nodes that register a cache in the group of an instance move which the move did not copy. After Done such a node reads the cache on the destination alone, while a node that has it elsewhere still reads the source.</summary>
+    public static IEnumerable<GateFailure> UncopiedCacheFailures(IReadOnlyList<NodeAdvert> fresh, string group, IReadOnlyList<string> managed)
+    {
+        var nodes = string.Join(',', fresh.Where(a => a.CachesOf(group)?.Except(managed, StringComparer.Ordinal).Any() == true).Select(a => a.Node));
+        return nodes.Length == 0 ? [] : [new GateFailure(KeyMoveGateIds.CloseCacheSet, nodes)];
+    }
+
     /// <summary>Checks current residue on the masters against the stored counts.</summary>
     public static async Task<GateFailure?> InventoryAsync(StepInput i) =>
         await i.ResidueInventory().ConfigureAwait(false) is { } inventory

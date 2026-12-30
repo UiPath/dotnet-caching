@@ -793,6 +793,34 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_close_recheck_refuses_once_a_node_registers_a_cache_the_move_did_not_copy()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var probed = await SnapshotAsync(kit, Ct);
+        IReadOnlyList<NodeAdvert> fleet = [];
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), AdvertFresh = TimeSpan.FromMinutes(30), NodeListStableWindow = TimeSpan.Zero };
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stepped: stepped, driver: driver, facts: new FakeGroupFacts { Instance = true, OnInstances = true }, clockSkew: TimeSpan.FromDays(1), gates: Gates(kit, Adverts(() => []), probed, TimeSpan.FromSeconds(3)));
+        await node.StartAsync(Connector(kit), string.Empty, Adverts(() => fleet), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var state = (await kit.ReadStateAsync())!;
+            fleet = [PlannerKit.Advert("node", fl: 5, ca: string.Join(',', state.CacheIds), acks: state, group: kit.Group)];
+            (await node.RecheckCloseAsync(kit.Group, state.CacheIds, Ct)).Should().BeNull();
+
+            fleet = [PlannerKit.Advert("node", fl: 5, ca: string.Join(',', state.CacheIds.Append("zz")), acks: state, group: kit.Group)];
+            (await node.RecheckCloseAsync(kit.Group, state.CacheIds, Ct))!.Outcome.Should().Be(TransitionOutcome.StateChanged);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task A_leader_probes_the_capabilities_again_after_a_primary_change_and_the_gate_reads_them_with_the_new_generation()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
