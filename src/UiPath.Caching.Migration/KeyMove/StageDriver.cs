@@ -455,11 +455,18 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
             StreamsLeft = services.Streams?.For(group, state, cancellationToken, nodes),
+            EarlierGroup = EarlierGroupOf(group, cancellationToken),
             SourceAdvertised = source,
             Evidence = services.Evidence?.Start,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
+
+    // Only the groups of an instance move start one after the other.
+    private Func<Task<GateFailure?>>? EarlierGroupOf(string group, CancellationToken cancellationToken) =>
+        IsInstanceGroup(group) && services.Gates is { } gates
+            ? () => InstanceMoveGates.EarlierGroupAsync(gates.EarlierGroupsOf(group), other => services.Store.ReadAsync(other, cancellationToken))
+            : null;
 
     private async Task<IReadOnlyList<NodeAdvert>> ReadAdvertsAsync(string group, CancellationToken cancellationToken)
     {

@@ -24,6 +24,9 @@ internal sealed record StepInput(
     /// <summary>The first stream of the group not yet retired on its drained side, and why; null once all are, or when the group retires none.</summary>
     public Func<Task<string?>>? StreamsLeft { get; init; }
 
+    /// <summary>The first unfinished group that goes before this one in an instance move, as the gate failure the start waits on; null when each is finished. Null for a group with no order.</summary>
+    public Func<Task<GateFailure?>>? EarlierGroup { get; init; }
+
     /// <summary>The source node list of an instance move group, read on this pass; null when the group reads none or the read failed. <see cref="Advertised"/> is the destination's.</summary>
     public IReadOnlyList<NodeAdvert>? SourceAdvertised { get; init; }
 

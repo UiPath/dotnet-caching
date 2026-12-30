@@ -13,6 +13,7 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     private const int Done = 5;
     private const int KeysOfAGroup = 4;
     private const string GateRefused = "instance_gate_refused";
+    private const string StartBlocked = "start_blocked";
 
     private static readonly string[] BothGroups = [InstanceMoveFleet.Group, InstanceMoveFleet.SecondGroup];
 
@@ -38,6 +39,44 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
         await MoveAsync(fleet, InstanceMoveFleet.SecondGroup, KeyMoveStates.Done, from: KeyMoveStates.Copying);
         await FinishAsync(fleet);
         await ShouldReadAsync(fleet, "v2");
+    }
+
+    [Fact]
+    public async Task With_every_flag_at_done_the_groups_move_one_after_the_other_in_their_registered_order()
+    {
+        await using var fleet = await StartAsync();
+        await WriteAsync(fleet, "v1");
+        string[] lastFirst = [InstanceMoveFleet.SecondGroup, InstanceMoveFleet.Group];
+        foreach (var group in lastFirst)
+        {
+            fleet.Moving = group;
+            await fleet.SetFlagAsync(Done);
+        }
+
+        // No call is made between the groups, and the group registered last always steps first.
+        var finished = new HashSet<string>();
+        for (var i = 0; i < 80 && finished.Count < lastFirst.Length; i++)
+        {
+            // The loops of the groups run beside each other, so one pause counts for both.
+            fleet.Clock.Advance(TimeSpan.FromSeconds(10));
+            foreach (var group in lastFirst.Except(finished))
+            {
+                fleet.Moving = group;
+                if (await StepAloneAsync(fleet))
+                {
+                    finished.Add(group);
+                }
+
+                if (group == InstanceMoveFleet.SecondGroup && !finished.Contains(InstanceMoveFleet.Group))
+                {
+                    (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off, "the group before it is not finished");
+                }
+            }
+        }
+
+        finished.Should().BeEquivalentTo(lastFirst, fleet.Diagnostics());
+        fleet.Alerts.Should().Contain(alert => alert.Group == InstanceMoveFleet.SecondGroup && alert.Detail.Contains($"instance.other_groups:{InstanceMoveFleet.Group}:not_started", StringComparison.Ordinal));
+        await ShouldReadAsync(fleet, "v1");
     }
 
     [Fact]
@@ -236,7 +275,7 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     }
 
     private static bool RefusedForTheOther(InstanceMoveFleet fleet) =>
-        fleet.Alerts.Any(alert => alert.Group == InstanceMoveFleet.SecondGroup && alert.Code == GateRefused && alert.Detail.Contains("instance.other_groups", StringComparison.Ordinal));
+        fleet.Alerts.Any(alert => alert.Group == InstanceMoveFleet.SecondGroup && alert.Code is StartBlocked or GateRefused && alert.Detail.Contains("instance.other_groups", StringComparison.Ordinal));
 
     // Reads every key on both nodes before the first step and after each one.
     private static async Task StepAndReadAsync(InstanceMoveFleet fleet, Dictionary<string, string?[]> allowed)
@@ -266,6 +305,30 @@ public sealed class InstanceMoveGroupsTests(TwoServerFixture fixture)
     private static string CacheOf(string group) => group == InstanceMoveFleet.Group ? InstanceMoveFleet.CacheName : InstanceMoveFleet.SecondCacheName;
 
     private static IEnumerable<string> KeysOf(string group) => Enumerable.Range(0, KeysOfAGroup).Select(i => $"{CacheOf(group)}:k{i}");
+
+    // One round of the loops a leader runs for a group: the driver, the mover and the upkeep. True once the group is swept and its claim closed.
+    private static async Task<bool> StepAloneAsync(InstanceMoveFleet fleet)
+    {
+        var state = await fleet.StateAsync();
+        if (state is { Durable: true, State: KeyMoveStates.Off })
+        {
+            await fleet.StampDryRunAsync();
+        }
+
+        if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
+        {
+            await fleet.StepMoverAsync(InstanceMoverStepKind.Drained);
+        }
+
+        await fleet.StepAsync();
+        if (state is { Durable: true, State: KeyMoveStates.Done })
+        {
+            await fleet.StepUntilSweptAsync();
+            await fleet.StepUpkeepAsync();
+        }
+
+        return (await fleet.StateAsync()).MoveFinished && await ClosedAsync(fleet);
+    }
 
     private static async Task<bool> ClosedAsync(InstanceMoveFleet fleet) =>
         (await fleet.ClaimsAsync()).All(claim => claim.StartsWith(ClaimGrammar.Closed + "|", StringComparison.Ordinal));

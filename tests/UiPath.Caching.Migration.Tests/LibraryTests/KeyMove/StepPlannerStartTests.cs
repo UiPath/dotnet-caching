@@ -15,6 +15,34 @@ public class StepPlannerStartTests
         plan.AlertList.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_start_waits_for_the_group_before_it_with_no_dry_run_and_no_scan(bool dryRunStored)
+    {
+        var data = new FakeGroupData();
+        var waiting = Input(dryRunStored ? ReadyOff() : State(), data: data) with
+        {
+            EarlierGroup = () => Task.FromResult<GateFailure?>(new GateFailure("instance.other_groups", "first:not_started")),
+            StandardInventory = () => throw new InvalidOperationException("no scan while the group waits"),
+        };
+
+        var plan = await DecideAsync(waiting);
+
+        Blocked(plan, "instance.other_groups");
+        plan.AlertList.Single().Detail.Should().Be("instance.other_groups:first:not_started");
+        Started(await DecideAsync(Input(ReadyOff()) with { EarlierGroup = () => Task.FromResult<GateFailure?>(null) }));
+    }
+
+    // Its claim keeps every other group out, so a new order that puts another group first must not make both wait for each other.
+    [Fact]
+    public async Task A_group_that_holds_a_claim_token_goes_on_with_its_start_whatever_group_is_before_it()
+    {
+        var waits = Input(ReadyOff()) with { EarlierGroup = () => Task.FromResult<GateFailure?>(new GateFailure("instance.other_groups", "first:not_started")) };
+
+        Started(await DecideAsync(waits with { State = waits.State.With((StateFields.PendToken, new string('a', 32))) }));
+    }
+
     [Fact]
     public async Task A_cache_registered_with_no_source_blocks_the_start_and_names_the_cache()
     {
