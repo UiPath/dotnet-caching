@@ -142,6 +142,7 @@ internal static partial class InstanceMoveGates
             }
 
             failures.AddRange(OlderNodeWrites(input.Caches, current.Fresh).Except(failures).ToArray());
+            failures.AddRange(InstanceCapabilityGates.NodesWithoutScripts(input, current.Advertised).Except(failures).ToArray());
             CheckRegistration(input with { Start = current }, window.Pending, failures);
             if (window.NeedsFlag && current.Advertised.Any(node => node.FlagOf(current.Group) is not >= 3))
             {

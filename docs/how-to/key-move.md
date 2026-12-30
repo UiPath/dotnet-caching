@@ -675,6 +675,7 @@ The stage flag expresses intent. The leader waits for the next step's gates, rep
 | `start.instance_claim` | Every fresh node advertises support for the instance move claim. The detail lists the nodes that do not. Deploy a qualifying build to them. |
 | `start.sourceless_cache` | A cache of the group is registered with `WithoutSource`. Register its source again, and leave `WithoutSource` off until the group is Done and swept. |
 | `start.receiving_sets` | A set cache holds a set on the new side. Empty it before the start. |
+| `instance.capabilities:<src or dst>: node_without_scripts:<nodes>` | The named nodes run the source or the destination of an instance move without scripts, as the server refused them when the node started, and the leader has scripts there. Such a node refuses writes that need a script. Let the server's ACL allow the scripts for these nodes, then restart them. A node of an earlier build does not say it. |
 | `start.hash_too_large` | An instance move source holds a hash with more fields than the largest `MaxHashFields` of the group's hash caches. Raise `MaxHashFields` or shrink the hash. |
 | `guarded_activation_unavailable` | Reported with `start.claim_available`: the claim cannot be activated with a guarded write. |
 | `claim_primary_split` | Reported with `start.claim_available` and at commit: the claim does not live on the primary that holds the state, so it cannot be bound to the publication. |

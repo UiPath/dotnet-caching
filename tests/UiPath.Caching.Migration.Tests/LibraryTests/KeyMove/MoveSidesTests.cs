@@ -800,7 +800,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
 
     private static SideCapabilities Side(MasterCapabilities master, ScanMode scan = ScanMode.PerShard) => new([master], scan, SlotEnforced: false, [], []);
 
-    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:(?:a|b|caps|f|m|t)$")]
+    [GeneratedRegex(@"^side:probe:\{[^}]+\}:[0-9a-f]{32}:(?:caps|f|m|(?:a|b|t)(?::1)?)$")]
     private static partial Regex ProbeKey();
 
     private RedisConnector NewConnector()

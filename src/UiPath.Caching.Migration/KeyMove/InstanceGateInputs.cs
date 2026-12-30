@@ -206,6 +206,11 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             Volatile.Write(ref _capabilities, probed);
             return probed;
         }
+        catch (Exception ex) when (SideProbe.Unanswered(ex))
+        {
+            // No answer: what is known belongs to another generation, which every gate refuses, and the next pass asks again.
+            return _capabilities;
+        }
         finally
         {
             _probing.Release();

@@ -54,6 +54,20 @@ internal static class InstanceCapabilityGates
     public static IEnumerable<GateFailure> CheckDrain(InstanceMoveGateInput input, InstanceInventory source) =>
         DrainRequirements(input.Source.Capabilities, input, source, "src").Concat(DrainRequirements(input.Destination.Capabilities, input, source, "dst"));
 
+    /// <summary>The nodes that run a side without scripts although the leader has them there: they refuse writes the other checks allow.</summary>
+    public static IEnumerable<GateFailure> NodesWithoutScripts(InstanceMoveGateInput input, IReadOnlyList<NodeAdvert> listed) =>
+        NodesWithoutScripts(input.Source, RecordSide.Src, listed).Concat(NodesWithoutScripts(input.Destination, RecordSide.Dst, listed));
+
+    private static IEnumerable<GateFailure> NodesWithoutScripts(InstanceMoveGateSide side, RecordSide role, IReadOnlyList<NodeAdvert> listed)
+    {
+        var token = InstanceMoveRegistrationEvidence.WithoutScripts(role);
+        var nodes = string.Join(',', listed.Where(node => node.Has(token)).Select(node => node.Node).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        if (nodes.Length > 0 && side.Capabilities?.Scripts == true)
+        {
+            yield return new GateFailure(CapabilitiesGate, $"{SideCapabilities.Label(role)}: node_without_scripts:{nodes}");
+        }
+    }
+
     private static IEnumerable<GateFailure> DrainRequirements(SideCapabilities? caps, InstanceMoveGateInput input, InstanceInventory source, string side)
     {
         if (NeedsDrain(input, source) && caps?.Scripts != true)

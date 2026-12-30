@@ -14,6 +14,9 @@ internal sealed record InstanceMoveRegistrationEvidence(bool UsesLibraryOnly, bo
 
     public static string ReceivingGroupsReady(string group, string identity) => $"im_sg={group}@{identity}";
 
+    /// <summary>The token of a node that runs its writes to a side without scripts; an older build sends none.</summary>
+    public static string WithoutScripts(RecordSide side) => "im_ns=" + SideCapabilities.Label(side);
+
     /// <summary>The readiness of one group under <paramref name="identity"/>, as <see cref="StateRecord.Identity"/> writes it.</summary>
     public static IEnumerable<string> Tokens(string group, string identity, bool readsBoth, bool receivingGroupsReady)
     {

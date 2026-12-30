@@ -82,7 +82,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // Only the start asks a side that shows no replica, listed or hidden, on the move's own connection: a later probe runs during traffic.
             Task<CapabilitySnapshot> ReadCapabilitiesAsync(SideConnections? unlistedWaitOn, CancellationToken token) => CapabilitySnapshot.ReadAsync(
                 generations,
-                (side, ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, unlistedWaitOn?.Barrier(side), ct),
+                (side, ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, unlistedWaitOn?.Barrier(side), time, ct),
                 token);
             var probed = await ReadCapabilitiesAsync(barriers, cancellationToken).ConfigureAwait(false);
             var srcCaps = probed.Source;
