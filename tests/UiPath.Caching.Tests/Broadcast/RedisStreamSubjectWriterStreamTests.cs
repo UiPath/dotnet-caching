@@ -12,6 +12,8 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
 {
     // Far enough that only a signal, or the clock the test moves, lets a read go.
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LivePoll = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan LiveIdle = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Spacing = TimeSpan.FromMilliseconds(500);
 
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
@@ -645,6 +647,149 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         await sut.FetchTask.WaitAsync(TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData("7.0.0")]
+    [InlineData("6.2.0")]
+    public async Task While_the_doorbell_is_live_a_busy_stream_is_asked_for_the_group_position_once_an_idle_interval(string version)
+    {
+        var (_, bell, reader) = await StartLiveAsync(version);
+
+        for (var interval = 0; interval < 2; interval++)
+        {
+            var asked = _stream.Calls(Op.Groups);
+            var reads = reader.Reads;
+            await ReadEachSecondAsync(bell, reader, 4);
+            (reader.Reads - reads).Should().BeGreaterThanOrEqualTo(4);
+            _stream.Calls(Op.Groups).Should().Be(asked, "the reads within the idle interval of the last check compare the stream with the position this node knows");
+
+            await ReadEachSecondAsync(bell, reader, 1);
+            _stream.Calls(Op.Groups).Should().Be(asked + 1, "the idle interval has passed");
+        }
+
+        Volatile.Read(ref _missedCount).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("7.0.0")]
+    [InlineData("6.2.0")]
+    public async Task While_the_doorbell_is_live_a_reconnect_takes_the_group_position_from_the_server_at_once(string version)
+    {
+        var (_, bell, reader) = await StartLiveAsync(version);
+        await ReadEachSecondAsync(bell, reader, 1);
+        var asked = _stream.Calls(Op.Groups);
+
+        _redis.OnConnectionRestored += Raise.Event<EventHandler>(_redis, EventArgs.Empty);
+        await reader.ReadAsync();
+
+        _stream.Calls(Op.Groups).Should().Be(asked + 1);
+    }
+
+    [Theory]
+    [InlineData("7.0.0")]
+    [InlineData("6.2.0")]
+    public async Task While_the_doorbell_is_live_a_full_batch_takes_the_group_position_from_the_server_at_once(string version)
+    {
+        var (_, bell, reader) = await StartLiveAsync(version);
+        await ReadEachSecondAsync(bell, reader, 1);
+        var asked = _stream.Calls(Op.Groups);
+
+        for (var i = 0; i < _context.PollBatchSize; i++)
+        {
+            Add($"e{i}");
+        }
+
+        await reader.ReadAsync();
+
+        _stream.Calls(Op.Groups).Should().Be(asked + 1, "the read behind a full batch is not known to start at the head");
+    }
+
+    [Theory]
+    [InlineData("7.0.0")]
+    [InlineData("6.2.0")]
+    public async Task A_doorbell_that_goes_down_brings_the_check_of_the_group_position_back_to_the_poll_interval(string version)
+    {
+        var (_, bell, reader) = await StartLiveAsync(version);
+        await ReadEachSecondAsync(bell, reader, 1);
+        var asked = _stream.Calls(Op.Groups);
+
+        bell.SetNotifyLive(false);
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked + 1, "the poll interval since the last check has long passed");
+
+        _clock.Advance(LivePoll);
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked + 2);
+    }
+
+    [Fact]
+    public async Task A_live_doorbell_that_misses_entries_brings_the_check_of_the_group_position_back_to_the_poll_interval()
+    {
+        var (_, bell, reader) = await StartLiveAsync("7.0.0");
+
+        // Each wait runs out onto an entry that nothing announced.
+        for (var miss = 0; miss < 2; miss++)
+        {
+            var next = reader.NextIdleAsync();
+            Add("silent");
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            await next;
+        }
+
+        bell.Shortened.Should().BeTrue();
+        var asked = _stream.Calls(Op.Groups);
+        _clock.Advance(LivePoll);
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked + 1);
+    }
+
+    [Theory]
+    [InlineData("7.0.0")]
+    [InlineData("6.2.0")]
+    public async Task An_unread_entry_trimmed_between_two_checks_of_the_group_position_is_reported(string version)
+    {
+        var (_, bell, reader) = await StartLiveAsync(version);
+        await ReadEachSecondAsync(bell, reader, 1);
+        var asked = _stream.Calls(Op.Groups);
+
+        // Held, so that no read lands between the adds and the trim.
+        var reading = _stream.Hold(Op.Read);
+        var read = reader.ReadAsync();
+        await Reached(reading);
+        for (var i = 1; i <= 5; i++)
+        {
+            Add($"e{i}");
+        }
+
+        _stream.Trim(5);
+        Add("e6");
+        reading.Release();
+        await read;
+        Volatile.Read(ref _missedCount).Should().Be(1);
+        _stream.Calls(Op.Groups).Should().Be(asked, "the check against the stream alone found it");
+
+        await ReadEachSecondAsync(bell, reader, 6);
+        _stream.Calls(Op.Groups).Should().BeGreaterThan(asked);
+        Volatile.Read(ref _missedCount).Should().Be(1, "the check of the group position does not tell the same loss again");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(100)]
+    [InlineData(250)]
+    public async Task With_no_longer_interval_a_live_doorbell_keeps_the_check_of_the_group_position_on_the_poll_interval(int? checkMilliseconds)
+    {
+        var (_, _, reader) = await StartLiveAsync("7.0.0", checkMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null);
+        var asked = _stream.Calls(Op.Groups);
+
+        _clock.Advance(LivePoll - TimeSpan.FromMilliseconds(1));
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked + 1);
+    }
+
     private static Task Reached(Held held) => held.Reached.WaitAsync(TestContext.Current.CancellationToken);
 
     /// <summary>Decodes a payload to an event with the payload as its id, from this node for <c>own</c>, from <c>urn:SELF</c> for <c>OWN</c>, and from another node otherwise.</summary>
@@ -735,6 +880,44 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         return (sut, bell, reader);
     }
 
+    private Task<(RedisStreamSubjectWriter<ICacheEvent> Sut, SignalingFetchWaiter Bell, ObservedFetchWaiter Reader)> StartLiveAsync(string version) => StartLiveAsync(version, LiveIdle);
+
+    /// <summary>A reader with a live doorbell on a stream whose entries it has read, waiting right after a check that took the group's position from the server.</summary>
+    private async Task<(RedisStreamSubjectWriter<ICacheEvent> Sut, SignalingFetchWaiter Bell, ObservedFetchWaiter Reader)> StartLiveAsync(string version, TimeSpan? checkInterval)
+    {
+        _redis.Version.Returns(Version.Parse(version));
+        _stream.HasCounts = version.StartsWith('7');
+        var bell = new SignalingFetchWaiter(LivePoll, TimeSpan.FromSeconds(1), _clock, LiveIdle);
+        bell.SetNotifyLive(true);
+        var reader = new ObservedFetchWaiter(bell);
+        _disposables.Add(reader);
+        var sut = Create(reader, LivePoll, context: _context with { PositionCheckInterval = checkInterval });
+        _disposables.Add(sut);
+        await reader.ReadAsync();
+        (await WaitUntil(() => _stream.HasGroup)).Should().BeTrue();
+        Add("a");
+        await reader.ReadAsync();
+        await reader.ReadAsync();
+        var asked = _stream.Calls(Op.Groups);
+        _clock.Advance(LiveIdle);
+        await reader.ReadAsync();
+        _stream.Calls(Op.Groups).Should().Be(asked + 1);
+        Interlocked.Exchange(ref _missedCount, 0);
+        return (sut, bell, reader);
+    }
+
+    /// <summary>An entry of another node, and its doorbell's read, at each of the next <paramref name="seconds"/>.</summary>
+    private async Task ReadEachSecondAsync(SignalingFetchWaiter bell, ObservedFetchWaiter reader, int seconds)
+    {
+        for (var second = 0; second < seconds; second++)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Add("busy");
+            bell.Ring();
+            await reader.ReadAsync();
+        }
+    }
+
     /// <summary>Ends once the reader waits out the last <paramref name="left"/> of the least time.</summary>
     private Task HeldForAsync(TimeSpan left) => _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(left));
 
@@ -783,6 +966,8 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         private int _waits;
 
         public bool ObservesReads => inner.ObservesReads;
+
+        public bool DoorbellLive => inner.DoorbellLive;
 
         /// <summary>Runs on the writer's thread at the start of each timed wait, with its number and timeout, before the inner waiter is called.</summary>
         public Action<int, TimeSpan>? BeforeWait { get; set; }

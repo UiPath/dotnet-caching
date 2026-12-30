@@ -323,6 +323,8 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
 
     internal RedisStreamsTopicOptions GetResolvedOptionsForTests() => _streamOptions;
 
+    internal RedisStreamContext GetContextForTests() => _context;
+
     /// <summary>Whether the multiplexer prepends a channel prefix, which the subscription gets and a script's channel argument does not.</summary>
     private static bool PrefixesChannels(IDatabase database)
     {
@@ -799,7 +801,8 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
             ProfilerEnabled: options.ProfilerEnabled,
             EmitStreamReceivedEvent: options.EmitStreamReceivedEvent,
             AutoAck: options.AutoAck,
-            MaxLength: options.MaxLength
+            MaxLength: options.MaxLength,
+            PositionCheckInterval: options.EffectiveIdlePollInterval
             );
     }
 

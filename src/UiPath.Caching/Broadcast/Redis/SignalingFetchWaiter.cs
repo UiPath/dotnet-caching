@@ -41,6 +41,8 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     // A live doorbell lengthens the wait past the poll interval, at once or once the stream stays idle.
     public bool ObservesReads => _notifyLive && notifiedPollInterval is { } notified && (notified > pollInterval || idlePollInterval > notified);
 
+    public bool DoorbellLive => _notifyLive && !_shortened;
+
     /// <summary>Whether the doorbell is live, so a wait lasts the notified interval.</summary>
     internal bool NotifyLive => _notifyLive;
 

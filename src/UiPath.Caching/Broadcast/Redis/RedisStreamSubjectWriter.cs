@@ -430,7 +430,7 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         _pendingFrom = events.Length < _context.PollBatchSize || events[^1].Id.IsNull ? null : (RedisValue?)events[^1].Id;
     }
 
-    /// <summary>Every read the group's position matters for is checked; the one with XINFO GROUPS runs at most once a PollInterval, and only on a read, so while the doorbell is live as rarely as once a NotifiedPollInterval.</summary>
+    /// <summary>Every read the group's position matters for is checked; the one with XINFO GROUPS runs only when <see cref="CheckDue"/> says so.</summary>
     private async Task<StreamEntry[]> ReadBatchAsync()
     {
         _readSkipped = false;
@@ -457,8 +457,12 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         return await ReadAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Whether the check takes the group's position from the server: after a reconnect, a full batch, and once a PollInterval.</summary>
-    private bool CheckDue() => _checkForGap || !_caughtUp || _checkedAt is not { } at || _clock.GetElapsedTime(at) >= _context.PollInterval;
+    /// <summary>Whether the check takes the group's position from the server: after a reconnect, a full batch, and on the first read once the time between two such checks has passed.</summary>
+    private bool CheckDue() => _checkForGap || !_caughtUp || _checkedAt is not { } at || _clock.GetElapsedTime(at) >= CheckInterval();
+
+    /// <summary>The PollInterval, or while the doorbell is live the idle interval: XINFO GROUPS answers a row per node, and between two of them each read is checked against the position it knows.</summary>
+    private TimeSpan CheckInterval() =>
+        _waiter.DoorbellLive && _context.PositionCheckInterval is { } live && live > _context.PollInterval ? live : _context.PollInterval;
 
     private async Task<bool> ProcessException(Exception ex)
     {

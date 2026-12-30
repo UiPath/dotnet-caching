@@ -121,6 +121,8 @@ public sealed class ObservedFetchWaiterTests
 
         public bool ObservesReads => false;
 
+        public bool DoorbellLive => false;
+
         public void ReadStarting()
         {
         }

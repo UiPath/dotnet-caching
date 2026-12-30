@@ -78,7 +78,7 @@ internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : I
     /// <summary>Reads that went through the check-and-read script.</summary>
     public int ScriptReads => Volatile.Read(ref _scriptReads);
 
-    /// <summary>How often <paramref name="op"/> was called; <see cref="Op.Info"/> and <see cref="Op.Groups"/> count the checks sent with a read.</summary>
+    /// <summary>How often <paramref name="op"/> was called; <see cref="Op.Info"/> counts the checks sent with a read, <see cref="Op.Groups"/> those and the script's that take the group's position.</summary>
     public int Calls(Op op) => Volatile.Read(ref _calls[(int)op]);
 
     public Task WhenAsync(Func<bool> condition)
@@ -182,6 +182,11 @@ internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : I
     public Task<RedisResult> CheckAndReadAsync(bool full)
     {
         Interlocked.Increment(ref _scriptReads);
+        if (full)
+        {
+            Interlocked.Increment(ref _calls[(int)Op.Groups]);
+        }
+
         return RunAsync(Op.Read, () => CheckAndReadCore(full));
     }
 
