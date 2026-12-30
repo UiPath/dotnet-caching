@@ -81,8 +81,10 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         var claimants = new List<string>();
         foreach (var format in _formats)
         {
-            var parsed = Read(format.First().StandardBinding, standardKey);
-            claimants.AddRange(format.Where(cache => TryMatch(cache, MoveSide.Standard, standardKey, parsed, underLibrary: false, includeUnversionedStandard: true).MayOwn).Select(cache => cache.Name));
+            // A format that fails says nothing about the key, so each cache whose scan covers the key may own it.
+            var parsed = Read(format.First().StandardBinding, standardKey, out var failed);
+            claimants.AddRange(format.Where(cache => (failed && GlobPatterns.Matches(cache.StandardPattern, standardKey))
+                || TryMatch(cache, MoveSide.Standard, standardKey, parsed, underLibrary: false, includeUnversionedStandard: true).MayOwn).Select(cache => cache.Name));
         }
 
         return claimants;
@@ -183,14 +185,18 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private static string[] Names(List<Claim> matches) => [.. matches.Select(c => c.Cache.Name).Order(StringComparer.Ordinal)];
 
-    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key)
+    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key) => Read(binding, key, out _);
+
+    private static (string? Caller, object? Parts) Read(StandardKeyBinding? binding, string key, out bool failed)
     {
+        failed = false;
         try
         {
             return binding?.Parse(key) ?? default;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            failed = true;
             return default;
         }
     }

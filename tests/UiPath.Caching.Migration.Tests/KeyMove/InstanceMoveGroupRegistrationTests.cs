@@ -53,6 +53,20 @@ public sealed class InstanceMoveGroupRegistrationTests
         (await ReasonAsync([Of("done", Finished, type == "hash" ? KeyMoveKind.Hash : KeyMoveKind.String, "same", _ => true), Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "same", _ => throw new FormatException())], "lib:n:same:1", type)).Should().Be(Unowned);
 
     [Theory]
+    [InlineData("String", "set")]
+    [InlineData("Hash", "set")]
+    [InlineData("Hash", "string")]
+    [InlineData("String", "string")]
+    public async Task A_key_counts_while_the_format_of_another_cache_fails_to_read_it(string kind, string type)
+    {
+        const string key = "lib:n:same:1";
+        var done = Of("done", Finished, type == "set" ? KeyMoveKind.Set : KeyMoveKind.String, "same", _ => true);
+
+        (await ReasonAsync([done, Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "same", _ => true, unreadable: key)], key, type, writesStandard: true)).Should().Be(Unowned);
+        (await ReasonAsync([done, Of("open", Moving, Enum.Parse<KeyMoveKind>(kind), "apart", unreadable: key)], key, type, writesStandard: true)).Should().BeNull("the scan pattern of that cache does not cover the key");
+    }
+
+    [Theory]
     [InlineData("string")]
     [InlineData("hash")]
     [InlineData("set")]
@@ -79,19 +93,21 @@ public sealed class InstanceMoveGroupRegistrationTests
         (await ReasonAsync(caches, Shared.Format("1", new StandardKeyParts(Shared.Parts, "v1", type)), type, writesStandard: true)).Should().BeNull();
     }
 
-    private static KeyMoveCacheRegistration Of(string name, string group, KeyMoveKind kind, string? keyspace = null, Func<string, bool>? owns = null, RedisStandardKeyFormat? format = null) => new()
+    private static KeyMoveCacheRegistration Of(string name, string group, KeyMoveKind kind, string? keyspace = null, Func<string, bool>? owns = null, RedisStandardKeyFormat? format = null, string? unreadable = null) => new()
     {
         Name = name,
         Group = group,
         Kind = kind,
         InPlacePattern = $"q:{name}:*",
         ParseInPlaceKey = key => key.StartsWith($"q:{name}:", StringComparison.Ordinal) ? key[$"q:{name}:".Length..] : null,
-        StandardKeyFormat = format ?? new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", keyspace ?? name),
+        StandardKeyFormat = unreadable is null ? FormatOf(keyspace ?? name, format) : new FailingFormat(FormatOf(keyspace ?? name, format), unreadable),
         Parts = format is null ? default : new StandardKeyParts(format.Parts, null, name),
         Version = format is null ? null : () => "v1",
         OwnsStandardKey = owns,
         InPlaceKeysHaveNoVersion = true,
     };
+
+    private static RedisStandardKeyFormat FormatOf(string keyspace, RedisStandardKeyFormat? format) => format ?? new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", keyspace);
 
     private static string StandardKeyOf(KeyMoveCacheRegistration cache, string key) =>
         cache.StandardKeyFormat.Format(key, cache.StandardKeyFormat.Parts.Count == 0 ? default : new StandardKeyParts(cache.StandardKeyFormat.Parts, "v1", cache.Parts[1]));
@@ -151,5 +167,18 @@ public sealed class InstanceMoveGroupRegistrationTests
 
         InstanceMoveGates.DestinationNotEmpty(inventory, Moving, allowStreams: false).Should().NotBeNull("a move of one group counts the key");
         return InstanceMoveGates.DestinationNotEmpty(inventory, Moving, allowStreams: false, otherGroups: [Finished], otherCaches: caches.Where(cache => cache.Group == Finished).Select(cache => cache.Name).ToHashSet())?.Reason;
+    }
+
+    // A format of the application, which does not say whether a key it cannot read is in its keyspace.
+    private sealed class FailingFormat(IStandardKeyFormat inner, string unreadable) : IStandardKeyFormat
+    {
+        public IReadOnlyList<string> Parts => inner.Parts;
+
+        public string Format(string key, StandardKeyParts parts) => inner.Format(key, parts);
+
+        public string Pattern(StandardKeyParts parts) => inner.Pattern(parts);
+
+        public bool TryParse(string standardKey, out string key, out StandardKeyParts parts) =>
+            standardKey == unreadable ? throw new FormatException() : inner.TryParse(standardKey, out key, out parts);
     }
 }
