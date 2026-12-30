@@ -10,6 +10,7 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
 
     private long _until = After(clock, runtime.Fences.Limit);
     private bool _waited;
+    private string? _ran;
     private string? _state;
     private int _reruns;
 
@@ -24,10 +25,6 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
     /// <summary>Whether only the state was in the way. The server answered each command of the run, so none is on its way, whether the run ends not sent or unknown.</summary>
     public static bool Stopped(InstanceWriteResult result) =>
         result is { Outcome: InstanceWriteOutcome.NotSent or InstanceWriteOutcome.Unknown, Reason: InstanceWriteResult.IdentityChanged or InstanceWriteResult.StatePending or InstanceWriteResult.ExitFenced };
-
-    /// <summary>The result of the last run in view of the runs before it.</summary>
-    public static InstanceWriteResult Ended(InstanceWriteWait? wait, InstanceWriteResult result) =>
-        wait is { Landed: true } && result.Outcome != InstanceWriteOutcome.Applied ? result with { Outcome = InstanceWriteOutcome.Unknown } : result;
 
     /// <summary>Waits until the node acts under a state the write can run in; false when its time is over or the state closes it. The caller gives its unit back first, else it holds back the node's ack of that state.</summary>
     /// <param name="stopped">Null when the write was not admitted.</param>
@@ -45,9 +42,10 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
         var fenced = stopped is { Reason: InstanceWriteResult.ExitFenced } ? under?.Id : null;
         if (fenced is not null)
         {
-            // Starts the group's time, also when the state read then takes long.
-            _ = runtime.Fences.Waits(group, fenced);
+            _until = Math.Min(_until, After(clock, runtime.Fences.Left(group, fenced)));
         }
+
+        _ran = under?.Id ?? _ran;
 
         // The first catch-up may have reused a state read from before the refusal.
         var paused = _waited;
@@ -70,7 +68,7 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
 
         while (runtime.State(group) is { } state && InstanceWritePrograms.Of(state, cache.NoOrigin, delete: false) != InstanceWriteProgram.Closed)
         {
-            if ((state.Id == fenced ? Fenced(state.Id, paused) : Durable(state)) is { } runs)
+            if ((state.Id == fenced ? Fenced(paused) : Durable(state)) is { } runs)
             {
                 return runs;
             }
@@ -86,9 +84,9 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
     private static long After(TimeProvider clock, TimeSpan time) => clock.GetTimestamp() + (long)(time.TotalSeconds * clock.TimestampFrequency);
 
     // The state keeps its id while the fence is up, and only a run shows that the fence is gone, so there is one a poll.
-    private bool? Fenced(string id, bool paused)
+    private bool? Fenced(bool paused)
     {
-        if (Over || !runtime.Fences.Waits(group, id))
+        if (Over)
         {
             return false;
         }
@@ -101,6 +99,12 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
         if (!state.Durable && state.State != KeyMoveStates.Off)
         {
             return Over ? false : null;
+        }
+
+        // At the limit only a state it has not run under yet gets a run, for the one that turned durable in the same moment.
+        if (Over && state.Id == _ran)
+        {
+            return false;
         }
 
         if (_state != state.Id)

@@ -252,6 +252,7 @@ public sealed class InstanceMoveWriteWaitTests
         (await Operations[name](rig, Ct)).Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(30)));
 
         rig.Src.Commands.Should().ContainSingle();
+        Units(rig).Should().Be(0, "the refused run has nothing on its way that the node must wait for");
     }
 
     // The state read hangs: the write that began it leaves at its limit, and the read goes on for the one that came later.
@@ -273,6 +274,7 @@ public sealed class InstanceMoveWriteWaitTests
         _clock.Advance(Poll);
 
         (await first.WaitAsync(TestContext.Current.CancellationToken)).Outcome.Should().Be(landed ? WriteOutcome.Unknown : WriteOutcome.NotSent);
+        rig.Src.Commands.Should().HaveCount(2, "each write ran once, and none after its limit under the state it was refused in");
         second.IsCompleted.Should().BeFalse();
         rig.Src.ControlId = Switching.Id;
         rig.Runtime.Current = Switching;
@@ -329,6 +331,45 @@ public sealed class InstanceMoveWriteWaitTests
         await WaitsAsync(third);
         await PollAsync(third, TimeSpan.FromSeconds(10));
         (await third).Outcome.Should().Be(WriteOutcome.NotSent);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task A_write_behind_a_fence_whose_time_is_over_does_not_wait_for_a_state_read_that_does_not_answer()
+    {
+        var rig = Rig(Copied, serverHolds: Copied);
+        rig.Src.Fenced = true;
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Runtime.CatchingUp = () => read.Task;
+        var first = rig.Client.RemoveAsync(Key, Ct).AsTask();
+        _clock.Advance(TimeSpan.FromSeconds(10));
+        (await first.WaitAsync(TestContext.Current.CancellationToken)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        var later = rig.Client.RemoveAsync(Key, Ct).AsTask();
+
+        (await later.WaitAsync(TestContext.Current.CancellationToken)).Outcome.Should().Be(WriteOutcome.NotSent);
+        rig.Runtime.CatchUps.Should().Be(2, "it still starts the read that finds the next state");
+        read.SetResult();
+    }
+
+    // The gate took the identity from the source while the destination could not be read, so a write is admitted under the state that is still pending.
+    [Theory(Timeout = 10000)]
+    [InlineData("hash merge")]
+    [InlineData("hash field removal")]
+    public async Task A_field_write_admitted_under_a_pending_state_waits_for_it(string name)
+    {
+        var pending = MemoryMoveRig.Pending(KeyMoveStates.Copying, Preparing);
+        var rig = Rig(pending, serverHolds: pending, noOrigin: true);
+        rig.Src[Data] = "copy";
+
+        var write = Operations[name](rig, Ct).AsTask();
+        await WaitsAsync(write);
+
+        rig.Src.Commands.Should().BeEmpty();
+        var next = Preparing with { Ep = pending.Ep + 1, Id = pending.Id };
+        rig.Runtime.Gate.Switch(MemoryMoveRig.Group, next.Ep, next.Id);
+        rig.Runtime.Current = next;
+        _clock.Advance(Poll);
+        (await write.WaitAsync(TestContext.Current.CancellationToken)).Outcome.Should().Be(WriteOutcome.Committed);
     }
 
     [Theory]

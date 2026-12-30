@@ -8,7 +8,8 @@ internal readonly struct InstanceMoveSteps(
 {
     public static bool BeforeSweep(InstanceAdmission admission) => admission.State is { State: KeyMoveStates.Done } state && state.Swept != state.Id;
 
-    public WriteResult Typed(string key, InstanceWriteResult result, InstanceAdmission admission)
+    // After a run that may have landed the write stays unknown whatever refuses the last one, but only a run that may still be on its way keeps its unit.
+    public WriteResult Typed(string key, InstanceWriteResult result, InstanceAdmission admission, InstanceWriteWait? wait = null)
     {
         if (result.Outcome != InstanceWriteOutcome.Applied)
         {
@@ -23,16 +24,15 @@ internal readonly struct InstanceMoveSteps(
                 HoldAdmission(key, admission);
                 return WriteResult.UnknownWithin(settleWithin());
             default:
-                return WriteOutcome.NotSent;
+                return NotApplied(wait);
         }
     }
 
     // A write no run of which was left to try. Its runs were answered, so there is no unit to keep, only the key's local copy to hold back when one may have landed.
     public WriteResult Unfinished(InstanceWriteWait? wait)
     {
-        var landed = wait is { Landed: true };
-        runtime.Writer.Unwritten?.Invoke(new InstanceWriteResult(landed ? InstanceWriteOutcome.Unknown : InstanceWriteOutcome.NotSent, wait?.Reason));
-        return landed ? WriteResult.UnknownWithin(settleWithin()) : WriteOutcome.NotSent;
+        runtime.Writer.Unwritten?.Invoke(new InstanceWriteResult(InstanceWriteOutcome.NotSent, wait?.Reason));
+        return NotApplied(wait);
     }
 
     // A command with no identity may land after the node acknowledges the next one, so its unit stays counted for as long as the command can stay in flight.
@@ -132,4 +132,6 @@ internal readonly struct InstanceMoveSteps(
         };
         return life is > 0 ? life : null;
     }
+
+    private WriteResult NotApplied(InstanceWriteWait? wait) => wait is { Landed: true } ? WriteResult.UnknownWithin(settleWithin()) : WriteOutcome.NotSent;
 }

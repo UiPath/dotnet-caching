@@ -124,7 +124,7 @@ public sealed class InstanceMoveClientTests(TwoServerFixture fixture)
         await rig.UseAsync(KeyMoveStates.Preparing);
         await rig.Kit.RawDst.HashSetAsync(rig.Records(RecordSide.Dst, "k").Effect.Control, StateFields.Id, "newer");
 
-        var result = await rig.Client.SetAsync("k", new Item(Written), null, Ct);
+        var result = await rig.EndsAsync(rig.Client.SetAsync("k", new Item(Written), null, Ct));
 
         result.Should().Be(WriteResult.UnknownWithin(Settle));
     }

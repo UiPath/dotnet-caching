@@ -203,7 +203,7 @@ internal sealed partial class InstanceMoveHashClient<T>
                 var result = await SendAsync(logical, ready, effect, life, admission.State, cancellationToken).ConfigureAwait(false);
                 if (!InstanceWriteWait.Stopped(result))
                 {
-                    return _steps.Typed(key, InstanceWriteWait.Ended(wait, result), admission);
+                    return _steps.Typed(key, result, admission, wait);
                 }
 
                 stopped = result;
@@ -226,8 +226,9 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
     }
 
+    // The writer refuses a write under a pending state, one the state closes first, before it sends anything.
     private ValueTask<FieldReady> ReadyAsync(string logical, InstanceHashEffect? effect, StateRecord state, CancellationToken cancellationToken) =>
-        effect is { Whole: false } ? FieldWriteReadyAsync(logical, state, cancellationToken) : new ValueTask<FieldReady>(FieldReady.Ready);
+        effect is { Whole: false } && (state.Durable || state.State == KeyMoveStates.Off) ? FieldWriteReadyAsync(logical, state, cancellationToken) : new ValueTask<FieldReady>(FieldReady.Ready);
 
     // A field write that deletes runs the same program and checks as a key delete, so both copies go and a read loads the hash again from the origin.
     private Task<InstanceWriteResult> SendAsync(string logical, FieldReady ready, InstanceHashEffect? effect, long life, StateRecord state, CancellationToken cancellationToken) => ready switch

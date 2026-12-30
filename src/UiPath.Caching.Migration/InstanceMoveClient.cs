@@ -369,7 +369,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
                 var result = await _runtime.Writer.WriteAsync(_group, _standardKey(key), _cache, admission.State, effect, lifetime, cancellationToken).ConfigureAwait(false);
                 if (!InstanceWriteWait.Stopped(result))
                 {
-                    return _steps.Typed(key, InstanceWriteWait.Ended(wait, result), admission);
+                    return _steps.Typed(key, result, admission, wait);
                 }
 
                 stopped = result;

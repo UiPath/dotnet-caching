@@ -50,6 +50,7 @@ internal sealed class MemoryServer
     {
         (nameof(IDatabase.StringGetAsync), RedisKey key) => GetAsync(key, args),
         (nameof(IDatabase.StringGetAsync), RedisKey[] keys) => GetManyAsync(keys, args),
+        (nameof(IDatabase.HashGetAsync), RedisKey) when args[1] is RedisValue[] => Task.FromResult<RedisValue[]>([ControlId, RedisValue.Null]),
         (nameof(IDatabase.HashGetAsync), RedisKey) => CheckFails is { } failure ? Task.FromException<RedisValue>(failure) : Task.FromResult(ControlId),
         (nameof(IDatabase.KeyExistsAsync), RedisKey key) => Task.FromResult(!_data.GetValueOrDefault(key).IsNull),
         (nameof(IDatabase.ScriptEvaluateAsync), string) when args[2] is RedisValue[] { Length: 3 } => RoomAsync(),
