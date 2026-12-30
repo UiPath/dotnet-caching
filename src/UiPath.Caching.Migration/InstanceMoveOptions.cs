@@ -11,7 +11,7 @@ public sealed class InstanceMoveOptions
     /// <summary>The stage of each group, read on every leader pass.</summary>
     public required IMigrationStageSource StageSource { get; init; }
 
-    /// <summary>The groups the move drives; each is registered with <see cref="KeyMoveBuilder.AddGroup"/>.</summary>
+    /// <summary>The groups the move drives, in the order in which they move; each is registered with <see cref="KeyMoveBuilder.AddGroup"/>. A group starts only once every group before it is done and swept.</summary>
     public required IReadOnlyList<string> Groups { get; init; }
 
     /// <summary>How far Redis time on the destination can fall behind elapsed time, including a change of primary; a deployment fact with no default. It comes off the time a step has to commit, so keep it small.</summary>

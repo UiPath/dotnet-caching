@@ -67,6 +67,29 @@ internal static partial class InstanceMoveGates
         return StartGates.StandardEmpty((movable + drainKeys + records - checkpoint + foreign, destination.Invalid > CountOf(destination.InvalidSetsByGroup, otherGroups)), DestinationEmpty);
     }
 
+    /// <summary>The groups that go before the group, in the order of <see cref="InstanceMoveOptions.Groups"/>.</summary>
+    internal static IEnumerable<string> EarlierGroups(IReadOnlyList<string> groups, string group) => groups.TakeWhile(other => other != group);
+
+    /// <summary>The first unfinished one of the groups that go before a group, or null. Unlike a peer of a start, a group with no state record counts: it was not enabled, or its record is lost.</summary>
+    internal static async Task<GateFailure?> EarlierGroupAsync(IEnumerable<string> earlier, Func<string, Task<StateRecord?>> readState)
+    {
+        foreach (var group in earlier)
+        {
+            var waiting = await readState(group).ConfigureAwait(false) switch
+            {
+                null => $"{group}:no_state_record",
+                { State: KeyMoveStates.Off } => $"{group}:not_started",
+                var state => Unfinished(state) ? group : null,
+            };
+            if (waiting is not null)
+            {
+                return new GateFailure(OtherGroups, waiting);
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>What <paramref name="counts"/> holds for <paramref name="names"/> together.</summary>
     internal static long CountOf(IReadOnlyDictionary<string, long> counts, IReadOnlyCollection<string>? names) =>
         names is null ? 0 : counts.Where(entry => names.Contains(entry.Key)).Sum(entry => entry.Value);

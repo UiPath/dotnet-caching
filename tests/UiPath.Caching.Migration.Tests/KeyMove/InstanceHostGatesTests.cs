@@ -401,6 +401,18 @@ public sealed class InstanceHostGatesTests
         SuffixRegistration(null, set, other).SetPatterns.Should().BeNull();
     }
 
+    // The caches and the AddGroup calls are free to come in another order.
+    [Fact]
+    public void The_groups_move_in_the_order_of_the_options()
+    {
+        var options = new InstanceMoveOptions { Groups = ["c", "a", "b"], Source = null!, StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)) };
+
+        var parts = Parts(Options(null) with { Move = options.ToSpec() }, [LibraryTests.KeyMove.RegisteredTraitsTests.Cache("rows") with { Group = "a" }, LibraryTests.KeyMove.RegisteredTraitsTests.Cache("more") with { Group = "c" }]);
+
+        InstanceMoveGates.EarlierGroups(parts.Groups, "c").Should().BeEmpty();
+        InstanceMoveGates.EarlierGroups(parts.Groups, "b").Should().Equal("c", "a");
+    }
+
     [Fact]
     public void The_registration_the_host_builds_names_the_final_patterns_the_in_place_patterns_and_the_set_that_cannot_be_read()
     {

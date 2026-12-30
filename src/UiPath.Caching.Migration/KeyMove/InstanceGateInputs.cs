@@ -60,6 +60,9 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         };
     }
 
+    /// <summary>The groups of the move that go before the group.</summary>
+    public IEnumerable<string> EarlierGroupsOf(string group) => InstanceMoveGates.EarlierGroups(gates.Groups, group);
+
     /// <summary>What the gates need to know about the caches of the group.</summary>
     public IReadOnlyList<InstanceMoveCacheRequirements> RequirementsOf(string group) =>
         [.. readers.Caches.Where(cache => cache.Group == group).Select(cache => Requirements(cache, gates.StreamCaches.Contains(cache.Name)))];

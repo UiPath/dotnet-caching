@@ -225,6 +225,58 @@ public sealed partial class InstanceMoveGateTests
         failures.Should().Equal(new GateFailure("instance.other_groups", Peer));
     }
 
+    [Theory]
+    [InlineData("absent", Peer + ":no_state_record")]
+    [InlineData("off", Peer + ":not_started")]
+    [InlineData("copying", Peer)]
+    [InlineData("unswept", Peer)]
+    [InlineData("undurable", Peer)]
+    [InlineData("swept", null)]
+    public async Task A_group_waits_for_the_first_unfinished_group_registered_before_it(string condition, string? reason)
+    {
+        var peer = condition switch
+        {
+            "absent" => null,
+            "off" => PlannerKit.State(),
+            "copying" => PlannerKit.State(KeyMoveStates.Copying),
+            "unswept" => PlannerKit.State(KeyMoveStates.Done),
+            "undurable" => PlannerKit.State(KeyMoveStates.Done, durable: false, swept: "id10"),
+            _ => PlannerKit.State(KeyMoveStates.Done, swept: "id10"),
+        };
+        var done = PlannerKit.State(KeyMoveStates.Done, swept: "id10");
+
+        var failure = await InstanceMoveGates.EarlierGroupAsync(["first", Peer], group => Task.FromResult(group == Peer ? peer : done));
+
+        failure.Should().Be(reason is null ? null : new GateFailure("instance.other_groups", reason));
+    }
+
+    [Fact]
+    public async Task Every_group_still_moves_when_a_release_changes_the_order_after_the_first_one_is_done()
+    {
+        var states = new Dictionary<string, StateRecord?>
+        {
+            ["one"] = PlannerKit.State(KeyMoveStates.Done, swept: "id10"),
+            ["two"] = PlannerKit.State(),
+            ["three"] = PlannerKit.State(),
+        };
+        string[] order = ["three", "one", "two"];
+        var moved = new List<string>();
+        for (var round = 0; round < order.Length; round++)
+        {
+            // The last group asks first, so only the order can hold it back.
+            foreach (var group in order.Reverse().Where(group => states[group] is { State: KeyMoveStates.Off }).ToArray())
+            {
+                if (await InstanceMoveGates.EarlierGroupAsync(order.TakeWhile(other => other != group), other => Task.FromResult(states[other])) is null)
+                {
+                    states[group] = PlannerKit.State(KeyMoveStates.Done, swept: "id10");
+                    moved.Add(group);
+                }
+            }
+        }
+
+        moved.Should().Equal("three", "two");
+    }
+
     private static Dictionary<string, long> Counts(string name, long count) => new() { [name] = count };
 
     private static InstanceMoveGateInput WithoutStreamsAndScripts(InstanceMoveGateInput input)

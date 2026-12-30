@@ -42,6 +42,13 @@ internal static partial class StepPlanner
             return StepPlan.Nothing;
         }
 
+        // The groups of an instance move start in the order of the options. A group can wait here for hours, so it asks before its dry run and its scans.
+        // A stored claim token means that its start began before and keeps every other group out, so it goes on even when the order has changed since.
+        if (i.State.Field(StateFields.PendToken).Length == 0 && i.EarlierGroup is { } earlier && await earlier().ConfigureAwait(false) is { } waiting)
+        {
+            return StartBlocked([waiting]);
+        }
+
         // An instance move's planner reads the destination's node list, so a view that is not stable names that side.
         var onInstances = StartGates.SidesOnInstances(i);
         var failures = StartGates.Readiness(i, options, onInstances, onInstances ? "dst" : null);
