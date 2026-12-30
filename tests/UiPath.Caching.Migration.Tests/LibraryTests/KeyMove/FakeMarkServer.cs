@@ -37,7 +37,7 @@ internal sealed class FakeMarkServer
             _ => InterceptingProxy.Proceed,
         });
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
-        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => Equals(call.Arg<EndPoint>(), address) ? Server : _next is { } next && Equals(call.Arg<EndPoint>(), next.Server.EndPoint) ? next.Server : Elsewhere(call.Arg<EndPoint>()));
+        multiplexer.GetServer(Arg.Any<EndPoint>(), Arg.Any<object?>()).Returns(call => ServerAt(call.Arg<EndPoint>()));
         var database = Substitute.For<IDatabase>();
         database.Multiplexer.Returns(multiplexer);
         database.Database.Returns(Database);
@@ -111,6 +111,16 @@ internal sealed class FakeMarkServer
         var server = Substitute.For<IServer>();
         server.EndPoint.Returns(endpoint);
         return server;
+    }
+
+    private IServer ServerAt(EndPoint endpoint)
+    {
+        if (Equals(endpoint, Server.EndPoint))
+        {
+            return Server;
+        }
+
+        return _next is { } next && Equals(endpoint, next.Server.EndPoint) ? next.Server : Elsewhere(endpoint);
     }
 
     private async Task<RedisResult> EchoAsync(object echoed)
