@@ -206,6 +206,59 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task Two_groups_move_at_the_same_time_and_one_turns_back_while_the_other_closes()
+    {
+        await using var host = await MovingCacheHost.CreateAsync(fixture, mixed: true, twoGroups: true);
+        string[] groups = [MovingCacheHost.Group, MovingCacheHost.SecondGroup];
+        await WriteBothAsync(host, 1);
+        await ForEachAsync(() => host.PrepareMoveAsync());
+        await ForEachAsync(() => host.SetStageAsync(3));
+        foreach (var stage in new[] { "S1", "S2", "S3" })
+        {
+            await ForEachAsync(() => host.AdvanceAsync(stage));
+            await ReadBothAsync(host, 1);
+        }
+
+        await WriteBothAsync(host, 2);
+        await host.StartMoverAsync();
+        await ForEachAsync(() => host.WaitForGroupMoverPassAsync(host.Moving));
+        await ForEachAsync(() => host.SetStageAsync(4));
+        await ForEachAsync(() => host.AdvanceAsync("S4"));
+        await ReadBothAsync(host, 2);
+
+        // The steps of the two groups alternate, so neither has the server to itself.
+        host.Moving = MovingCacheHost.SecondGroup;
+        await host.SetStageAsync(2);
+        await host.AdvanceAsync("S1", "rev");
+        host.Moving = MovingCacheHost.Group;
+        await host.SetStageAsync(5);
+        await host.AdvanceAsync("S5");
+        await ReadBothAsync(host, 2);
+        host.Moving = MovingCacheHost.SecondGroup;
+        await host.AdvanceAsync("S3", "rev");
+        await host.WaitForGroupMoverPassAsync(host.Moving, "rev");
+        await host.AdvanceAsync("S4", "rev");
+        await host.AdvanceAsync("S0", "none");
+
+        await ReadBothAsync(host, 2);
+        host.Moving = MovingCacheHost.Group;
+        (await host.StateAsync()).State.Should().Be("S5");
+        (await host.KeysOfAsync(MovingCacheHost.CacheId, MoveSide.InPlace)).Should().BeEmpty();
+        (await host.KeysOfAsync(MovingCacheHost.CacheId, MoveSide.Standard)).Should().Equal(host.KeyOf(MovingCacheHost.CacheId, MoveSide.Standard, "k"));
+        (await host.KeysOfAsync(MovingCacheHost.TextsId, MoveSide.Standard)).Should().BeEmpty();
+        (await host.KeysOfAsync(MovingCacheHost.TextsId, MoveSide.InPlace)).Should().Equal(host.KeyOf(MovingCacheHost.TextsId, MoveSide.InPlace, "k"));
+
+        async Task ForEachAsync(Func<Task> step)
+        {
+            foreach (var group in groups)
+            {
+                host.Moving = group;
+                await step();
+            }
+        }
+    }
+
+    [Fact]
     public async Task Closing_with_accepted_no_origin_residue_keeps_exactly_the_acknowledged_in_place_key()
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture, acceptRefill: true);
@@ -225,6 +278,22 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
         (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("cached-null"));
         (await host.Db.StringGetAsync(host.InPlace("cached-null")).WaitAsync(Ct)).Should().Be(RedisValue.EmptyString);
         await host.AssertStandardLedgerAsync(new Dictionary<string, List<long>?> { ["movable"] = [17], ["cached-null"] = null });
+    }
+
+    private static async Task WriteBothAsync(MovingCacheHost host, long value)
+    {
+        foreach (var cache in new[] { host.Cache, host.Texts })
+        {
+            (await cache.SetAsync(CacheKey.Verbatim("k"), [value], Ct)).Should().BeTrue();
+        }
+    }
+
+    private static async Task ReadBothAsync(MovingCacheHost host, long value)
+    {
+        foreach (var cache in new[] { host.Cache, host.Texts })
+        {
+            (await cache.GetAsync(CacheKey.Verbatim("k"), Ct)).Should().Equal(value);
+        }
     }
 
     private static async Task EnterCopyingAsync(MovingCacheHost host)

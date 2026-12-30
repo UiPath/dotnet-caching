@@ -12,6 +12,8 @@ public sealed class InstanceMoveGroupStreamsTests(TwoServerFixture fixture)
     private const string First = InstanceMoveFleet.Group;
     private const string Second = InstanceMoveFleet.SecondGroup;
     private const string Third = InstanceMoveFleet.ThirdGroup;
+    private const string Queue = "queue";
+    private const string OtherQueue = "other-queue";
     private const string Orphan = "urn:orphan";
 
     // Longer than the clock moves in a test, so only an event takes a local copy away.
@@ -52,10 +54,10 @@ public sealed class InstanceMoveGroupStreamsTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task The_way_back_of_the_second_group_leaves_the_streams_and_keys_of_the_finished_one()
+    public async Task The_way_back_of_the_second_group_leaves_the_streams_sets_and_keys_of_the_finished_one()
     {
         string[] groups = [First, Second];
-        await using var fleet = await StartAsync(groups);
+        await using var fleet = await StartAsync(groups, (Queue, First), (OtherQueue, Second));
         await WriteEverywhereAsync(fleet, groups);
         await InstanceMoveGroupsTests.MoveAsync(fleet, First, KeyMoveStates.Copied);
         await CloseAsync(fleet, First);
@@ -66,12 +68,17 @@ public sealed class InstanceMoveGroupStreamsTests(TwoServerFixture fixture)
         await fleet.AddConsumerGroupAsync(RecordSide.Dst, First, Orphan);
         var streams = await StreamsAsync(fleet, RecordSide.Dst, First);
         var data = await DataAsync(fleet, First);
+        (await fleet.Set(0, Queue).AddAsync("q", new Item("kept"), null, Ct)).Should().BeTrue(fleet.Diagnostics());
 
         await fleet.SetFlagAsync(InstanceMoveFleet.Off);
         await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 90);
 
         (await StreamsAsync(fleet, RecordSide.Dst, First)).Should().Equal(streams).And.OnlyContain(stream => stream.Value.Contains(Orphan, StringComparison.Ordinal));
         (await DataAsync(fleet, First)).Should().Equal(data).And.NotBeEmpty();
+        (await fleet.Set(1, Queue).MembersAsync<Item>("q", null, Ct)).Should().Equal(new Item("kept"));
+        (await DataAsync(fleet, Second)).Should().BeEmpty("the way back leaves no key of the second group on the destination");
+        (await fleet.Set(0, OtherQueue).AddAsync("q", new Item("back"), null, Ct)).Should().BeTrue(fleet.Diagnostics());
+        (await fleet.Set(1, OtherQueue).PopAsync<Item>("q", null, Ct)).Should().Be(new Item("back"));
         await ShouldHoldNoEntryAsync(fleet, RecordSide.Src, First);
         await WriteEverywhereAsync(fleet, groups);
     }
@@ -162,11 +169,12 @@ public sealed class InstanceMoveGroupStreamsTests(TwoServerFixture fixture)
         }
     }
 
-    private Task<InstanceMoveFleet> StartAsync(string[] groups) =>
+    private Task<InstanceMoveFleet> StartAsync(string[] groups, params (string Name, string Group)[] sets) =>
         InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions
         {
             Nodes = Nodes,
             Groups = groups,
+            SetCaches = sets,
             Caches = [.. groups.SelectMany(CachesOf, (group, cache) => InstanceMoveFleet.StringCache(cache, localCap: LocalCap, group: group))],
         });
 }
