@@ -162,7 +162,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var result = await ExecuteAsync(group, state, input, plan, memory, cancellationToken).ConfigureAwait(false);
         if (plan.Kind == StepKind.Resume)
         {
-            memory.LacksEvidence = result is { NeedsGateEvidence: true } ? state.Identity : null;
+            memory.NoteEvidence(result, state.Identity);
         }
 
         await FollowEvidenceAsync(group, state, result, memory, cancellationToken).ConfigureAwait(false);
@@ -666,11 +666,13 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         /// <summary>The last clean scan of the witnessed keys and the state it read, so a step pays for it once and not on each attempt.</summary>
         public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
 
-        /// <summary>The pending transition an attempt of this leader left only because gate evidence was missing; that one does not wait for the retry time.</summary>
+        /// <summary>The pending transition an attempt of this leader left only for gate evidence that comes by itself; that one does not wait for the retry time.</summary>
         public string? LacksEvidence { get; set; }
 
         /// <summary>The durable state whose next transition was put off because its gate evidence would run out within the attempt, and how often.</summary>
         public (string? Identity, int Readings) ShortEvidence { get; set; }
+
+        public void NoteEvidence(TransitionResult? result, string pending) => LacksEvidence = result is { RetriesAtOnce: true } ? pending : null;
 
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());

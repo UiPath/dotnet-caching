@@ -176,11 +176,14 @@ internal sealed partial class InstanceTransitionSequence(
     private static TransitionResult ContractHold() =>
         new(TransitionOutcome.BarrierStuck, Detail: ContractHoldDetail);
 
-    // The reasons follow the sentence, so a caller that reads the alerts sees what holds the transition.
-    private static TransitionResult GateBlocked(Episode episode) => new(
+    // The reasons follow the sentence, so a caller that reads the alerts sees what holds the transition. A gate that refused nothing gave evidence that ran out or was of another generation, unless the caller says otherwise.
+    private static TransitionResult GateBlocked(Episode episode, bool ranOut = true) => new(
         TransitionOutcome.BarrierStuck,
         Detail: episode.GateFailures.Count == 0 ? GateBlockedDetail : $"{GateBlockedDetail}: {string.Join(',', episode.GateFailures)}",
-        NeedsGateEvidence: true);
+        NeedsGateEvidence: true)
+    {
+        RetriesAtOnce = episode.GateFailures.Count == 0 ? ranOut : PendingRecheck.LacksOnlyScans(episode.GateFailures),
+    };
 
     private static TransitionResult AdminRequired() =>
         new(TransitionOutcome.BarrierStuck, Detail: "destination_barrier_admin_required");
@@ -224,7 +227,7 @@ internal sealed partial class InstanceTransitionSequence(
     // writes the marker that prevents abandonment.
     private static async Task<TransitionResult?> CheckApprovedClaimsAsync(Episode episode, CancellationToken cancellationToken) =>
         episode.AlreadyDurable || episode.Approval?.ReadOpenClaims is not { } readClaims ||
-        await readClaims(cancellationToken).ConfigureAwait(false) ? null : GateBlocked(episode);
+        await readClaims(cancellationToken).ConfigureAwait(false) ? null : GateBlocked(episode, ranOut: false);
 
     private static bool ValidPendingPredecessor(StateRecord state)
     {
@@ -320,7 +323,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (approval.ReadOpenClaims is null)
         {
-            return GateBlocked(episode);
+            return GateBlocked(episode, ranOut: false);
         }
 
         return approval.Matches(group, expected, target) && await ApprovalIsCurrentAsync(approval, cancellationToken).ConfigureAwait(false)
@@ -481,7 +484,7 @@ internal sealed partial class InstanceTransitionSequence(
             // The marker controls abandonment. Every unpublished gated state still needs current evidence.
             if (episode.Sequence.RecheckInstanceGate is not { } recheck)
             {
-                return GateBlocked(episode);
+                return GateBlocked(episode, ranOut: false);
             }
 
             episode.GateRefreshed = true;
@@ -690,7 +693,7 @@ internal sealed partial class InstanceTransitionSequence(
         return episode.Approval is { ReadOpenClaims: not null } approval && approval.Matches(group, state) &&
             await ApprovalIsCurrentAsync(approval, cancellationToken).ConfigureAwait(false)
             ? null
-            : GateBlocked(episode);
+            : GateBlocked(episode, ranOut: episode.Approval is { ReadOpenClaims: not null });
     }
 
     // A resumable stop, reported once: the stop of a sequence that is blocked is never Completed, and past the marker never an abort.

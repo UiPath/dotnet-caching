@@ -7,8 +7,11 @@ internal sealed class PendingRecheck(InstanceMoveGateInput gate, StageDriverOpti
     private const int Rounds = 4;
 
     /// <summary>Whether all the decision lacks are inventory scans that have not ended.</summary>
-    public static bool LacksOnlyScans(InstanceGateDecision decision) =>
-        decision.Failures.Count > 0 && decision.Failures.All(failure => failure.Reason == InstanceInventoryCache.Pending);
+    public static bool LacksOnlyScans(InstanceGateDecision decision) => LacksOnlyScans(decision.Failures);
+
+    /// <inheritdoc cref="LacksOnlyScans(InstanceGateDecision)"/>
+    public static bool LacksOnlyScans(IReadOnlyList<GateFailure> failures) =>
+        failures.Count > 0 && failures.All(failure => failure.Reason == InstanceInventoryCache.Pending);
 
     /// <summary>Waits until the scans end or the time is over; what a failed scan found is for the read that follows.</summary>
     public static async Task<bool> EndAsync(Task scans, TimeSpan limit, TimeProvider time, CancellationToken cancellationToken)

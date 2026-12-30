@@ -341,7 +341,7 @@ internal sealed partial class StageDriver
         {
             var pending = $"{ep}:{target.Id}";
             memory.Seed(pending, time);
-            memory.LacksEvidence = result.NeedsGateEvidence ? pending : null;
+            memory.NoteEvidence(result, pending);
         }
 
         return result;

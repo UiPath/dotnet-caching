@@ -30,10 +30,12 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
         sequence!.Attempts.Should().Be(misses + 1);
     }
 
-    [Fact]
-    public async Task An_attempt_that_stopped_for_another_reason_is_resumed_only_after_DurRetry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_attempt_that_stopped_for_another_reason_is_resumed_only_after_DurRetry(bool refused)
     {
-        await using var kit = await CreateAsync(inner => new EvidenceGapSequence(inner) { Misses = 1, NeedsGateEvidence = false });
+        await using var kit = await CreateAsync(inner => new EvidenceGapSequence(inner) { Misses = 1, NeedsGateEvidence = refused, RetriesAtOnce = false });
         await kit.StepAsync(TimeSpan.FromSeconds(9));
 
         (await kit.StepAsync(TimeSpan.FromSeconds(1)))!.Plan.Kind.Should().Be(StepKind.None);
@@ -142,6 +144,8 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
 
         public bool NeedsGateEvidence { get; init; } = true;
 
+        public bool RetriesAtOnce { get; init; } = true;
+
         public (string State, StateKit Kit)? Target { get; set; }
 
         public int Attempts { get; private set; }
@@ -169,6 +173,7 @@ public class StageDriverOwnPendingTests(RedisContainerFixture fixture)
         public Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken) =>
             Target is not null && Attempts++ < Misses ? Task.FromResult(Missed()) : inner.ResumeAsync(group, sequence, cancellationToken);
 
-        private TransitionResult Missed() => new(TransitionOutcome.BarrierStuck, Detail: "evidence", NeedsGateEvidence: NeedsGateEvidence);
+        private TransitionResult Missed() =>
+            new(TransitionOutcome.BarrierStuck, Detail: "evidence", NeedsGateEvidence: NeedsGateEvidence) { RetriesAtOnce = RetriesAtOnce };
     }
 }

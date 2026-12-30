@@ -39,8 +39,10 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
         checks.Should().Equal(target.Id);
     }
 
-    [Fact]
-    public async Task A_renewal_the_gate_refuses_leaves_the_state_pending_and_is_not_asked_again()
+    [Theory]
+    [InlineData(KeyMoveGateIds.StartNodeList, "stale:n2", false)]
+    [InlineData(KeyMoveGateIds.CloseInventory, InstanceInventoryCache.Pending, true)]
+    public async Task A_renewal_the_gate_refuses_leaves_the_state_pending_and_is_not_asked_again(string gate, string reason, bool retriesAtOnce)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (prior, target) = await SeedAsync(kit, KeyMoveStates.Off, KeyMoveStates.Preparing, 0);
@@ -49,13 +51,26 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
         var result = await RunAsync(kit, prior, target, 3, Spending(kit), (_, _) =>
         {
             checks++;
-            return new InstanceGateDecision([new GateFailure(KeyMoveGateIds.StartNodeList, "stale:n2")]);
+            return new InstanceGateDecision([new GateFailure(gate, reason)]);
         });
 
         result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence);
-        result.Detail.Should().Contain("stale:n2");
+        result.RetriesAtOnce.Should().Be(retriesAtOnce, "only a scan ends by itself");
+        result.Detail.Should().Contain(reason);
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && !state.Durable);
         checks.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_claim_that_is_not_open_stops_the_step_and_is_not_asked_again_at_once()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (prior, target) = await SeedAsync(kit, KeyMoveStates.Off, KeyMoveStates.Preparing, 0);
+        var approval = await ApproveAsync(kit, prior, target, 3) with { ReadOpenClaims = _ => Task.FromResult(false) };
+
+        var result = await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, new SequenceOptions { GateApproval = approval }, Ct);
+
+        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence && !refused.RetriesAtOnce);
     }
 
     [Theory]
@@ -76,7 +91,7 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
 
         var result = await RunAsync(kit, prior, target, bound, options, gateAnswersShort ? (_, approval) => new InstanceGateDecision([], approval with { ExpiresAt = kit.Time.GetUtcNow().AddSeconds(bound) }) : null);
 
-        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence);
+        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence && refused.RetriesAtOnce);
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && !state.Durable && !state.HasBegunCommit);
 
         var abandoned = await kit.Sequence.AbandonAsync(kit.Group, advertAcknowledges: false, updatedAt: 5, null, Ct);
@@ -130,7 +145,7 @@ public sealed class InstanceApprovalLifetimeTests(TwoServerFixture fixture)
 
         var result = await kit.Sequence.RunAsync(kit.Group, StateExpectation.Holding(prior.Ep, prior.Id, 1), target, options, Ct);
 
-        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence);
+        result.Should().Match<TransitionResult>(refused => refused.Outcome == TransitionOutcome.BarrierStuck && refused.NeedsGateEvidence && refused.RetriesAtOnce);
         (await kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.Id == target.Id && !state.Durable && !state.HasBegunCommit);
         (await kit.Sequence.AbandonAsync(kit.Group, advertAcknowledges: false, updatedAt: 5, null, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
     }
