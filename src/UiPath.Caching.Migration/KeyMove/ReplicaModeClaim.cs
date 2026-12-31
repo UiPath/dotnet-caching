@@ -5,4 +5,7 @@ internal readonly record struct ReplicaModeClaim(string Group, string Status, st
 {
     /// <summary>The start approval a swap is also held to; null holds it to the claim alone.</summary>
     public ReplicaModeApproval? Approval { get; init; }
+
+    /// <summary>The leader lease a swap of the leader itself is also held to; null for an operator command.</summary>
+    public LeaseFence? Lease { get; init; }
 }

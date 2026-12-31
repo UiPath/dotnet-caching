@@ -32,7 +32,7 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         await HoldAsync(run, side);
         run.ProbeAnswers.Clear();
 
-        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await run.StepAsync(renew: true))!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
 
         (await run.ModeAsync(side)).Should().Be("unconfirmed");
         InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle().Which.Detail
@@ -45,6 +45,30 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle();
     }
 
+    // Each step takes 31 s, and the lease lasts 30 s without its loop.
+    [Theory]
+    [InlineData(true, false, "unconfirmed")]
+    [InlineData(true, true, "unconfirmed")]
+    [InlineData(false, false, "confirmed")]
+    public async Task A_new_connection_keeps_the_count_and_a_lease_taken_again_starts_it_again(bool renew, bool rewire, string mode)
+    {
+        await using var run = await RunAsync(fixture);
+        await run.StartAsync();
+        run.Answers[RecordSide.Dst] = 0;
+
+        for (var step = 0; step < 3; step++)
+        {
+            (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
+            await run.StepAsync(renew: renew);
+            if (rewire)
+            {
+                await run.RewireAsync();
+            }
+        }
+
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be(mode, string.Join(" | ", run.AlertList.Select(alert => alert.Code + " " + alert.Detail)));
+    }
+
     [Fact]
     public async Task With_open_writes_the_side_is_lowered_after_a_longer_wait_and_an_answer_ends_it()
     {
@@ -55,7 +79,7 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         foreach (var (answer, mode) in new[] { (0L, "confirmed"), (0L, "confirmed"), (1L, "confirmed"), (0L, "confirmed"), (0L, "confirmed"), (0L, "unconfirmed") })
         {
             run.Answers[RecordSide.Dst] = answer;
-            await run.StepAsync();
+            await run.StepAsync(renew: true);
             (await run.ModeAsync(RecordSide.Dst)).Should().Be(mode);
         }
 

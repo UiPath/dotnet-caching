@@ -124,7 +124,11 @@ internal sealed partial class KeyMoveNode
             reader.ReadMirrorAsync);
 
         ReplicaAbsence AbsenceOf(RecordSide side) =>
-            new(_time, (unanswered, cancellationToken) => commands?.GoOnWithPrimaryOnlyAsync(side, unanswered, HoldsLease, cancellationToken) ?? Task.FromResult(false));
+            new(_absences.GetOrAdd(side, _ => new ReplicaAbsenceCount(_time, LeaseTerms)), (unanswered, cancellationToken) =>
+                commands?.GoOnWithPrimaryOnlyAsync(side, unanswered, group => HoldsLease(group) ? FenceOf(group) : null, cancellationToken) ?? Task.FromResult(false));
+
+        // One count serves every group of a side, so a lease of any group that was taken again starts it again.
+        long LeaseTerms() => _leases.Values.Sum(static lease => lease.Term);
     }
 
     // Each instance's set gate scans and drains on the host's barrier connection, under that instance's prefix.

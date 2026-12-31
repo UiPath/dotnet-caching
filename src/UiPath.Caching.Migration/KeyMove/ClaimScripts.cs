@@ -109,10 +109,12 @@ internal static class ClaimScripts
         """;
 
     private const string SwapModeBody = $$"""
-        -- KEYS 1 claim, 2 the replica mode, 3 state (optional). ARGV 1 field, 2 status, 3 token, 4 whether a text is expected (0 expects no key), 5 that text, 6 the mode, and with a state 7 its id, 8 its approved modes.
+        -- KEYS 1 claim, 2 the replica mode, then the state (optional) and last the leader lease (optional).
+        -- ARGV 1 field, 2 status, 3 token, 4 whether a text is expected (0 expects no key), 5 that text, 6 the mode, 7 the id of the state and 8 its approved modes, 9 the token of the lease; 7 and 9 are empty without their key.
         local s, t = parse(redis.call('HGET', KEYS[1], ARGV[1]))
         if s ~= ARGV[2] or t ~= ARGV[3] then return 0 end
-        if #KEYS > 2 then
+        if ARGV[9] ~= '' and redis.call('GET', KEYS[#KEYS]) ~= ARGV[9] then return 0 end
+        if ARGV[7] ~= '' then
           if redis.call('HGET', KEYS[3], '{{StateFields.Id}}') ~= ARGV[7] then return 0 end
           if redis.call('HGET', KEYS[3], '{{StateFields.CommitBegun}}') == ARGV[7] then return 0 end
           if redis.call('HGET', KEYS[3], '{{StateFields.ApprovedReplicaModes}}') ~= ARGV[8] then return 0 end

@@ -411,6 +411,7 @@ public class StageCommandsTests(RedisContainerFixture fixture)
     public async Task The_leader_lowers_a_side_after_a_minute_or_after_five_seconds_while_writes_are_closed(string stage, string direction, bool durable, bool noOrigin, int seconds, bool lowered)
     {
         await using var run = await UnconfirmedRunAsync(fixture, Cache("c", noOrigin: noOrigin, acceptRefill: noOrigin));
+        await run.LeadAsync();
         await run.Kit.Db.HashSetAsync(run.Kit.StateKey, [new(StateFields.State, stage), new(StateFields.Direction, direction), new(StateFields.Durable, durable ? "1" : "0")]);
 
         (await run.GoOnAsync(TimeSpan.FromSeconds(seconds))).Should().Be(lowered);
@@ -429,10 +430,58 @@ public class StageCommandsTests(RedisContainerFixture fixture)
     {
         await using var run = await UnconfirmedRunAsync(fixture, Cache("c", atMostOnce: why == "at_most_once", noOrigin: why == "no_origin", durable: why == "durable"));
 
+        await run.LeadAsync();
+
         (await run.GoOnAsync(TimeSpan.FromHours(1), leads: why != "not_leader")).Should().BeFalse();
 
         (await run.ModeAsync()).Should().Be("confirmed");
         run.Alerts.Should().BeEmpty("the wait itself is told");
+    }
+
+    // The node still believes that it leads. Another node took the lease before the first write, or between the approval and the mode.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task The_leader_lowers_nothing_once_another_node_took_its_lease(bool useScripts, bool afterApproval)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, useScripts, Cache("c"));
+        await run.LeadAsync();
+        var approved = await run.ApproveConfirmedAsync();
+        if (afterApproval)
+        {
+            run.AfterFirstScript = () => run.LeadAsync("another");
+        }
+        else
+        {
+            await run.LeadAsync("another");
+        }
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        if (!afterApproval)
+        {
+            (await run.ApprovedAsync()).Should().Be(approved);
+        }
+    }
+
+    // With no approval to lower, the mode is the only write.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task The_leader_lowers_the_mode_only_under_its_lease_and_the_operator_needs_none(bool useScripts, bool leads)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, useScripts, Cache("c"));
+        await run.LeadAsync(leads ? UnconfirmedRun.Token : "another");
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().Be(leads);
+
+        (await run.ModeAsync()).Should().Be(leads ? "unconfirmed" : "confirmed");
+        (await run.AcceptAsync()).Should().BeTrue();
+        (await run.ModeAsync()).Should().Be("unconfirmed");
     }
 
     [Fact]
@@ -559,7 +608,9 @@ public class StageCommandsTests(RedisContainerFixture fixture)
             Commands().AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
 
         public Task<bool> GoOnAsync(TimeSpan unanswered, bool leads = true) =>
-            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => leads, CancellationToken.None);
+            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => leads ? new LeaseFence(Kit.Names.Lead(Group), Token) : null, CancellationToken.None);
+
+        public Task<bool> LeadAsync(string token = Token) => Kit.Db.StringSetAsync(Kit.Names.Lead(Group), token);
 
         public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
 
@@ -569,7 +620,7 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
         public async ValueTask DisposeAsync()
         {
-            await Kit.Db.KeyDeleteAsync([ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
+            await Kit.Db.KeyDeleteAsync([Kit.Names.Lead(Group), ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
             await Kit.DisposeAsync();
         }
 

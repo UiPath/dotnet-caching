@@ -229,29 +229,43 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
 
     // The stage was already pending when the replica went, so every node waits with its writes until the leader goes on with the primary only.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task No_write_answers_false_when_a_replica_goes_after_the_check_of_a_stage(bool source)
+    [InlineData(true, KeyMoveStates.Copying)]
+    [InlineData(false, KeyMoveStates.Copying)]
+    [InlineData(true, KeyMoveStates.Copied)]
+    [InlineData(false, KeyMoveStates.Copied)]
+    [InlineData(true, KeyMoveStates.Done)]
+    [InlineData(false, KeyMoveStates.Done)]
+    public async Task No_write_answers_false_when_a_replica_goes_after_the_check_of_a_stage(bool source, string stage)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas != "0", "Only a server with a replica can lose it.");
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true, PendingPause = PendingPause });
         await using var time = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + InstanceMoveFleet.PatientClock);
         await using var load = new WriteLoad(fleet, time.GetDatabase());
+        (string Stage, int Flag)[] stages = [.. InstanceMoveEndToEndTests.Forward, (KeyMoveStates.Done, Done)];
+        await fleet.SetFlagAsync(stages[0].Flag);
+        await fleet.StampDryRunAsync();
         Func<Task>? attach = null;
         try
         {
             await fleet.WithRunningClockAsync(load.WhileAsync(async () =>
             {
-                await ForwardAsync(fleet, last: 3);
-                await fleet.SetFlagAsync(4);
+                foreach (var (next, flag) in stages.TakeWhile(step => step.Stage != stage))
+                {
+                    await fleet.SetFlagAsync(flag);
+                    await fleet.AdvanceAsync(next, steps: PendingSteps);
+                }
+
+                await fleet.SetFlagAsync(stages.Single(step => step.Stage == stage).Flag);
                 await fleet.CutCommitAsync(
-                    KeyMoveStates.Copied,
+                    stage,
                     () => attach = InstanceMoveFleet.DetachReplicaAsync(source ? TwoServerFixture.Src! : TwoServerFixture.Dst!).GetAwaiter().GetResult(),
                     PendingSteps,
                     InstanceMoveFleet.CommitCut.Pending);
-                await fleet.AdvanceAsync(KeyMoveStates.Copied, steps: PendingSteps);
-                await fleet.SetFlagAsync(Done);
-                await fleet.AdvanceAsync(KeyMoveStates.Done, steps: PendingSteps);
+                foreach (var (next, flag) in stages.SkipWhile(step => step.Stage != stage))
+                {
+                    await fleet.SetFlagAsync(flag);
+                    await fleet.AdvanceAsync(next, steps: PendingSteps);
+                }
             }));
         }
         finally

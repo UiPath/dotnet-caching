@@ -117,13 +117,13 @@ public class InstanceWholeMoveTests(TwoServerFixture fixture)
         await LoseLastWritesAsync(source, stage, InstanceMoveFleet.SaveAsync, _ => Task.CompletedTask);
     }
 
-    // As above, on a side that started with a replica and goes on without one.
+    // As above, on a side that started with a replica and goes on without one. Once the move ends, reads use one copy, and a failover to older data can bring an old value back.
     [Theory]
     [InlineData(true, KeyMoveStates.Copying)]
     [InlineData(true, KeyMoveStates.Copied)]
     [InlineData(false, KeyMoveStates.Copying)]
     [InlineData(false, KeyMoveStates.Copied)]
-    public async Task A_primary_that_lost_its_replica_and_then_its_last_writes_gives_misses_and_no_old_value(bool source, string stage)
+    public async Task A_primary_that_lost_its_replica_and_then_its_last_writes_gives_no_old_value_while_the_move_holds_two_copies(bool source, string stage)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas != "0", OnlyWithReplicas);
         var endpoint = source ? TwoServerFixture.Src! : TwoServerFixture.Dst!;

@@ -382,9 +382,10 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
         var attempt = 0;
         var waitFailed = true;
-        var began = clock.GetTimestamp();
+        long? unanswered = null;
         while (true)
         {
+            var began = clock.GetTimestamp();
             var result = await AttemptAsync(read, writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false);
             waitFailed &= LastWaitFailed;
             if (result is { } outcome)
@@ -393,19 +394,24 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 {
                     Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
                 }
-                else if (outcome == BarrierOutcome.Confirmed)
+                else if (outcome == BarrierOutcome.Confirmed && unanswered is { } counted)
                 {
-                    Absence?.Answered(began);
+                    Absence?.Answered(counted);
                 }
 
                 return outcome;
             }
 
-            if (LastWaitFailed && read != ReplicaRule.Unconfirmed && Absence is { } absence && await absence.UnansweredAsync(began, CancellationToken.None).ConfigureAwait(false))
+            if (LastWaitFailed && read != ReplicaRule.Unconfirmed && Absence is { } absence)
             {
-                // Not one of the attempts: the write is sent once more, with no WAIT.
-                read = ReplicaRule.Unconfirmed;
-                continue;
+                // An attempt that ended with an error before it says nothing about the replicas.
+                unanswered ??= began;
+                if (await absence.UnansweredAsync(unanswered.Value, CancellationToken.None).ConfigureAwait(false))
+                {
+                    // Not one of the attempts: the write is sent once more, with no WAIT.
+                    read = ReplicaRule.Unconfirmed;
+                    continue;
+                }
             }
 
             if (attempt >= Retries)

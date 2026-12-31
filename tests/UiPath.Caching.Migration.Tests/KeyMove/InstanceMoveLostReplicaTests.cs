@@ -203,7 +203,8 @@ public sealed class InstanceMoveLostReplicaTests(TwoServerFixture fixture)
                 Told(fleet, "replica_unconfirmed_refused").Should().NotBeEmpty(fleet.Diagnostics());
             });
 
-            await fleet.AdvanceAsync(KeyMoveStates.Copied);
+            // The hold ends some minutes after the replica is back.
+            await fleet.AdvanceAsync(KeyMoveStates.Copied, steps: 3 * Rounds);
             (await fleet.ReplicaModeAsync(SideOf(source))).Should().Be(Confirmed);
         }
     }

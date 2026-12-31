@@ -11,6 +11,8 @@ internal sealed partial class KeyMoveNode
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
 
+    // Kept when the services are built again over a new connection.
+    private readonly ConcurrentDictionary<RecordSide, ReplicaAbsenceCount> _absences = new();
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _rewiring = new(1, 1);
     private readonly DeferredStateReader _reader = new();

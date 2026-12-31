@@ -599,6 +599,26 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         second.WaitConfirmed.Should().Be(after > 0);
     }
 
+    // A stage check or a gate asks for it, not the watch of the pass.
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task A_reading_that_a_replica_answered_ends_its_absence_whoever_asked_for_it(long answer, bool counting)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await MoveAsync(rk);
+        var topology = Replicated(kit);
+        topology.Wait = (_, _) => answer;
+        var count = new ReplicaAbsenceCount(kit.Time, () => 0);
+        await using var pass = DurablePass(kit, topology, durable: false, absence: new ReplicaAbsence(count, (_, _) => Task.FromResult(false)));
+        count.Unanswered(kit.Time.GetTimestamp());
+
+        (await pass.ReadStartAsync(kit.Group, RecordSide.Dst, null, Ct))!.WaitConfirmed.Should().Be(!counting);
+
+        count.Counting.Should().Be(counting);
+    }
+
     [Fact]
     public async Task A_moving_group_takes_a_new_reading_also_after_the_clock_went_back()
     {
@@ -658,7 +678,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
     }
 
     internal static InstanceMovePass DurablePass(
-        TwoServerKit kit, HookedTopology dst, HookedTopology? src = null, bool durable = true, IReplicaModes? modes = null, Action<KeyMoveAlert>? alert = null, Action<InstanceDurabilityReading>? readingTaken = null, Func<bool>? holdsLease = null, IGenerationSource? generations = null, TimeProvider? time = null) =>
+        TwoServerKit kit, HookedTopology dst, HookedTopology? src = null, bool durable = true, IReplicaModes? modes = null, Action<KeyMoveAlert>? alert = null, Action<InstanceDurabilityReading>? readingTaken = null, Func<bool>? holdsLease = null, IGenerationSource? generations = null, TimeProvider? time = null, ReplicaAbsence? absence = null) =>
         new(new InstanceMovePassParts(
             kit.Placement,
             kit.DstCapabilities.MoveScriptsOn(kit.Views.Destination, "dst"),
@@ -675,6 +695,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
             Modes = modes,
             Alert = alert,
             ReadingTaken = readingTaken,
+            Absence = absence is null ? null : _ => absence,
         });
 
     internal static async Task<LeaseFence> FenceAsync(TwoServerKit kit)

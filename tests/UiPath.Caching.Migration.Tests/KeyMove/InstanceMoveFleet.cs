@@ -612,16 +612,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var stateKey = placement.State(Moving).Key;
         StateRecord? stuck = null;
 
-        void Look()
+        void Look() => LookFrom(() => Clock.BeforeNextRead(Look));
+
+        // A step may read no wall clock while its state is pending, but it takes the time before it writes a control record.
+        void LookAtTimestamp() => LookFrom(() => Clock.BeforeNextTimestamp(LookAtTimestamp));
+
+        void LookFrom(Action again)
         {
-            if (!Leading.Value || Reached() is not { } found)
+            if (Volatile.Read(ref stuck) is not null)
             {
-                Clock.BeforeNextRead(Look);
                 return;
             }
 
-            stuck = found;
-            cut();
+            if (!Leading.Value || Reached() is not { } found)
+            {
+                again();
+            }
+            else if (Interlocked.CompareExchange(ref stuck, found, null) is null)
+            {
+                cut();
+            }
         }
 
         StateRecord? Reached() => at switch
@@ -649,6 +659,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             Clock.Advance(_options.StepPause ?? StepPause);
             await DrainWhileCopyingAsync(await StateAsync());
             Clock.BeforeNextRead(Look);
+            if (at == CommitCut.Pending)
+            {
+                Clock.BeforeNextTimestamp(LookAtTimestamp);
+            }
+
             Leading.Value = true;
             try
             {
@@ -662,6 +677,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             {
                 Leading.Value = false;
                 Clock.BeforeNextRead(() => { });
+                Clock.BeforeNextTimestamp(() => { });
             }
         }
 
@@ -1283,7 +1299,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // A pass stands for the drain only once every node acknowledged the state, which the driver records.
     private Task DrainWhileCopyingAsync(StateRecord state) =>
-        state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id ? StepMoverAsync(InstanceMoverStepKind.Drained) : Task.CompletedTask;
+        state is { Durable: true, State: KeyMoveStates.Copying, HoldAuto: "" } && state.AllAck == state.Id ? StepMoverAsync(InstanceMoverStepKind.Drained) : Task.CompletedTask;
 
     private async Task ReadFlagsAsync()
     {
