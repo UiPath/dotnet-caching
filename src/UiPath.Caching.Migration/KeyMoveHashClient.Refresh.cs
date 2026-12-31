@@ -97,7 +97,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
             // The identity changed, or the key moved: the refresh runs again under the rules in force.
             Count(RouterTelemetry.KeyMoveIdentityRerun);
-            if (run >= _options.MaxReruns || await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
+            if (run >= _options.MaxReruns || await NextPlanAsync(unit, key, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return result;
             }
@@ -132,7 +132,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<(WriteResult Result, bool Again)> RefreshOnceAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, AdmittedUnit unit, CancellationToken cancellationToken)
     {
-        if (RefreshMetadataRefused(metadata, plan))
+        if (RefreshMetadataRefused(metadata, plan) || !TryEncodeMetadata(metadata, out var written))
         {
             return (WriteOutcome.NotSent, false);
         }
@@ -148,7 +148,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var n = Standard(key);
 
         // The options refresh with no metadata clears what the side holding the hash keeps, atomically with the expiry: where the library caches nulls it leaves the empty marker, as its own refresh does. An in-place foreign format has no metadata to clear.
-        var clearing = withOptions && metadata is null;
+        var clearing = withOptions && written is null;
         var clearOfN = MetadataClear(clearing, _p.Standard.CachesNulls);
         var clearOfL = MetadataClear(clearing && _p.InPlace.CarriesMetadata, _p.InPlace.CachesNulls);
         try
@@ -165,11 +165,7 @@ internal sealed partial class KeyMoveHashClient<T>
                         return early;
                     }
 
-                    // The keys have moved, so the hash is the library's own and the refresh is the library's options refresh, which sets or clears the metadata with the expiry on a hash that is there.
-                    var refreshed = withOptions
-                        ? (await PlainRefreshAsync(key, CacheExpiry.At(DateTimeOffset.FromUnixTimeMilliseconds(at)), metadata, withOptions, cancellationToken).ConfigureAwait(false), false)
-                        : Judged(await ExpireAsync(data, n, unit, at, null).ConfigureAwait(false), unit);
-                    return AfterDelete(refreshed, deleted);
+                    return AfterDelete(Judged(await ExpireAsync(data, n, unit, at, null, clearOfN, written, plan.RecordId).ConfigureAwait(false), unit), deleted);
                 case KeyMoveMode.Copied when !_p.Plane.KeepsSourceFallback(_p.Group, _p.CacheId):
                     return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clearOfN).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS1:
@@ -357,9 +353,26 @@ internal sealed partial class KeyMoveHashClient<T>
         return true;
     }
 
-    private async ValueTask<long> ExpireAsync(KeyMoveData data, string side, AdmittedUnit unit, long at, FenceBump? fence, HashMetadataClear clear = HashMetadataClear.Keep)
+    // Only a hash that has moved takes metadata, so it is stored in the format of the standard key.
+    private bool TryEncodeMetadata(IDictionary<string, string?>? metadata, out byte[]? stored)
+    {
+        stored = null;
+        try
+        {
+            stored = metadata is null ? null : _p.Standard.EncodeMetadata(metadata);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private async ValueTask<long> ExpireAsync(KeyMoveData data, string side, AdmittedUnit unit, long at, FenceBump? fence, HashMetadataClear clear = HashMetadataClear.Keep, byte[]? metadata = null, string? recordId = null)
     {
         await At(SchedulePointStep.HashExpire).ConfigureAwait(false);
-        return await data.Scripts.HashExpireAsync(Key(side), ControlOf(data, side), unit.Id, at, fence, clear).ConfigureAwait(false);
+        // A refresh to the end of time removes the expiry, as the library's does.
+        at = at == DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() ? MoveScripts.NoExpiry : at;
+        return await data.Scripts.HashExpireAsync(Key(side), ControlOf(data, side), recordId ?? unit.Id, at, fence, clear, metadata).ConfigureAwait(false);
     }
 }

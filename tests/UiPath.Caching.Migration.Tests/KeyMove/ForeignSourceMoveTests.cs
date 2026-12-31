@@ -1457,6 +1457,39 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await node.Cache.GetOrAddAsync("k", _ => throw new InvalidOperationException("the replacement is readable"), cancellationToken: Ct)).Should().Be(fresh);
     }
 
+    [Theory]
+    [InlineData(false, KeyMoveStates.Off, KeyMoveStates.Off, true)]
+    [InlineData(true, KeyMoveStates.Off, KeyMoveStates.Off, true)]
+    [InlineData(false, KeyMoveStates.Off, KeyMoveStates.Done, false)]
+    [InlineData(true, KeyMoveStates.Off, KeyMoveStates.Done, false)]
+    [InlineData(false, KeyMoveStates.Preparing, KeyMoveStates.Off, false)]
+    [InlineData(true, KeyMoveStates.Preparing, KeyMoveStates.Off, false)]
+    public async Task A_stale_row_of_a_finished_move_is_replaced_only_under_an_instance_move_that_has_not_started(bool tryAdd, string recordStage, string recordPrevious, bool replaced)
+    {
+        await using var kit = await OpenAsync();
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Done, swept: true);
+        var now = kit.Clock.GetUtcNow();
+        await kit.Db.StringSetAsync(kit.N("k"), FramedItemCache.Windowed("old", now.AddSeconds(-1), TimeSpan.FromMinutes(1)), TimeSpan.FromSeconds(59));
+        var before = await kit.GetAsync(kit.N("k"));
+        await kit.Db.HashSetAsync(
+            kit.Names.ControlFor(kit.Group, kit.N("k")),
+            [new HashEntry(StateFields.Id, "im1"), new HashEntry(StateFields.State, recordStage), new HashEntry(StateFields.RecordPreviousState, recordPrevious)]);
+
+        if (tryAdd)
+        {
+            await kit.Client.TryAddAsync("k", new Item("new"), null, Ct);
+        }
+        else
+        {
+            (await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("new")), cancellationToken: Ct)).Should().Be(new Item("new"));
+        }
+
+        ((await kit.GetAsync(kit.N("k"))) == before).Should().Be(!replaced);
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(replaced ? new Item("new") : null);
+    }
+
     [Fact]
     public async Task A_stale_source_factory_replaces_the_row_when_precise_frames_are_disabled()
     {

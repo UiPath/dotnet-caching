@@ -27,5 +27,9 @@ internal interface IKeyMoveHashCodec<T>
         return encoded.FirstOrDefault(entry => entry.Key == field);
     }
 
+    /// <summary>The metadata field as a write of a hash with fields stores it; null when that write stores none.</summary>
+    byte[]? EncodeMetadata(IDictionary<string, string?> metadata) =>
+        EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { ["f"] = null }, metadata).FirstOrDefault(static entry => entry.Key == KnownFieldNames.MetadataKey).Value;
+
     DecodedHash<T> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true);
 }

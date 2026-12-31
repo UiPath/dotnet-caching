@@ -34,6 +34,13 @@ internal sealed partial class MoveScripts
             static held => held.Length == 0);
     }
 
+    /// <summary>The identity of a control record, its stage and the one before it, all null when there is none.</summary>
+    internal async Task<(string? Id, string? State, string? Previous)> ReadRecordHeadAsync(RedisKey control)
+    {
+        var head = await _db.HashGetAsync(control, [StateFields.Id, StateFields.State, StateFields.RecordPreviousState], Master).ConfigureAwait(false);
+        return (head[0], head[1], head[2]);
+    }
+
     private static ConditionPlan PlanClearFinished(RedisKey key, HashEntry[] held, string id)
     {
         if (held.Length == 0)

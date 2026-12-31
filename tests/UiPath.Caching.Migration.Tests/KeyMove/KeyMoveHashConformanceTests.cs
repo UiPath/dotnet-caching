@@ -268,17 +268,21 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
 
     // After the keys have moved the hash is the library's own, so a refresh does what the library's overload of the same form does: the options form sets the metadata it is given and clears it when it is null, and the expiry-only form keeps it.
     [Theory]
-    [InlineData("null", true)]
-    [InlineData("empty", true)]
-    [InlineData("populated", true)]
-    [InlineData("null", false)]
-    public async Task In_S5_a_refresh_leaves_the_hash_as_the_librarys_overload_of_the_same_form_does(string kind, bool withOptions)
+    [InlineData("null", true, false, true)]
+    [InlineData("null", true, true, true)]
+    [InlineData("empty", true, false, true)]
+    [InlineData("empty", true, true, true)]
+    [InlineData("populated", true, false, true)]
+    [InlineData("populated", true, true, true)]
+    [InlineData("populated", true, false, false)]
+    [InlineData("null", false, false, true)]
+    [InlineData("null", false, false, false)]
+    public async Task In_S5_a_refresh_leaves_the_hash_as_the_librarys_overload_of_the_same_form_does(string kind, bool withOptions, bool cacheNulls, bool ends)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
-        var app = Hashes(false);
-        var (binding, standardPrefix) = await BindingAsync(app, false);
-        var path = new LibraryHashPathClient<Item>((IMigrationHashCache)app, new FakeConnection(), AppKey, TimeSpan.FromSeconds(5)) { Cache = app };
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix, plain: path);
+        var app = Hashes(cacheNulls);
+        var (binding, standardPrefix) = await BindingAsync(app, !cacheNulls);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, inPlace: binding.InPlace, standard: binding.Standard, standardPrefix: standardPrefix);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         Dictionary<string, string?>? metadata = null;
@@ -291,7 +295,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
             metadata = new Dictionary<string, string?> { ["owner"] = "you" };
         }
 
-        var deadline = _clock.ToDateTimeOffset(TimeSpan.FromHours(2));
+        var deadline = ends ? _clock.ToDateTimeOffset(TimeSpan.FromHours(2)) : DateTimeOffset.MaxValue;
         foreach (var key in new[] { "k", "twin" })
         {
             await app.SetAsync(CacheKey.Verbatim(AppKey(key)), new Dictionary<string, Item?> { ["a"] = new("1") }, new HashCacheEntryOptions(TimeToLive: Life, Metadata: new Dictionary<string, string?> { ["owner"] = "me" }), null, Ct);
@@ -312,7 +316,10 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         refreshed.Outcome.Should().Be(WriteOutcome.Committed);
         var mine = await app.GetCacheEntryAsync<Item>(CacheKey.Verbatim(AppKey("k")), Ct);
         var theirs = await app.GetCacheEntryAsync<Item>(CacheKey.Verbatim(AppKey("twin")), Ct);
+        mine.Expiration.Should().BeCloseTo(theirs.Expiration, TimeSpan.FromSeconds(2));
         mine.Expiration.Should().BeCloseTo(deadline, TimeSpan.FromSeconds(2));
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).HasValue.Should().Be(ends);
+        (await kit.Db.HashGetAsync(kit.N("k"), KnownFieldNames.MetadataKey)).Should().Be(await kit.Db.HashGetAsync(kit.N("twin"), KnownFieldNames.MetadataKey), "the field is stored as the library stores it");
         (mine.Metadata ?? new Dictionary<string, string?>()).Should().BeEquivalentTo(theirs.Metadata ?? new Dictionary<string, string?>());
         mine.Value!.Keys.Should().BeEquivalentTo("a");
         if (kind == "populated")

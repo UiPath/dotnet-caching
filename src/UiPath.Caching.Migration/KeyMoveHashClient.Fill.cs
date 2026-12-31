@@ -101,7 +101,7 @@ internal sealed partial class KeyMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            if (await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
+            if (await NextPlanAsync(unit, key, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return WriteOutcome.NotSent;
             }
@@ -247,7 +247,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         // The staging key sits in the destination's slot: L's for preparing, switching, copying-back and copied-back, N's otherwise.
         var staging = inPlace ? data.Names.ReverseStaging(l, MoveScripts.NewNonce()) : data.Names.ForwardStaging(n, MoveScripts.NewNonce());
-        var fill = new FillAttempt(data, l, n, staging, expireAt, plan.Mode, unit) { KeyName = key, Move = MoveMark.Of(plan, unit), Hiding = box is { ObservedUnreadable: true } && KeyMovePlanning.LandsBesideSource(plan) ? box : null };
+        var fill = new FillAttempt(data, l, n, staging, expireAt, plan.Mode, unit) { KeyName = key, RecordId = plan.RecordId, Move = MoveMark.Of(plan, unit), Hiding = box is { ObservedUnreadable: true } && KeyMovePlanning.LandsBesideSource(plan) ? box : null };
         var (code, early) = await SendFillAsync(fill, stored, cancellationToken).ConfigureAwait(false);
         if (early is { } settled)
         {
@@ -438,7 +438,7 @@ internal sealed partial class KeyMoveHashClient<T>
         return fill.Mode switch
         {
             KeyMoveMode.Preparing or KeyMoveMode.Switching => await data.Scripts.FillHashUntilAsync(Key(l), ControlOf(data, l), staging, unit.Id, expireAt, null).ConfigureAwait(false),
-            KeyMoveMode.Done => await data.Scripts.FillHashUntilAsync(Key(n), ControlOf(data, n), staging, unit.Id, expireAt, null).ConfigureAwait(false),
+            KeyMoveMode.Done => await data.Scripts.FillHashUntilAsync(Key(n), ControlOf(data, n), staging, fill.RecordId ?? unit.Id, expireAt, null).ConfigureAwait(false),
             KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 => await data.Scripts.FillHashUntilAsync(Key(l), ControlOf(data, l), staging, unit.Id, expireAt, new FenceBump(data.Names.ReverseFence(l), MoveScripts.NewNonce(), FenceTtlMs)).ConfigureAwait(false),
 
             // copying and copied, and returning, whose Src is N: G refuses forward promoters on lagging nodes.
@@ -499,6 +499,8 @@ internal sealed partial class KeyMoveHashClient<T>
         public bool InPlace => LandsInPlace(Mode);
 
         public required string KeyName { get; init; }
+
+        public string? RecordId { get; init; }
 
         /// <summary>The move that the fill was made in, whose end is the end of a waiting delete of L.</summary>
         public required MoveMark Move { get; init; }

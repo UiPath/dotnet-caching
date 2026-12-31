@@ -129,8 +129,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private string App => "ime" + _id;
 
-    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false, string group = Group) => new(
-        new RouterCacheRegistration<Item> { Name = name, Group = group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
+    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default, bool noOrigin = false, string group = Group, ISourceCache<Item>? source = null) => new(
+        new RouterCacheRegistration<Item> { Name = name, Group = group, Source = source, WithoutSource = source is null, RedisKey = key => key, LocalCap = localCap },
         libraryPrefix => MoveCache(name, libraryPrefix, durable, noOrigin, group));
 
     public static async Task ClearNodeListAsync(string endpoint)
@@ -303,6 +303,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var id = "fmt" + _id;
         var token = Guid.NewGuid().ToString("N");
         var stateId = move.StateId ?? id;
+        var caches = StateRecord.EncodeCaches(_options.HashCache ? [CacheName, HashCacheName] : [CacheName]);
         await using var src = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
         var db = src.GetDatabase().WithKeyPrefix(SourcePrefix);
         var names = new MoveKeyNames(SourcePrefix, LibraryPrefix, cluster: false);
@@ -311,7 +312,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             [
                 new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Ep, 3), new(StateFields.Id, stateId),
                 new(StateFields.Durable, "1"), new(StateFields.NPop, 0), new(StateFields.Swept, move.Swept ? stateId : string.Empty), new(StateFields.Claim, token),
-                .. move.Managed ? [new HashEntry(StateFields.Caches, CacheName), new HashEntry(StateFields.CacheSet, StateRecord.HashOfCaches(CacheName))] : Array.Empty<HashEntry>(),
+                .. move.Managed ? [new HashEntry(StateFields.Caches, caches), new HashEntry(StateFields.CacheSet, StateRecord.HashOfCaches(caches))] : Array.Empty<HashEntry>(),
             ]);
         await db.HashSetAsync(names.Claim(App), FormatMoveField + Moving, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
         var (_, control) = names.ControlRecords(Moving)[0];
@@ -718,9 +719,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithStringCaches(router.UseLibraryWhen(_ => true).UseCutoverWhen(_ => true))
+            router => WithHashCache(WithStringCaches(router.UseLibraryWhen(_ => true).UseCutoverWhen(_ => true)))
                 .UseMoveModePick(pick)
-                .UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(DoneFlag)), moves => WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).AddGroup(Group, listed: true))),
+                .UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(DoneFlag)), moves => WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).AddGroup(Group, listed: true)))),
             Section);
         var provider = services.BuildServiceProvider();
         var process = new KeyMoveProcess(provider, pick);
@@ -1491,7 +1492,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
     private RouterBuilder WithHashCache(RouterBuilder router) =>
-        _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+        _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, Source = _options.HashSource, WithoutSource = _options.HashSource is null, RedisKey = key => key }) : router;
 
     private RouterBuilder WithSetCaches(RouterBuilder router)
     {
@@ -1605,7 +1606,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>How the earlier format move is left on the source; by default as a finished one leaves it.</summary>
     internal sealed record FinishedFormatMove(string ClaimStatus = ClaimGrammar.Closed, string? StateId = null, bool Swept = true, string ControlState = KeyMoveStates.Done)
     {
-        /// <summary>The state names the cache of the fleet as managed, as a router that serves the group at Done needs it.</summary>
+        /// <summary>The state names the caches of the fleet as managed, as a router that serves the group at Done needs it.</summary>
         public bool Managed { get; init; }
     }
 
@@ -1618,6 +1619,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         public Router Router { get; } = (Router)Provider.GetRequiredService<IRouter>();
 
         public ICache<Item> Cache => Router.Get<Item>(CacheName);
+
+        /// <summary>The hash cache of <see cref="FleetOptions.HashCache"/>.</summary>
+        public IHashCache<Item> HashCache => Router.GetHash<Item>(HashCacheName);
 
         /// <summary>The process reads the state and writes its entry.</summary>
         public async Task ApplyAsync()
@@ -1700,6 +1704,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
+
+        /// <summary>The source of the hash cache; null registers it without one.</summary>
+        public ISourceHashCache<Item>? HashSource { get; init; }
 
         /// <summary>The app's factory builds a factory cache, which the move registers with AddFactoryCache.</summary>
         public bool FactoryCache { get; init; }

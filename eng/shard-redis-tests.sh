@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LC_ALL=C
 # The longest a shard may run; the hang timer below is what catches a stall.
-shard_minutes=20
+shard_minutes=25
 dry_run=false
 coverage=true
 tfms=(net10.0 net11.0)
@@ -66,12 +66,15 @@ var integration = classes.Order(StringComparer.Ordinal).ToArray();
 var count = Math.Min(int.Parse(args[3]), integration.Length);
 var groups = Enumerable.Range(0, count + 1).Select(_ => new List<string>()).ToArray();
 groups[0].AddRange(classes.Except(integration).Order(StringComparer.Ordinal));
-// Seconds of the slowest classes in CI run 52497196191. Those of the two-server collection run one after another, so they are dealt first and no shard gets most of them.
+// Seconds of the slowest classes in CI run 52869320347, the mean of both frameworks. Those of the two-server collection run one after another, so they are dealt first and no shard gets most of them.
 (string Name, int Seconds)[][] slow =
 [
-    [("InstanceMoveEndToEndTests", 287), ("InstanceMoveFillCopiesTests", 156), ("InstanceMoveRouterRedisTests", 130), ("InstancePromotionTests", 112), ("InstanceWitnessTests", 111),
-        ("InstanceMoveSuffixKeyTests", 99), ("InstanceStateRebuildTests", 157), ("InstanceExitPublicationTests", 90), ("InstanceNodeTests", 68)],
-    [("KeyMoveHashInterleavingTests", 215), ("InterleavingHarnessTests", 145), ("StateRebuildTests", 141), ("FillAfterPeerRemoveModelTests", 87)],
+    [("InstanceMoveStoppedLeaderTests", 302), ("InstanceMoveEndToEndTests", 272), ("InstanceMoveSuffixKeyTests", 177), ("InstanceMoveGroupsTests", 165), ("InstancePromotionTests", 164),
+        ("InstanceStateRebuildTests", 161), ("InstanceMoveRouterRedisTests", 127), ("InstanceMoveWriteWaitRedisTests", 110), ("InstanceNodeTests", 74), ("InstanceExitPublicationTests", 69),
+        ("InstanceWholeMoveTests", 56), ("InstanceWitnessTests", 46), ("InstanceWholeMoveMarkTests", 44), ("FormatMoveEnableTests", 43), ("InstanceMoveFillLoadTests", 41),
+        ("InstanceMoveEvidenceRedisTests", 38), ("InstanceMoveGroupStreamsTests", 38), ("StageDriverReplicaModeTests", 34), ("MoveModePickFleetTests", 31)],
+    [("KeyMoveHashInterleavingTests", 230), ("StateRebuildTests", 144), ("InterleavingHarnessTests", 142), ("FillAfterPeerRemoveModelTests", 116), ("KeyMoveLifecycleTests", 39),
+        ("KeyMoveStartupTests", 36), ("KeyMoveStageRouteTests", 33)],
 ];
 var seconds = new int[count + 1];
 foreach (var (name, weight) in slow.SelectMany(list => list.OrderByDescending(item => item.Seconds)))
@@ -111,7 +114,7 @@ for project in tests/*/*.csproj; do
   case "$module" in
     # Summed shard wall time of main run 49386727752 (net10.0), with the key move classes' measured share moved to Migration.
     UiPath.Caching.Tests) shards=3; seconds=836 ;;
-    UiPath.Caching.Migration.Tests) shards=3; seconds=1428 ;;
+    UiPath.Caching.Migration.Tests) shards=4; seconds=1428 ;;
     *) shards=1; seconds=0 ;;
   esac
   for tfm in "${tfms[@]}"; do

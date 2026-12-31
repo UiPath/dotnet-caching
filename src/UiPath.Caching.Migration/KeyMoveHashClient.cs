@@ -23,7 +23,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
         _options = parts.Options;
-        _waits = new WritePlanWaits(parts.Plane, parts.Group, parts.Clock, _options.AdmissionPoll, () => PlanFor(write: true));
+        _waits = new WritePlanWaits(parts.Plane, parts.Group, parts.Clock, _options.AdmissionPoll, () => PlanFor(write: true)) { ChecksRecordAfterSweep = true };
         _hints = new NegativeHints(parts.Clock, _options.HintTtl, _options.MaxHints);
         _retries = new MoveRetrySet(parts.Clock, _options, ExhaustedStep, parts.RunRetriesInBackground, _ => Count(RouterTelemetry.KeyMoveRetrySuperseded));
         _node = MarkerNode.For(parts.Plane, parts.Clock, _options, parts.RunRetriesInBackground);
@@ -124,7 +124,8 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private ValueTask<KeyMovePlan> SettleWaitAsync(KeyMovePlan plan, CancellationToken cancellationToken) => _waits.SettleAsync(plan, cancellationToken);
 
-    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, CancellationToken cancellationToken) => _waits.NextAsync(unit, cancellationToken);
+    private ValueTask<KeyMovePlan?> NextPlanAsync(AdmittedUnit unit, string key, CancellationToken cancellationToken) => _waits.NextAsync(unit, Standard(key), cancellationToken);
 
-    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, CancellationToken cancellationToken) => _waits.CaughtUpAsync(refused, cancellationToken);
+    private ValueTask<KeyMovePlan?> CaughtUpPlanAsync((long Ep, string Id) refused, string key, CancellationToken cancellationToken) =>
+        _waits.CaughtUpAsync(refused, Standard(key), cancellationToken);
 }

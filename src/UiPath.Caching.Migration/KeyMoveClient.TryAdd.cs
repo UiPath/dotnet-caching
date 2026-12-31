@@ -294,7 +294,7 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             // The identity changed under the call: it is built again under the new one.
-            if (await TryAddRerunPlanAsync(result.RefusedBy, run, cancellationToken).ConfigureAwait(false) is not { } next)
+            if (await TryAddRerunPlanAsync(result.RefusedBy, key, run, cancellationToken).ConfigureAwait(false) is not { } next)
             {
                 return TryAddResult<T>.Failed(WriteOutcome.NotSent);
             }
@@ -309,7 +309,7 @@ internal sealed partial class KeyMoveClient<T>
             ? PlainCreateAsync(key, value, px, deadline, cancellationToken)
             : PlainSourceCreateAsync(key, value, deadline, cancellationToken);
 
-    private async ValueTask<KeyMovePlan?> TryAddRerunPlanAsync((long Ep, string Id)? refusedBy, int run, CancellationToken cancellationToken)
+    private async ValueTask<KeyMovePlan?> TryAddRerunPlanAsync((long Ep, string Id)? refusedBy, string key, int run, CancellationToken cancellationToken)
     {
         Count(IdentityRerun);
         if (refusedBy is not { } refused)
@@ -318,7 +318,7 @@ internal sealed partial class KeyMoveClient<T>
             return run >= _options.MaxReruns ? null : PlanFor(write: true);
         }
 
-        return run >= _options.MaxReruns ? null : await CaughtUpPlanAsync(refused, cancellationToken).ConfigureAwait(false);
+        return run >= _options.MaxReruns ? null : await CaughtUpPlanAsync(refused, key, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<TryAddResult<T>> TryAddHelpingAsync(string key, T value, long px, DateTimeOffset? deadline, KeyMovePlan plan, CancellationToken cancellationToken)
@@ -404,6 +404,7 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         using var unit = admitted ?? throw Unavailable();
+        unit.RecordId = plan.RecordId;
         if (Data is not { } data || !data.IsConnected() || SourceUnavailable(plan.Mode is not (KeyMoveMode.Copied or KeyMoveMode.Done)))
         {
             return TryAddResult<T>.Failed(WriteOutcome.NotSent);

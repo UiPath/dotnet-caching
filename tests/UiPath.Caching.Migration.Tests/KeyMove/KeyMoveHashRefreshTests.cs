@@ -684,9 +684,8 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
 
         (await RefreshAsync(kit, expiryOnly)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        List<SchedulePointStep> steps = [SchedulePointStep.ProbeSource, SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.SourceDelete];
-        kit.Kit.Schedule.Steps.Should().Equal(expiryOnly ? [.. steps, SchedulePointStep.HashExpire] : steps);
-        kit.Plain.Refreshes.Should().Be(expiryOnly ? 0 : 1);
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.SourceDelete, SchedulePointStep.HashExpire);
+        kit.Plain.Refreshes.Should().Be(0);
         kit.Kit.ApplyRules("S4");
         await ExpectAfterStandardEndsAsync(kit);
     }
@@ -702,8 +701,8 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
 
         (await RefreshAsync(kit, expiryOnly)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        kit.Kit.Schedule.Steps.Should().Equal(expiryOnly ? [SchedulePointStep.HashExpire] : []);
-        kit.Plain.Refreshes.Should().Be(expiryOnly ? 0 : 1);
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.HashExpire);
+        kit.Plain.Refreshes.Should().Be(0);
     }
 
     [Theory]
@@ -1047,10 +1046,9 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
             }
         };
 
-        kit.Plain.Refreshed = WriteOutcome.NotSent;
         var refreshed = withOptions ? await kit.Client.RefreshAsync("k", Hours(1), null, Ct) : await kit.Client.RefreshAsync("k", Hours(1), Ct);
 
-        expired.Should().Be(!withOptions);
+        expired.Should().BeTrue();
         refreshed.Outcome.Should().Be(WriteOutcome.Unknown);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
