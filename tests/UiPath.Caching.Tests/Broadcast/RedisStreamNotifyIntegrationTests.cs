@@ -99,6 +99,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         await QuietAsync();
         var run = _runs[b];
         var reads = run.Reader.Reads;
+        // About 1 hold in 100 rounds up to the whole spacing, so one shorter hold in three rounds is enough.
+        var shorter = 0;
 
         for (var round = 1; round <= 3; round++)
         {
@@ -108,7 +110,9 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
             }
 
             // The first doorbell of the burst reached node b, whose clock stands where its last read began.
-            await run.Clock.WhenTimerAsync(() => run.Clock.HasTimerDueIn(spacing));
+            // The hold lasts 80 to 100% of the least time.
+            await run.Clock.WhenTimerAsync(() => run.Clock.HasTimerDueBetween(spacing * 0.8, spacing));
+            shorter += run.Clock.HasTimerDueIn(spacing) ? 0 : 1;
             run.Reader.Reads.Should().Be(reads + round - 1, "no doorbell causes a read before the least time has passed");
             received.Count.Should().Be((round - 1) * Burst);
 
@@ -118,6 +122,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
             (await CaughtUpAsync("urn:b")).Should().BeTrue("the one read takes the whole burst");
             run.Reader.Reads.Should().Be(reads + round, "the writes of a burst cost one read");
         }
+
+        shorter.Should().BePositive("a hold lasts a random part of the least time");
     }
 
     [Theory]

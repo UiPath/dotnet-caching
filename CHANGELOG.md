@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+- **The readers of many nodes no longer read their streams at the same moment.** With `RedisStreamsTopicOptions.MinReadInterval` set, each reader waited exactly that long from the start of its last read. Readers that one event had started together, such as a reconnect of every node after a failover, stayed together and sent all their `XREADGROUP` calls in one burst per interval, which held up every other command of the server. Each wait now lasts a random 80 to 100% of the value, so the readers drift apart within a few reads. `MinReadInterval` stays the longest wait, and the number of reads grows by about a tenth.
+
 ## [4.0.0] - 2027-01-01
 
 - **Breaking: targets net10.0 and net11.0; net8.0 is no longer supported.**
