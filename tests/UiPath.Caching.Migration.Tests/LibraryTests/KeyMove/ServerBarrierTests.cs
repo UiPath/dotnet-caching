@@ -338,12 +338,14 @@ public class ServerBarrierTests
         barrier.LastWaitFailed.Should().Be(waitFailed);
     }
 
-    // Each attempt takes ten seconds. Only a WAIT that answers says that no replica did, also when an error came between.
+    // Each attempt takes ten seconds, under the first lease of the node. Only a WAIT that answers says that no replica did, also when an error came between.
+    // During the answered one another proof found a replica.
     [Theory]
     [InlineData(new[] { "zero", "zero" }, new[] { 10d, 20d })]
     [InlineData(new[] { "lost", "zero", "zero" }, new[] { 10d, 20d })]
     [InlineData(new[] { "lost", "lost" }, new double[0])]
     [InlineData(new[] { "zero", "lost", "zero" }, new[] { 10d, 30d })]
+    [InlineData(new[] { "zero", "answered", "zero" }, new[] { 10d, 10d })]
     public async Task The_absence_of_a_replica_counts_from_the_first_attempt_whose_wait_failed(string[] attempts, double[] told)
     {
         var fake = new Fake(Marked);
@@ -353,11 +355,16 @@ public class ServerBarrierTests
             Wait = _ =>
             {
                 fake.Clock.Advance(TimeSpan.FromSeconds(10));
+                if (attempts[waits] == "answered")
+                {
+                    fake.Absence!.Answered();
+                }
+
                 return attempts[waits++] == "zero" ? Task.FromResult(0L) : Task.FromException<long>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost"));
             },
         };
         var elapsed = new List<double>();
-        fake.Absence = new ReplicaAbsence(new ReplicaAbsenceCount(fake.Clock, () => 0), (unanswered, _) =>
+        fake.Absence = new ReplicaAbsence(new ReplicaAbsenceCount(fake.Clock, () => 1), (unanswered, _, _) =>
         {
             elapsed.Add(unanswered.TotalSeconds);
             return Task.FromResult(false);
@@ -374,12 +381,12 @@ public class ServerBarrierTests
     public async Task A_confirmed_write_ends_only_the_absence_it_began(bool earlier)
     {
         var fake = new Fake(Marked) { Wait = call => Task.FromResult(call == 0 ? 0L : 1L) };
-        var count = new ReplicaAbsenceCount(fake.Clock, () => 0);
-        fake.Absence = new ReplicaAbsence(count, (_, _) => Task.FromResult(false));
+        var count = new ReplicaAbsenceCount(fake.Clock, () => 1);
+        fake.Absence = new ReplicaAbsence(count, (_, _, _) => Task.FromResult(false));
         if (earlier)
         {
             // Another primary of a cluster, which this write says nothing about.
-            count.Unanswered(fake.Clock.GetTimestamp());
+            count.Unanswered(count.Begin(), null);
             fake.Clock.Advance(TimeSpan.FromSeconds(1));
         }
 

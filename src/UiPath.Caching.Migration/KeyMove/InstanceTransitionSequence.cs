@@ -735,24 +735,9 @@ internal sealed partial class InstanceTransitionSequence(
                 .Under(guarded ? Guard(RecordSide.Dst, group, null) : null),
             cancellationToken,
             reserve: IsPastAbandon(state, episode) ? TimeSpan.Zero : CommitReserve).ConfigureAwait(false);
-        if (write.Code == MoveScripts.LeaseNotHeld)
+        if (MarkerRefusal(episode, write) is { } refused)
         {
-            return new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller");
-        }
-
-        if (write.Code == MoveScripts.DurableGenerationUnverified)
-        {
-            return GuardedActivationUnavailable();
-        }
-
-        if (write.Code == MoveScripts.GateExpired)
-        {
-            return GateBlocked(episode);
-        }
-
-        if (write.Code is not (RecordWrite.NoCode or MoveScripts.Written or MoveScripts.Repeated))
-        {
-            return new TransitionResult(TransitionOutcome.StateChanged, Detail: "the identity was replaced before its commit began");
+            return refused;
         }
 
         if (!write.Confirmed && Ladder(episode, write, RecordSide.Dst, "the commit marker") is { } stuck)
@@ -767,6 +752,16 @@ internal sealed partial class InstanceTransitionSequence(
         episode.MarkerProof = write.Proof;
         return !episode.AlreadyDurable && episode.Sequence.AfterMarker is { } guard ? await guard(write.Proof, cancellationToken).ConfigureAwait(false) : null;
     }
+
+    // Null when the marker was written, or when nothing tells that it was not.
+    private TransitionResult? MarkerRefusal(Episode episode, RecordWrite write) => write.Code switch
+    {
+        RecordWrite.NoCode or MoveScripts.Written or MoveScripts.Repeated => null,
+        MoveScripts.LeaseNotHeld => new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the server found the lease held by another controller"),
+        MoveScripts.DurableGenerationUnverified => GuardedActivationUnavailable(),
+        MoveScripts.GateExpired => GateBlocked(episode),
+        _ => new TransitionResult(TransitionOutcome.StateChanged, Detail: "the identity was replaced before its commit began"),
+    };
 
     private async Task<(TransitionResult? Stop, ConnectionProof? Proof)> PrepareClaimActivationAsync(string group, StateRecord state, Episode episode, CancellationToken cancellationToken)
     {

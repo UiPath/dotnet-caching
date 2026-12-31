@@ -5,8 +5,8 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed class ReplicaAbsenceCount(TimeProvider time, Func<long> leaseTerm)
 {
     private readonly Lock _gate = new();
-    private long? _since;
-    private long _term;
+    private (long Since, long Term, object? Run)? _count;
+    private long _answeredAt = long.MinValue;
 
     /// <summary>Whether the last proof found no replica.</summary>
     public bool Counting
@@ -15,50 +15,45 @@ internal sealed class ReplicaAbsenceCount(TimeProvider time, Func<long> leaseTer
         {
             lock (_gate)
             {
-                EndOlderTerm();
-                return _since is not null;
+                return _count is { } count && count.Term == leaseTerm();
             }
         }
     }
+
+    /// <summary>What a proof takes before it asks.</summary>
+    public ReplicaProofStart Begin() => new(leaseTerm(), time.GetTimestamp());
 
     public void Answered()
     {
         lock (_gate)
         {
-            _since = null;
+            _count = null;
+            _answeredAt = time.GetTimestamp();
         }
     }
 
-    /// <summary>A write that a replica confirmed on a later attempt takes back only the count it began itself: on a cluster another primary may still have no replica.</summary>
-    public void Answered(long began)
+    /// <summary>A write that a replica confirmed on a later attempt takes back only the count its own run began: on a cluster another primary may still have no replica.</summary>
+    public void Answered(object run)
     {
         lock (_gate)
         {
-            _since = _since == began ? null : _since;
+            _count = _count?.Run == run ? null : _count;
         }
     }
 
-    /// <summary>How long no replica has answered, now that one more proof failed. A proof that began under an older lease counts from its end.</summary>
-    public TimeSpan Unanswered(long began)
+    /// <summary>How long no replica has answered, now that one more proof failed, and the lease term of that time. A proof that began under an older term counts from its end, and none counts from before the last answer.</summary>
+    public (TimeSpan Unanswered, long Term) Unanswered(ReplicaProofStart began, object? run)
     {
         lock (_gate)
         {
-            var from = EndOlderTerm() ? time.GetTimestamp() : began;
-            _since ??= from;
-            return time.GetElapsedTime(_since.Value);
-        }
-    }
+            var term = leaseTerm();
+            if (_count is not { } count || count.Term != term)
+            {
+                count = (began.Term == term ? Math.Max(began.At, _answeredAt) : time.GetTimestamp(), term, run);
+                _count = count;
+            }
 
-    private bool EndOlderTerm()
-    {
-        var term = leaseTerm();
-        if (term == _term)
-        {
-            return false;
+            return (time.GetElapsedTime(count.Since), term);
         }
-
-        _term = term;
-        _since = null;
-        return true;
     }
 }

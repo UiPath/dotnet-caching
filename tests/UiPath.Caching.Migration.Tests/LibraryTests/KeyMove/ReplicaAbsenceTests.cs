@@ -10,7 +10,7 @@ public class ReplicaAbsenceTests
     private readonly ManualTimeProvider _clock = new();
     private readonly List<double> _told = [];
     private readonly ReplicaAbsenceCount _count;
-    private long _term;
+    private long _term = 1;
 
     public ReplicaAbsenceTests() => _count = new ReplicaAbsenceCount(_clock, () => _term);
 
@@ -47,11 +47,26 @@ public class ReplicaAbsenceTests
         var absence = Absence();
         await FailAsync(absence);
 
-        absence.Answered(_clock.GetTimestamp());
+        absence.Answered(new object());
 
         absence.Counting.Should().BeTrue();
         await FailAsync(absence);
         _told.Should().Equal(10, 20);
+    }
+
+    // The replica answered another proof while this one waited.
+    [Fact]
+    public async Task A_proof_that_began_before_the_last_answer_counts_from_the_answer()
+    {
+        var absence = Absence();
+        var began = absence.Begin();
+        _clock.Advance(Pause);
+        absence.Answered();
+        _clock.Advance(Pause);
+
+        await absence.UnansweredAsync(began, null, TestContext.Current.CancellationToken);
+
+        _told.Should().Equal(10);
     }
 
     // The token of a lease is the same for the life of its node.
@@ -75,11 +90,11 @@ public class ReplicaAbsenceTests
     {
         var absence = Absence();
         await FailAsync(absence);
-        var began = _clock.GetTimestamp();
+        var began = absence.Begin();
         _term++;
         _clock.Advance(Pause);
 
-        await absence.UnansweredAsync(began, TestContext.Current.CancellationToken);
+        await absence.UnansweredAsync(began, null, TestContext.Current.CancellationToken);
 
         _told.Should().Equal(10, 0);
     }
@@ -98,9 +113,9 @@ public class ReplicaAbsenceTests
     [Fact]
     public async Task A_side_that_goes_on_is_not_counted_any_more()
     {
-        var absence = new ReplicaAbsence(_count, (_, _) => Task.FromResult(true));
+        var absence = new ReplicaAbsence(_count, (_, _, _) => Task.FromResult(true));
 
-        (await absence.UnansweredAsync(_clock.GetTimestamp(), TestContext.Current.CancellationToken)).Should().BeTrue();
+        (await absence.UnansweredAsync(absence.Begin(), null, TestContext.Current.CancellationToken)).Should().BeTrue();
 
         absence.Counting.Should().BeFalse();
     }
@@ -108,14 +123,14 @@ public class ReplicaAbsenceTests
     [Fact]
     public async Task A_lowering_that_fails_is_tried_again_with_the_next_proof()
     {
-        var absence = new ReplicaAbsence(_count, (_, _) => throw new RedisTimeoutException(CommandFlags.None, "The destination does not answer.", CommandStatus.Sent));
+        var absence = new ReplicaAbsence(_count, (_, _, _) => throw new RedisTimeoutException(CommandFlags.None, "The destination does not answer.", CommandStatus.Sent));
 
-        (await absence.UnansweredAsync(_clock.GetTimestamp(), TestContext.Current.CancellationToken)).Should().BeFalse();
+        (await absence.UnansweredAsync(absence.Begin(), null, TestContext.Current.CancellationToken)).Should().BeFalse();
 
         absence.Counting.Should().BeTrue();
     }
 
-    private ReplicaAbsence Absence() => new(_count, (unanswered, _) =>
+    private ReplicaAbsence Absence() => new(_count, (unanswered, term, _) =>
     {
         _told.Add(unanswered.TotalSeconds);
         return Task.FromResult(false);
@@ -124,8 +139,8 @@ public class ReplicaAbsenceTests
     // A proof that takes the whole pause.
     private async Task FailAsync(ReplicaAbsence absence)
     {
-        var began = _clock.GetTimestamp();
+        var began = absence.Begin();
         _clock.Advance(Pause);
-        (await absence.UnansweredAsync(began, TestContext.Current.CancellationToken)).Should().BeFalse();
+        (await absence.UnansweredAsync(began, null, TestContext.Current.CancellationToken)).Should().BeFalse();
     }
 }

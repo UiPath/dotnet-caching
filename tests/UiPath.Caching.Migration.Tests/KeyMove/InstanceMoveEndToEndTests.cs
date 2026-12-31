@@ -207,18 +207,23 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
     }
 
-    // The enrollment already checks the destination, so the move is never enabled.
+    // The enable reads no replica count. A count that is too low is refused by the server preflight, which asks the destination only and tells no side.
     [Fact]
-    public async Task The_count_of_the_destination_blocks_the_first_enable_under_its_label()
+    public async Task The_count_of_the_destination_blocks_the_start_and_not_the_enable()
     {
         var (wrong, refusal) = WrongCount();
+        refusal = (wrong == "0" ? "start.server_preflight:" : "dst:") + refusal;
         var options = WithReplicaCounts(new() { ["InstanceMove:Destination:ExpectedReplicasPerMaster"] = wrong }) with { Enable = false };
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, options);
 
         var enabled = await fleet.EnableAsync();
+        await fleet.RecordClosedFormatMoveAsync();
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Detail.Contains(refusal, StringComparison.Ordinal)));
 
-        enabled.Code.Should().NotBe(MoveScripts.StateCreated);
-        fleet.Diagnostics().Should().Contain("dst_preflight").And.Contain(refusal);
+        enabled.Code.Should().Be(MoveScripts.StateCreated);
+        fleet.Alerts.Should().Contain(alert => alert.Detail.Contains(refusal), fleet.Diagnostics());
         (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
     }
 

@@ -69,6 +69,36 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         (await run.ModeAsync(RecordSide.Dst)).Should().Be(mode, string.Join(" | ", run.AlertList.Select(alert => alert.Code + " " + alert.Detail)));
     }
 
+    // The token stays the same, so only the term of the lease tells that another leader may have had an answer.
+    [Fact]
+    public async Task A_lease_that_is_lost_and_taken_again_while_the_leader_reads_what_moves_lowers_nothing()
+    {
+        await using var run = await RunAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        await run.StartAsync();
+        run.Answers[RecordSide.Dst] = 0;
+        await run.StepAsync(renew: true);
+        await run.StepAsync(renew: true);
+        var retaken = 0;
+
+        // The state is read again right after the proof of the pass.
+        run.ProbeAnswers[RecordSide.Dst] = _ =>
+        {
+            Interlocked.CompareExchange(ref retaken, 1, 0);
+            return 0;
+        };
+        run.Kit.BeforeHashGetAllOf = (_, key) =>
+        {
+            if (key == run.Kit.StateKey && Interlocked.CompareExchange(ref retaken, 2, 1) == 1)
+            {
+                run.LoseAndTakeLeaseAsync().GetAwaiter().GetResult();
+            }
+        };
+        await run.StepAsync(renew: true);
+
+        retaken.Should().Be(2);
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
+    }
+
     [Fact]
     public async Task With_open_writes_the_side_is_lowered_after_a_longer_wait_and_an_answer_ends_it()
     {

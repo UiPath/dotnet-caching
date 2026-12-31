@@ -24,13 +24,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
     {
         if (!InstanceWritePrograms.Moving(state) && !InstanceMovePause.IsOwn(state.HoldAuto))
         {
-            await DropLeadershipAsync(group).ConfigureAwait(false);
-            await CloseUnaskedStartAsync(group).ConfigureAwait(false);
-
-            // The move is still open while its exit is pending and while the sweep of its end runs, and both wait for a replica as well.
-            return (state is { State: KeyMoveStates.Done, MoveFinished: false } or { State: KeyMoveStates.Off, Durable: false }) && await WatchReplicasAsync(group, state, null, null, cancellationToken).ConfigureAwait(false)
-                ? InstancePassOutcome.Written
-                : InstancePassOutcome.Unchanged;
+            return await RunAtEndAsync(group, state, cancellationToken).ConfigureAwait(false);
         }
 
         if (await LeadershipAsync(group, state, fence, cancellationToken).ConfigureAwait(false) is not { } lead)
@@ -291,6 +285,17 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         }
     }
 
+    // The move is still open while its exit is pending and while the sweep of its end runs, and both wait for a replica as well.
+    private async Task<InstancePassOutcome> RunAtEndAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        await DropLeadershipAsync(group).ConfigureAwait(false);
+        await CloseUnaskedStartAsync(group).ConfigureAwait(false);
+        var open = state is { State: KeyMoveStates.Done, MoveFinished: false } or { State: KeyMoveStates.Off, Durable: false };
+        return open && await WatchReplicasAsync(group, state, null, null, cancellationToken).ConfigureAwait(false)
+            ? InstancePassOutcome.Written
+            : InstancePassOutcome.Unchanged;
+    }
+
     // Whether a side was lowered, which also writes the state.
     private async Task<bool> WatchReplicasAsync(
         string group, StateRecord state, InstanceDurabilityReading? srcReading, InstanceDurabilityReading? dstReading, CancellationToken cancellationToken)
@@ -319,14 +324,14 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
             }
 
             var hurry = absence.Counting || !state.Durable || state.State == KeyMoveStates.Switching || state is { State: KeyMoveStates.Preparing, Direction: MoverPasses.Reverse };
-            var began = parts.Time.GetTimestamp();
+            var began = absence.Begin();
             var reading = passReading;
             if (reading is null && await GenerationAsync(side, cancellationToken).ConfigureAwait(false) is { } generation)
             {
                 reading = await ReadAsync(group, side, generation, hurry ? TimeSpan.Zero : parts.StartReadingLife, cancellationToken).ConfigureAwait(false);
             }
 
-            return reading is { WaitConfirmed: false } && InstanceDurabilityProbe.SaysWaitFails(reading.Reason) && await absence.UnansweredAsync(began, cancellationToken).ConfigureAwait(false);
+            return reading is { WaitConfirmed: false } && InstanceDurabilityProbe.SaysWaitFails(reading.Reason) && await absence.UnansweredAsync(began, null, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsUnreadable(ex))
         {

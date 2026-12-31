@@ -431,11 +431,28 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         await using var run = await UnconfirmedRunAsync(fixture, Cache("c", atMostOnce: why == "at_most_once", noOrigin: why == "no_origin", durable: why == "durable"));
 
         await run.LeadAsync();
+        run.Leads = why != "not_leader";
 
-        (await run.GoOnAsync(TimeSpan.FromHours(1), leads: why != "not_leader")).Should().BeFalse();
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
 
         (await run.ModeAsync()).Should().Be("confirmed");
         run.Alerts.Should().BeEmpty("the wait itself is told");
+    }
+
+    [Fact]
+    public async Task The_leader_asks_for_its_lease_after_the_last_read()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c"));
+        await run.LeadAsync();
+        run.AfterClaimRead = () =>
+        {
+            run.Leads = false;
+            return Task.CompletedTask;
+        };
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
     }
 
     // The node still believes that it leads. Another node took the lease before the first write, or between the approval and the mode.
@@ -581,6 +598,9 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
         public string? OtherGroup { get; set; }
 
+        // Whether the lease of the node counts for the leader's own lowering.
+        public bool Leads { get; set; } = true;
+
         public Func<Task>? AfterClaimRead { get; set; }
 
         // Runs after the first script of the command's own writes.
@@ -607,8 +627,8 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice") =>
             Commands().AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
 
-        public Task<bool> GoOnAsync(TimeSpan unanswered, bool leads = true) =>
-            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => leads ? new LeaseFence(Kit.Names.Lead(Group), Token) : null, CancellationToken.None);
+        public Task<bool> GoOnAsync(TimeSpan unanswered) =>
+            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => Leads ? new LeaseFence(Kit.Names.Lead(Group), Token) : null, CancellationToken.None);
 
         public Task<bool> LeadAsync(string token = Token) => Kit.Db.StringSetAsync(Kit.Names.Lead(Group), token);
 

@@ -611,8 +611,8 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         var topology = Replicated(kit);
         topology.Wait = (_, _) => answer;
         var count = new ReplicaAbsenceCount(kit.Time, () => 0);
-        await using var pass = DurablePass(kit, topology, durable: false, absence: new ReplicaAbsence(count, (_, _) => Task.FromResult(false)));
-        count.Unanswered(kit.Time.GetTimestamp());
+        await using var pass = DurablePass(kit, topology, durable: false, absence: new ReplicaAbsence(count, (_, _, _) => Task.FromResult(false)));
+        count.Unanswered(count.Begin(), null);
 
         (await pass.ReadStartAsync(kit.Group, RecordSide.Dst, null, Ct))!.WaitConfirmed.Should().Be(!counting);
 

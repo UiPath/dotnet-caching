@@ -184,17 +184,17 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     {
         foreach (var (group, state) in moving)
         {
-            // The leader writes under its lease only, which may end between its proof and either write.
-            var fence = lease?.Invoke(group);
-            if (lease is not null && fence is null)
-            {
-                continue;
-            }
-
             // A claim that is live under the state's token is the open move; the claim refuses a second one.
             if (state.Claim.Length > 0 &&
                 await parts.ReadClaim(group, cancellationToken).ConfigureAwait(false) is { IsLive: true } claim && claim.Token == state.Claim)
             {
+                // The leader writes under its lease only. It is asked for after the reads, since it may end, or be taken again, while they run.
+                var fence = lease?.Invoke(group);
+                if (lease is not null && fence is null)
+                {
+                    continue;
+                }
+
                 var held = new ReplicaModeClaim(group, claim.Status, claim.Token) { Lease = fence };
                 return await LowerAsync(parts, side, state, held, reason, cancellationToken).ConfigureAwait(false);
             }
