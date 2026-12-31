@@ -4,6 +4,8 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed partial class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null, IInstanceAllowedKeyRecords? allowedRecords = null)
 {
+    internal const string QuarantineHold = "witness-repair-quarantined";
+
     private const string ReleaseConfirmation = "release witness quarantine ";
 
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
@@ -199,7 +201,7 @@ internal sealed partial class StateRecovery(StateStore store, IStateReader sampl
         return (target with
         {
             QuarantineWitnessRepair = true,
-            HoldOp = "witness-repair-quarantined",
+            HoldOp = QuarantineHold,
             Set = [.. target.Set ?? [], (InstanceWitness.QuarantinedRepair, repairId)],
         }, null);
     }

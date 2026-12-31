@@ -57,10 +57,10 @@ internal sealed class InstanceMarkerSweeper
         _hashFields = hashFields;
     }
 
-    /// <summary>Whether markers are cleaned in the state: durable, unheld, and copying or copied in either direction.</summary>
+    /// <summary>Whether markers are cleaned in the state: durable, copying or copied in either direction, and under no hold that stops the move.</summary>
     public static bool Applies([NotNullWhen(true)] StateRecord? state) =>
         state is { Durable: true, State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: MoverPasses.Forward or MoverPasses.Reverse }
-        && state.HoldOp.Length == 0 && state.HoldAuto.Length == 0;
+        && !InstanceHold.Stops(state);
 
     /// <summary>Drops the pass and every marker seen, so a later lease starts the orphan time again.</summary>
     public void Reset()

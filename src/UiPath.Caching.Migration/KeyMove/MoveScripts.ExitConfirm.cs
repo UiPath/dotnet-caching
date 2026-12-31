@@ -29,10 +29,10 @@ internal sealed partial class MoveScripts
 
     // KEYS 1 state, 2 lease fence, 3 Dst control. ARGV 1 lease token, 2 target id, 3 Copied id, 4 fence epoch (the target epoch), 5 settled generation,
     // 6 '1' when the kept control already holds the target: then the Dst control may have lost its fence or entered the target too.
-    private const string ExitReleaseScript = $$"""
+    private const string ExitReleaseScript = InstanceHold.OperatorHoldStops + $$"""
         if redis.call('GET', KEYS[2]) ~= ARGV[1] then return -7 end
-        local s = redis.call('HMGET', KEYS[1], 'id', 'ep', 'dur', '{{StateFields.ExitSettle}}', '{{StateFields.HoldOp}}')
-        if s[5] and s[5] ~= '' then return -17 end
+        local s = redis.call('HMGET', KEYS[1], 'id', 'ep', 'dur', '{{StateFields.ExitSettle}}', '{{StateFields.HoldOp}}', '{{StateFields.State}}')
+        if operator_hold_stops(s[5], s[6] == '{{KeyMoveStates.Off}}') then return -17 end
         if s[1] ~= ARGV[2] or tonumber(s[2]) ~= tonumber(ARGV[4]) or s[3] == '1' or s[4] ~= ARGV[2] then return 0 end
         local ctl = redis.call('HMGET', KEYS[3], 'id', '{{ExitFenceEpochField}}', 'ep')
         local fenced = ctl[1] == ARGV[3] and ctl[2] == ARGV[4]

@@ -104,6 +104,29 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "k0"))).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(StateFields.HoldOp, false)]
+    [InlineData(StateFields.HoldAuto, true)]
+    public async Task On_the_way_back_an_operators_hold_set_during_a_wait_of_many_slices_does_not_stop_the_page(string hold, bool stops)
+    {
+        await using var kit = await OpenAsync();
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.Direction, MoverPasses.Reverse);
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "k0"), "v");
+        var mover = Mover(kit, Rate(kit, new SwappableOptions(new KeyMoveMoverOptions { StartKeysPerSecond = 1 })), Slice);
+
+        var (step, waits) = await UntilPacedAsync(mover, kit.Time, count =>
+        {
+            if (count == 1)
+            {
+                kit.RawDst.HashSet(kit.StateKey, hold, "op");
+            }
+        });
+
+        step.Reason.Should().Be(stops ? InstanceMover.HeldWait : null);
+        waits.Should().HaveCount(stops ? 1 : LastSlice);
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "k0"))).Should().Be(!stops);
+    }
+
     [Fact]
     public async Task A_lease_lost_during_a_wait_of_many_slices_stops_the_page_and_the_next_lease_waits_out_only_what_is_left()
     {

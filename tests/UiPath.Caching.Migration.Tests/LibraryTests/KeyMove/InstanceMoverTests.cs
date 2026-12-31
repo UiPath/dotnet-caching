@@ -149,6 +149,33 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         (await kit.RawSrc.StringGetAsync(logical)).Should().Be((RedisValue)"v1");
     }
 
+    [Theory]
+    [InlineData(StateFields.HoldOp, "operator", false)]
+    [InlineData(StateFields.HoldOp, RouterMoveClaim.ConflictReason, true)]
+    [InlineData(StateFields.HoldOp, StateRecovery.QuarantineHold, true)]
+    [InlineData(StateFields.HoldAuto, "failure:src:failover", true)]
+    public async Task The_mover_of_the_way_back_drains_under_an_operators_hold_only(string field, string hold, bool stops)
+    {
+        await using var kit = await OpenAsync(scripts: true, reverse: true);
+        await kit.RawDst.HashSetAsync(kit.StateKey, field, hold);
+        await AcknowledgeAsync(kit);
+        var data = Data(kit, RecordSide.Dst, kit.LibraryPrefix + "back");
+        await kit.RawDst.StringSetAsync(data, "v1");
+        var run = Run(kit);
+
+        if (stops)
+        {
+            (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceMover.HeldWait));
+        }
+        else
+        {
+            await run.UntilAsync(InstanceMoverStepKind.Drained);
+        }
+
+        (await kit.RawDst.KeyExistsAsync(data)).Should().Be(stops);
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "back"))).Should().Be(!stops);
+    }
+
     [Fact]
     public async Task A_key_only_other_groups_own_stays_on_the_source_and_every_other_key_moves_before_the_drain_is_certified()
     {

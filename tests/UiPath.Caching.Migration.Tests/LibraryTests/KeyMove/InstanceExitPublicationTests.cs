@@ -74,7 +74,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
                 exit = exit with { Source = exit.Source with { Ep = copied.Ep - 1 } };
                 break;
             case "held":
-                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "operator");
+                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, RouterMoveClaim.ConflictReason);
                 break;
             default:
                 await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.Durable, "0");

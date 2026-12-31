@@ -124,7 +124,7 @@ public sealed partial class InstanceExitPublicationTests
                 await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Id, "other");
                 break;
             default:
-                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "operator");
+                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, RouterMoveClaim.ConflictReason);
                 break;
         }
 
@@ -395,7 +395,7 @@ public sealed partial class InstanceExitPublicationTests
         switch (refusal)
         {
             case "held":
-                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, "operator");
+                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, RouterMoveClaim.ConflictReason);
                 break;
             case "lease":
                 lease = lease with { Fence = lease.Fence! with { Token = "other" } };
