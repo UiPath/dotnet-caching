@@ -62,8 +62,7 @@
     <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
     <PackageVersion Include="StyleCop.Analyzers" Version="1.3.180" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
-    <!-- 4.0.0 renamed the class UiPath.Caching.Azure calls, so an application that takes it fails at the first sign-in. -->
-    <PackageVersion Include="Microsoft.Azure.StackExchangeRedis" Version="[3.3.1, 4.0.0)" />
+    <PackageVersion Include="Microsoft.Azure.StackExchangeRedis" Version="4.0.0" />
     <PackageVersion Include="CloudNative.CloudEvents" Version="$(CloudEvents)" />
     <PackageVersion Include="CloudNative.CloudEvents.SystemTextJson" Version="$(CloudEvents)" />
     <PackageVersion Include="Polly.Core" Version="8.9.1" />

@@ -1,3 +1,5 @@
+using System.Buffers.Text;
+using System.Text;
 using Azure.Core;
 using Azure.Identity;
 using StackExchange.Redis;
@@ -49,6 +51,23 @@ public class AzureEntraConnectionConfiguratorTests
         await sut.ConfigureAsync(config, TestContext.Current.CancellationToken);
 
         config.Protocol.Should().Be(RedisProtocol.Resp3);
+    }
+
+    [Theory]
+    [InlineData("cache.westeurope.redis.azure.net:10000")]
+    [InlineData("cache.redis.cache.windows.net:6380")]
+    public async Task ConfigureAsync_signs_in_with_the_token_on_RESP3(string endpoint)
+    {
+        var token = TokenOf("5c7b2f0e-0000-4000-8000-000000000001");
+        var sut = new AzureEntraConnectionConfigurator(Options.Create(new AzureEntraOptions { Credential = new TokenOnlyCredential(token) }));
+        var config = ConfigurationOptions.Parse(endpoint);
+
+        await sut.ConfigureAsync(config, TestContext.Current.CancellationToken);
+
+        config.Defaults.User.Should().Be("5c7b2f0e-0000-4000-8000-000000000001");
+        config.Defaults.Password.Should().Be(token);
+        config.Protocol.Should().Be(RedisProtocol.Resp3);
+        config.Ssl.Should().BeTrue();
     }
 
     [Fact]
@@ -172,6 +191,11 @@ public class AzureEntraConnectionConfiguratorTests
             ? new CapturingConfigurator(configuredOptions)
             : new CapturingConfigurator(configuredOptions, credentialFactory);
     }
+
+    // An unsigned token: the sign-in reads the object ID from it as the user name, and only the server checks a signature.
+    private static string TokenOf(string objectId) =>
+        $"{Base64Url.EncodeToString("""{"alg":"none","typ":"JWT"}"""u8)}.{Base64Url.EncodeToString(Encoding.UTF8.GetBytes($$"""{"oid":"{{objectId}}"}"""))}.";
+
     private sealed class CapturingConfigurator : AzureEntraConnectionConfigurator
     {
         public CapturingConfigurator(IOptions<AzureEntraOptions> options)
@@ -226,6 +250,13 @@ public class AzureEntraConnectionConfiguratorTests
             Options = options;
             return credential;
         }
+    }
+
+    private sealed class TokenOnlyCredential(string token) : TokenCredential
+    {
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(token, new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(GetToken(requestContext, cancellationToken));
     }
 
     private sealed class FakeCredential : TokenCredential
