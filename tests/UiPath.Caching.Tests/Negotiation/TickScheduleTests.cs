@@ -42,4 +42,19 @@ public class TickScheduleTests
 
         reads.Should().Be(4);
     }
+
+    [Theory]
+    [InlineData(0.4, 1)]
+    [InlineData(1.4, 2)]
+    [InlineData(2, 2)]
+    public void A_wait_is_whole_milliseconds_and_ends_when_the_step_is_due(double left, int expected)
+    {
+        var sut = new TickSchedule(TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(15), () => 1.0);
+        var now = TimeSpan.FromSeconds(15) - TimeSpan.FromMilliseconds(left);
+
+        var wait = sut.Wait(now);
+
+        wait.Should().Be(TimeSpan.FromMilliseconds(expected), "Task.Delay cuts a wait to whole milliseconds, and a wait of zero makes the loop spin");
+        sut.Take(now + wait).Refresh.Should().BeTrue();
+    }
 }
