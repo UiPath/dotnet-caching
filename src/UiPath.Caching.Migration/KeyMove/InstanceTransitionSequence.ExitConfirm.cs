@@ -4,7 +4,7 @@ internal sealed partial class InstanceTransitionSequence
 {
     internal const string ExitSettleReopened = "the kept side is not on the confirmed generation, so the settle is open again";
     internal const string ExitKeptEntered = "the kept side already entered the exit, so it only goes forward";
-    private const string ExitReleaseHeld = "an operator hold stops the exit confirmation";
+    private const string ExitReleaseHeld = "a hold stops the exit confirmation";
     private const string ExitKeptMoved = "the kept control holds neither the Copied nor the target identity";
     private const string ExitKeptRecord = "the kept exit control record";
     private const string ExitGenerationMalformed = "the confirmed exit generation is not a server generation";

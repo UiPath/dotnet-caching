@@ -398,6 +398,109 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         state.Field(StateFields.ColdStart).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("S1", "fwd", true, false, 59, false)]
+    [InlineData("S1", "fwd", true, false, 60, true)]
+    [InlineData("S1", "fwd", false, false, 4, false)]
+    [InlineData("S1", "fwd", false, false, 5, true)]
+    [InlineData("S2", "fwd", true, false, 5, false)]
+    [InlineData("S2", "fwd", true, true, 5, true)]
+    [InlineData("S1", "rev", true, false, 5, false)]
+    [InlineData("S1", "rev", true, true, 5, true)]
+    [InlineData("S3", "fwd", true, true, 5, false)]
+    public async Task The_leader_lowers_a_side_after_a_minute_or_after_five_seconds_while_writes_are_closed(string stage, string direction, bool durable, bool noOrigin, int seconds, bool lowered)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c", noOrigin: noOrigin, acceptRefill: noOrigin));
+        await run.LeadAsync();
+        await run.Kit.Db.HashSetAsync(run.Kit.StateKey, [new(StateFields.State, stage), new(StateFields.Direction, direction), new(StateFields.Durable, durable ? "1" : "0")]);
+
+        (await run.GoOnAsync(TimeSpan.FromSeconds(seconds))).Should().Be(lowered);
+
+        (await run.ModeAsync()).Should().Be(lowered ? "unconfirmed" : "confirmed");
+        (await run.ModeAsync(RecordSide.Src)).Should().Be("confirmed");
+        run.Alerts.Select(alert => alert.Code).Should().Equal(lowered ? ["replica_unconfirmed"] : []);
+    }
+
+    [Theory]
+    [InlineData("durable")]
+    [InlineData("at_most_once")]
+    [InlineData("no_origin")]
+    [InlineData("not_leader")]
+    public async Task The_leader_leaves_a_side_that_the_command_would_refuse_and_tells_nothing_more(string why)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c", atMostOnce: why == "at_most_once", noOrigin: why == "no_origin", durable: why == "durable"));
+
+        await run.LeadAsync();
+        run.Leads = why != "not_leader";
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().BeEmpty("the wait itself is told");
+    }
+
+    [Fact]
+    public async Task The_leader_asks_for_its_lease_after_the_last_read()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c"));
+        await run.LeadAsync();
+        run.AfterClaimRead = () =>
+        {
+            run.Leads = false;
+            return Task.CompletedTask;
+        };
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+    }
+
+    // The node still believes that it leads. Another node took the lease before the first write, or between the approval and the mode.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task The_leader_lowers_nothing_once_another_node_took_its_lease(bool useScripts, bool afterApproval)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, useScripts, Cache("c"));
+        await run.LeadAsync();
+        var approved = await run.ApproveConfirmedAsync();
+        if (afterApproval)
+        {
+            run.AfterFirstScript = () => run.LeadAsync("another");
+        }
+        else
+        {
+            await run.LeadAsync("another");
+        }
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        if (!afterApproval)
+        {
+            (await run.ApprovedAsync()).Should().Be(approved);
+        }
+    }
+
+    // With no approval to lower, the mode is the only write.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task The_leader_lowers_the_mode_only_under_its_lease_and_the_operator_needs_none(bool useScripts, bool leads)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, useScripts, Cache("c"));
+        await run.LeadAsync(leads ? UnconfirmedRun.Token : "another");
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1))).Should().Be(leads);
+
+        (await run.ModeAsync()).Should().Be(leads ? "unconfirmed" : "confirmed");
+        (await run.AcceptAsync()).Should().BeTrue();
+        (await run.ModeAsync()).Should().Be("unconfirmed");
+    }
+
     [Fact]
     public async Task Hold_sets_the_operator_class_and_Resume_clears_both_classes()
     {
@@ -495,6 +598,9 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
         public string? OtherGroup { get; set; }
 
+        // Whether the lease of the node counts for the leader's own lowering.
+        public bool Leads { get; set; } = true;
+
         public Func<Task>? AfterClaimRead { get; set; }
 
         // Runs after the first script of the command's own writes.
@@ -518,7 +624,27 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
         public async Task SetMarkerAsync() => await Kit.Db.HashSetAsync(Kit.StateKey, StateFields.CommitBegun, (await Kit.Store.ReadAsync(Group, CancellationToken.None))!.Id);
 
-        public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice")
+        public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice") =>
+            Commands().AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
+
+        public Task<bool> GoOnAsync(TimeSpan unanswered) =>
+            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => Leads ? new LeaseFence(Kit.Names.Lead(Group), Token) : null, CancellationToken.None);
+
+        public Task<bool> LeadAsync(string token = Token) => Kit.Db.StringSetAsync(Kit.Names.Lead(Group), token);
+
+        public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
+
+        public Task<bool> PlantModeAsync(string mode, RecordSide side = RecordSide.Dst) => Kit.Db.StringSetAsync(ModeKey(side), mode);
+
+        public async Task<string?> ModeAsync(RecordSide side = RecordSide.Dst) => await Kit.Db.StringGetAsync(ModeKey(side));
+
+        public async ValueTask DisposeAsync()
+        {
+            await Kit.Db.KeyDeleteAsync([Kit.Names.Lead(Group), ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
+            await Kit.DisposeAsync();
+        }
+
+        private StageCommands Commands()
         {
             string[] groups = OtherGroup is null ? [Group] : [OtherGroup, Group];
 
@@ -532,20 +658,7 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
             var parts = new ReplicaCommandParts(
                 new RedisReplicaModes(Kit.Db, Kit.Names, _app, Kit.Scripts), ReadClaimAsync, groups, registered, Alerts.Add);
-            var commands = new StageCommands(Kit.Store, HookedScripts(), Kit.Names, replicas: parts);
-            return commands.AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
-        }
-
-        public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
-
-        public Task<bool> PlantModeAsync(string mode, RecordSide side = RecordSide.Dst) => Kit.Db.StringSetAsync(ModeKey(side), mode);
-
-        public async Task<string?> ModeAsync(RecordSide side = RecordSide.Dst) => await Kit.Db.StringGetAsync(ModeKey(side));
-
-        public async ValueTask DisposeAsync()
-        {
-            await Kit.Db.KeyDeleteAsync([ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
-            await Kit.DisposeAsync();
+            return new StageCommands(Kit.Store, HookedScripts(), Kit.Names, replicas: parts);
         }
 
         private MoveScripts HookedScripts()

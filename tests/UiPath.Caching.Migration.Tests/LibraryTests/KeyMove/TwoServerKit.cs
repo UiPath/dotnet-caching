@@ -57,8 +57,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
             registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group, dstMux)] : [],
             readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor),
             nodeLease: NodeLease is null ? null : _ => NodeLease,
-            groups: Groups,
-            replicas: kit.UnconfirmedDst ? UnconfirmedModes() : null);
+            groups: Groups);
     }
 
     internal enum CutMode
@@ -205,14 +204,6 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The store of the allowed-keys record on the two servers, as the node wires it.</summary>
     public InstanceAllowedKeyRecords AllowedRecords => new(Placement);
 
-    /// <summary>Stored modes that say no replica of either side confirms.</summary>
-    public static ReplicaRules UnconfirmedModes()
-    {
-        var modes = Substitute.For<IReplicaModes>();
-        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(ReplicaMode.Unconfirmed);
-        return new ReplicaRules(modes, _ => false);
-    }
-
     public static async Task<TwoServerKit> CreateAsync(TwoServerFixture fixture, KitOptions? options = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
@@ -236,6 +227,19 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
         new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2);
+
+    /// <summary>The connections of a node whose destination also lists a primary it cannot reach, which fails the destination check.</summary>
+    public SideConnections WithLostDstPrimary()
+    {
+        var lost = Substitute.For<IServer>();
+        lost.EndPoint.Returns(new System.Net.DnsEndPoint("unreachable", 6379));
+        var servers = DstMux.GetServers().Append(lost).ToArray();
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(DstMux, (method, _) =>
+            method.Name == nameof(IConnectionMultiplexer.GetServers) ? servers : InterceptingProxy.Proceed);
+        var dst = InterceptingProxy.Wrap(DstDb, (method, _) =>
+            method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
+        return new SideConnections(SrcDb, dst, Options);
+    }
 
     /// <summary>Makes both servers of a pair with replicas answer as primaries without one; a pair without replicas answers so by itself.</summary>
     public void HideReplicas()
@@ -863,7 +867,6 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool StoredModes = false,
         int? SrcExpectedReplicas = null,
         int? DstExpectedReplicas = null,
-        bool UnconfirmedDst = false,
         bool Marked = false);
 
 

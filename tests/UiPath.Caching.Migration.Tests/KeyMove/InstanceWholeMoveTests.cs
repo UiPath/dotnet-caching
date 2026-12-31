@@ -114,45 +114,39 @@ public class InstanceWholeMoveTests(TwoServerFixture fixture)
     public async Task A_primary_that_loses_its_last_writes_during_a_move_gives_misses_and_no_old_value(bool source, string stage)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A primary with a replica would resync it after the crash; this test is for one without.");
-        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
-        var keys = Enumerable.Range(0, FaultKeys).Select(i => $"items:lost:{i}").ToArray();
+        await LoseLastWritesAsync(source, stage, InstanceMoveFleet.SaveAsync, _ => Task.CompletedTask);
+    }
+
+    // As above, on a side that started with a replica and goes on without one. Once the move ends, reads use one copy, and a failover to older data can bring an old value back.
+    [Theory]
+    [InlineData(true, KeyMoveStates.Copying)]
+    [InlineData(true, KeyMoveStates.Copied)]
+    [InlineData(false, KeyMoveStates.Copying)]
+    [InlineData(false, KeyMoveStates.Copied)]
+    public async Task A_primary_that_lost_its_replica_and_then_its_last_writes_gives_no_old_value_while_the_move_holds_two_copies(bool source, string stage)
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas != "0", OnlyWithReplicas);
         var endpoint = source ? TwoServerFixture.Src! : TwoServerFixture.Dst!;
-        await WriteKeysAsync(fleet, keys, "old");
-        if (source)
+        Func<Task>? attach = null;
+        try
         {
-            await InstanceMoveFleet.SaveAsync(endpoint);
+            await LoseLastWritesAsync(source, stage, server => InstanceMoveFleet.AppendOnlyAsync(server, on: false), GoOnWithoutReplicaAsync);
+        }
+        finally
+        {
+            await InstanceMoveFleet.AppendOnlyAsync(endpoint, on: true);
+            await (attach?.Invoke() ?? Task.CompletedTask);
         }
 
-        await fleet.SetFlagAsync(Copying);
-        await fleet.StampDryRunAsync();
-        foreach (var (next, flag) in Forward.TakeWhile(step => step.Stage != stage).Append(Forward.Single(step => step.Stage == stage)))
+        async Task GoOnWithoutReplicaAsync(InstanceMoveFleet fleet)
         {
-            await fleet.SetFlagAsync(flag);
-            await fleet.AdvanceAsync(next);
-        }
-
-        // Written again at the stage, so that the saved data holds these values wherever the stage keeps them.
-        await WriteKeysAsync(fleet, keys, "saved");
-        if (!source)
-        {
-            await InstanceMoveFleet.SaveAsync(endpoint);
-        }
-
-        await WriteKeysAsync(fleet, keys[1..], "last");
-        (await fleet.Cache(0).RemoveAsync(keys[0], Ct)).Should().BeTrue();
-        await fleet.StepAsync();
-
-        await InstanceMoveFleet.LoseUnsavedWritesAsync(endpoint);
-        await fleet.ReconnectAsync();
-        (await (source ? fleet.SourceDataKeysAsync() : fleet.DestinationDataKeysAsync())).Should().NotBeEmpty("the server came back with older values, which no read may return");
-
-        var wrong = new List<string>();
-        var current = await ReadThroughTheHoldAsync(fleet, keys, wrong);
-
-        wrong.Should().BeEmpty(fleet.Diagnostics());
-        if (source)
-        {
-            current.Should().BePositive("the destination holds the last values, so some read returns one: " + fleet.Diagnostics());
+            attach = await InstanceMoveFleet.DetachReplicaAsync(endpoint);
+            var side = source ? RecordSide.Src : RecordSide.Dst;
+            for (var round = 0; await fleet.ReplicaModeAsync(side) != Unconfirmed; round++)
+            {
+                round.Should().BeLessThan(RoundsBound, "the leader goes on with the primary only: " + fleet.Diagnostics());
+                await StepsAsync(fleet, 1);
+            }
         }
     }
 
@@ -253,5 +247,52 @@ public class InstanceWholeMoveTests(TwoServerFixture fixture)
         }
 
         return current;
+    }
+
+    // Every key is written last at the stage, one is removed, and the server comes back with what it had when it was saved.
+    private async Task LoseLastWritesAsync(bool source, string stage, Func<string, Task> save, Func<InstanceMoveFleet, Task> atStage)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var keys = Enumerable.Range(0, FaultKeys).Select(i => $"items:lost:{i}").ToArray();
+        var endpoint = source ? TwoServerFixture.Src! : TwoServerFixture.Dst!;
+        await WriteKeysAsync(fleet, keys, "old");
+        if (source)
+        {
+            await save(endpoint);
+        }
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (next, flag) in Forward.TakeWhile(step => step.Stage != stage).Append(Forward.Single(step => step.Stage == stage)))
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(next);
+        }
+
+        await atStage(fleet);
+
+        // Written again at the stage, so that the saved data holds these values wherever the stage keeps them.
+        await WriteKeysAsync(fleet, keys, "saved");
+        if (!source)
+        {
+            await save(endpoint);
+        }
+
+        await WriteKeysAsync(fleet, keys[1..], "last");
+        (await fleet.Cache(0).RemoveAsync(keys[0], Ct)).Should().BeTrue();
+        await fleet.StepAsync();
+
+        await InstanceMoveFleet.LoseUnsavedWritesAsync(endpoint);
+        await fleet.ReconnectAsync();
+        (await (source ? fleet.SourceDataKeysAsync() : fleet.DestinationDataKeysAsync())).Should().NotBeEmpty("the server came back with older values, which no read may return");
+
+        var wrong = new List<string>();
+        var current = await ReadThroughTheHoldAsync(fleet, keys, wrong);
+
+        wrong.Should().BeEmpty(fleet.Diagnostics());
+        if (source)
+        {
+            current.Should().BePositive("the destination holds the last values, so some read returns one: " + fleet.Diagnostics());
+        }
     }
 }

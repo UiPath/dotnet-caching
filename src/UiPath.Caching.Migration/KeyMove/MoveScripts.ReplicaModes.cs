@@ -7,7 +7,8 @@ internal sealed partial class MoveScripts
     {
         var field = "imd:" + held.Group;
         RedisKey[] keys = held.Approval is null ? [claim, mode] : [claim, mode, state];
-        var reply = await EvaluateAsync(ClaimScripts.SwapMode, keys, [field, held.Status, held.Token, expected.IsNull ? "0" : "1", expected.IsNull ? RedisValue.EmptyString : expected, value, held.Approval?.StateId ?? string.Empty, held.Approval?.Modes ?? string.Empty]).ConfigureAwait(false);
+        keys = held.Lease is { } lease ? [.. keys, lease.Key] : keys;
+        var reply = await EvaluateAsync(ClaimScripts.SwapMode, keys, [field, held.Status, held.Token, expected.IsNull ? "0" : "1", expected.IsNull ? RedisValue.EmptyString : expected, value, held.Approval?.StateId ?? string.Empty, held.Approval?.Modes ?? string.Empty, held.Lease?.Token ?? string.Empty]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply == 1;
@@ -58,7 +59,13 @@ internal sealed partial class MoveScripts
             return 0;
         }
 
+        if (held.Lease is { } lease && !await HoldsFenceAsync(lease).ConfigureAwait(false))
+        {
+            return 0;
+        }
+
         var transaction = _db.CreateTransaction();
+        AddFence(transaction, held.Lease);
         if (held.Approval is { } approval)
         {
             if (!await HoldsApprovalAsync(state, approval).ConfigureAwait(false))

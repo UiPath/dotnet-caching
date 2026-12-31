@@ -17,7 +17,7 @@ internal sealed class InstanceMovePause(Func<InstanceMovePauseSettings> settings
     internal const string AppendOnlyFailure = "aof";
 
     private readonly ServerGeneration?[] _generations = new ServerGeneration?[2];
-    private readonly bool[] _episodes = new bool[2];
+    private readonly Episode[] _episodes = new Episode[2];
     private readonly Queue<long> _failures = new();
     private long? _quietFrom;
     private long? _confirmedFrom;
@@ -35,6 +35,13 @@ internal sealed class InstanceMovePause(Func<InstanceMovePauseSettings> settings
         Confirmed,
         Inconclusive,
         Failing,
+    }
+
+    private enum Episode
+    {
+        None,
+        Rolled,
+        Changed,
     }
 
     /// <summary>True when no failure or limit is open, so the generations seen hold nothing a new leader would still have to count.</summary>
@@ -138,35 +145,53 @@ internal sealed class InstanceMovePause(Func<InstanceMovePauseSettings> settings
         }
     }
 
-    // A changed generation is a failover or a restart; a rolled side is one the witness saw go back. Each episode of a side counts once, until its hold lifts.
+    // A changed generation is a failover or a restart; a rolled side is one the witness saw go back.
     private string? ObserveFailures(InstancePauseInput input, long now)
     {
         string? failure = null;
+        var restarted = false;
         foreach (var side in (ReadOnlySpan<RecordSide>)[RecordSide.Src, RecordSide.Dst])
         {
             var current = side == RecordSide.Src ? input.SrcGeneration : input.DstGeneration;
             var known = _generations[(int)side];
             var changed = current is { } seen && known is { } before && before != seen;
             _generations[(int)side] = current ?? known;
-            var rolled = input.Rolled.Contains(side);
-            if (changed || (rolled && !_episodes[(int)side]))
+            restarted |= changed;
+            if (BeginsFailure(side, changed, input.Rolled.Contains(side)))
             {
                 var found = Failure(side, changed ? GenerationFailure : RolledFailure);
                 failure ??= found;
                 _failures.Enqueue(now);
                 _lastFailure = found;
             }
-
-            _episodes[(int)side] |= changed || rolled;
         }
 
         // A side whose generation could not be read may be failing: that pass is not quiet.
-        if (failure is not null || input.RepairPending || input.SrcGeneration is null || input.DstGeneration is null)
+        if (failure is not null || restarted || input.RepairPending || input.SrcGeneration is null || input.DstGeneration is null)
         {
             _quietFrom = now;
         }
 
         return failure;
+    }
+
+    // Each episode of a side counts once, until its hold lifts, and each further change of its generation again. The witness can see the older data before the new generation is read: that first change is the same failover.
+    private bool BeginsFailure(RecordSide side, bool changed, bool rolled)
+    {
+        var before = _episodes[(int)side];
+        if (changed)
+        {
+            _episodes[(int)side] = Episode.Changed;
+            return before != Episode.Rolled;
+        }
+
+        if (!rolled || before != Episode.None)
+        {
+            return false;
+        }
+
+        _episodes[(int)side] = Episode.Rolled;
+        return true;
     }
 
     // WindowReset: a failure older than the window no longer counts.

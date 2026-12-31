@@ -7,9 +7,9 @@ internal sealed partial class InstanceTransitionSequence
 {
     private const int ReadBatch = 512;
 
-    /// <summary>Checks every Dst master the topology lists: each must be connected and, when replicas are expected, show them or hide them behind a confirmed WAIT.</summary>
+    /// <summary>Checks every Dst master the topology lists: each must be connected and be a master. The replicas are the matter of the barriers.</summary>
     internal static async Task CheckMastersAsync(
-        IReadOnlyList<IServer> masters, List<PreflightFailure> failures, int? expected, bool fromSettings, Func<ValueTask<bool>> confirms, CancellationToken cancellationToken)
+        IReadOnlyList<IServer> masters, List<PreflightFailure> failures, CancellationToken cancellationToken)
     {
         if (masters.Count == 0)
         {
@@ -20,7 +20,7 @@ internal sealed partial class InstanceTransitionSequence
         {
             if (server.IsConnected)
             {
-                await CheckMasterAsync(server, failures, expected, fromSettings, confirms, cancellationToken).ConfigureAwait(false);
+                await CheckMasterAsync(server, failures, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -51,8 +51,7 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var masters = ClusterServers.Nodes(database.Multiplexer.GetServers()).Where(static s => !s.IsReplica).ToArray();
-            var destination = options.For(RecordSide.Dst);
-            await CheckMastersAsync(masters, failures, destination.ExpectedReplicasPerMaster, destination.ExpectedReplicasFromSettings, ConfirmsAsync, bound.Token).ConfigureAwait(false);
+            await CheckMastersAsync(masters, failures, bound.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -64,39 +63,20 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         return new PreflightResult(failures);
-
-        async ValueTask<bool> ConfirmsAsync() => replicas is null || await replicas.WaitsAsync(RecordSide.Dst, bound.Token).ConfigureAwait(false);
     }
 
-    private static async Task CheckMasterAsync(
-        IServer server, List<PreflightFailure> failures, int? expected, bool fromSettings, Func<ValueTask<bool>> confirms, CancellationToken cancellationToken)
+    private static async Task CheckMasterAsync(IServer server, List<PreflightFailure> failures, CancellationToken cancellationToken)
     {
         try
         {
-            var role = await server.RoleAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (role is not Role.Master master)
+            if (await server.RoleAsync().WaitAsync(cancellationToken).ConfigureAwait(false) is not Role.Master)
             {
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstNotMaster, $"{server.EndPoint} is not a master"));
             }
-            else if (await PreflightChecker.JudgeReplicasAsync(server.EndPoint, master.Replicas.Count, expected, fromSettings, confirms).ConfigureAwait(false) is { } failure)
-            {
-                failures.Add(failure.Code == PreflightChecker.ReplicasMismatch
-                    ? failure
-                    : new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"{server.EndPoint} has {master.Replicas.Count} of {expected} replicas"));
-            }
         }
-        catch (RedisServerException ex)
+        catch (RedisServerException)
         {
-            // ROLE serves the replica count: without an expected count, a server that cannot answer it does not block the preflight.
-            var refused = RedisUtils.IsServerRefusal(ex);
-            var unverified = refused
-                ? await PreflightChecker.JudgeReplicasAsync(server.EndPoint, listed: null, expected, fromSettings, confirms).ConfigureAwait(false) is not null
-                : expected is not null;
-            if (unverified)
-            {
-                var what = refused ? "was refused" : "failed";
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE {what} at {server.EndPoint}, so {expected} expected replicas could not be verified"));
-            }
+            // A server that refuses ROLE, or cannot answer it, does not block: the writes that follow prove the master themselves.
         }
     }
 

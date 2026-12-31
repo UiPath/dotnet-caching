@@ -111,6 +111,12 @@ internal static class StartGates
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)
     {
+        // An instance move asks its replicas for an answer before each stage, and goes on without one that is lost: past the start the count says nothing more.
+        if (SidesOnInstances(i))
+        {
+            return null;
+        }
+
         var preflight = await i.Preflight(true).ConfigureAwait(false);
         // A later forward step blocks on every replica code of the start, so a replica that returns after a start with a count set too low stops the move.
         var replicas = preflight.Failures.Where(f => f.Code is "replica_unhealthy" or "replicas_unknown" or PreflightChecker.ReplicasMismatch).Select(f => f.Code).Distinct().ToArray();

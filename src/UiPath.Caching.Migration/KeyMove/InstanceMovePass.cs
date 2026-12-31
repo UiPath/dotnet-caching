@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 // The pause runs every leader pass with the state read in that pass. A new lease gets a fresh pause and fresh probes, seeded with the
 // generations the last pause stored in the state, or else with the admission generations, so a failover that caused the leader change still raises a hold.
-/// <summary>The leader's durability probe, automatic hold and lost replica mode restore of each instance move group, once per pass.</summary>
+/// <summary>The leader's durability probe, automatic hold, lost replica mode restore and watch for lost replicas of each instance move group, once per pass.</summary>
 internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisposable
 {
     private const char Separator = '|';
@@ -24,9 +24,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
     {
         if (!InstanceWritePrograms.Moving(state) && !InstanceMovePause.IsOwn(state.HoldAuto))
         {
-            await DropLeadershipAsync(group).ConfigureAwait(false);
-            await CloseUnaskedStartAsync(group).ConfigureAwait(false);
-            return InstancePassOutcome.Unchanged;
+            return await RunAtEndAsync(group, state, cancellationToken).ConfigureAwait(false);
         }
 
         if (await LeadershipAsync(group, state, fence, cancellationToken).ConfigureAwait(false) is not { } lead)
@@ -43,9 +41,11 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         }
 
         var (srcReading, dstReading) = await ProbeAsync(lead, state, cancellationToken).ConfigureAwait(false);
+        var lowered = false;
         if (lead.Moving)
         {
             await RestoreModesAsync(lead, group, state.Claim, srcReading, dstReading, cancellationToken).ConfigureAwait(false);
+            lowered = await WatchReplicasAsync(group, state, srcReading, dstReading, cancellationToken).ConfigureAwait(false);
         }
 
         var src = await GenerationAsync(RecordSide.Src, cancellationToken).ConfigureAwait(false);
@@ -58,7 +58,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         }
 
         var key = parts.Placement.State(group).Key;
-        var outcome = InstancePassOutcome.Unchanged;
+        var outcome = lowered ? InstancePassOutcome.Written : InstancePassOutcome.Unchanged;
         if (decision.Set is not null || decision.Clear)
         {
             if (!await InstanceMovePause.ApplyAsync(decision, parts.Scripts, key, fence).ConfigureAwait(false))
@@ -202,12 +202,18 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
     private async Task<InstanceDurabilityReading> ProbeAndHandOverAsync(InstanceDurabilityProbe probe, CancellationToken cancellationToken)
     {
         var reading = await probe.ProbeAsync(cancellationToken).ConfigureAwait(false);
+        if (reading.WaitConfirmed)
+        {
+            // Whoever asked for it: a replica of every primary of the side answered.
+            parts.Absence?.Invoke(reading.Side).Answered();
+        }
+
         parts.ReadingTaken?.Invoke(reading);
         return reading;
     }
 
     // A failover of the destination can lose a mode, and each node then follows its own probe. Its new primary may have no replica yet,
-    // and only a start or an operator lowers a side, so only a confirmed one is stored.
+    // so only a confirmed one is stored here; a side on which no replica answers for long is lowered by the watch below.
     private async Task RestoreModesAsync(
         Leadership lead, string group, string token, InstanceDurabilityReading? srcReading, InstanceDurabilityReading? dstReading, CancellationToken cancellationToken)
     {
@@ -276,6 +282,60 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
             {
                 AlertLostMode(group, side, $"the stored replica mode could not be checked or restored: {ex.GetType().Name}");
             }
+        }
+    }
+
+    // The move is still open while its exit is pending and while the sweep of its end runs, and both wait for a replica as well.
+    private async Task<InstancePassOutcome> RunAtEndAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        await DropLeadershipAsync(group).ConfigureAwait(false);
+        await CloseUnaskedStartAsync(group).ConfigureAwait(false);
+        var open = state is { State: KeyMoveStates.Done, MoveFinished: false } or { State: KeyMoveStates.Off, Durable: false };
+        return open && await WatchReplicasAsync(group, state, null, null, cancellationToken).ConfigureAwait(false)
+            ? InstancePassOutcome.Written
+            : InstancePassOutcome.Unchanged;
+    }
+
+    // Whether a side was lowered, which also writes the state.
+    private async Task<bool> WatchReplicasAsync(
+        string group, StateRecord state, InstanceDurabilityReading? srcReading, InstanceDurabilityReading? dstReading, CancellationToken cancellationToken)
+    {
+        if (parts.Absence is not { } absence)
+        {
+            return false;
+        }
+
+        var lowered = await Task.WhenAll(
+            WatchSideAsync(absence(RecordSide.Src), group, RecordSide.Src, state, srcReading, cancellationToken),
+            WatchSideAsync(absence(RecordSide.Dst), group, RecordSide.Dst, state, dstReading, cancellationToken)).ConfigureAwait(false);
+        return lowered.Contains(true);
+    }
+
+    // A side that answers is asked again after a while, and on every pass once it did not or while writes may be closed. A reading that says nothing about WAIT changes nothing.
+    private async Task<bool> WatchSideAsync(
+        ReplicaAbsence absence, string group, RecordSide side, StateRecord state, InstanceDurabilityReading? passReading, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!await parts.Waits(side, cancellationToken).ConfigureAwait(false))
+            {
+                absence.Answered();
+                return false;
+            }
+
+            var hurry = absence.Counting || !state.Durable || state.State == KeyMoveStates.Switching || state is { State: KeyMoveStates.Preparing, Direction: MoverPasses.Reverse };
+            var began = absence.Begin();
+            var reading = passReading;
+            if (reading is null && await GenerationAsync(side, cancellationToken).ConfigureAwait(false) is { } generation)
+            {
+                reading = await ReadAsync(group, side, generation, hurry ? TimeSpan.Zero : parts.StartReadingLife, cancellationToken).ConfigureAwait(false);
+            }
+
+            return reading is { WaitConfirmed: false } && InstanceDurabilityProbe.SaysWaitFails(reading.Reason) && await absence.UnansweredAsync(began, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            return false;
         }
     }
 

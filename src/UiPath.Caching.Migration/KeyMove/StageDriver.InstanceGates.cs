@@ -162,10 +162,6 @@ internal sealed partial class StageDriver
 
     private bool IsInstanceGroup(string group) => services.Facts.InstanceMove(group);
 
-    // A start judges the count of the destination by its own WAIT reading; a later step goes by what the writes wait for.
-    private async ValueTask<bool> DestinationConfirmsAsync(StateRecord state, CancellationToken cancellationToken) =>
-        state.State == KeyMoveStates.Off || services.Replicas is not { } modes || await modes.WaitsAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false);
-
     // Only an instance group reads gate inputs, so an in-place group's pass reads nothing more.
     private async Task<InstanceMoveGateInput?> GateInputAsync(string group, StepInput input, CancellationToken cancellationToken) =>
         IsInstanceGroup(group) && services.Gates is { } gates ? await gates.ForAsync(input, cancellationToken).ConfigureAwait(false) : null;

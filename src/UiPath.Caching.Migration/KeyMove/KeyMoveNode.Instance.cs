@@ -36,12 +36,17 @@ internal sealed partial class KeyMoveNode
         IReplicaModes modes = new RedisReplicaModes(database, dstNames, app, stateScripts);
         modes = parts.Modes?.Invoke(modes) ?? modes;
         var rules = new ReplicaRules(modes, side => side == RecordSide.Src ? srcCaps.Wait : dstCaps.Wait);
-        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, placement.Marks, null);
+
+        // Set below, once the services it reads with exist; nothing is written before.
+        StageCommands? commands = null;
+        var srcAbsence = AbsenceOf(RecordSide.Src);
+        var dstAbsence = AbsenceOf(RecordSide.Dst);
+        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, dstAbsence, placement.Marks, null);
         var sequence = new InstanceTransitionSequence(
             placement,
             connections,
-            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, placement.Marks, fence => HoldsFenceAsync(dst, fence)),
-            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, rules, placement.Marks, null),
+            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, dstAbsence, placement.Marks, fence => HoldsFenceAsync(dst, fence)),
+            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, rules, srcAbsence, placement.Marks, null),
 
             // The host refuses a clustered destination whose prefix has no hash tag, so the master of the prefix's slot takes every record.
             _ => dstControl,
@@ -54,8 +59,7 @@ internal sealed partial class KeyMoveNode
             Setup.Groups,
             FencedEpochFloorAsync,
             nodeLease: group => _leases.GetValueOrDefault(group),
-            groups: Groups,
-            replicas: rules);
+            groups: Groups);
         var store = new StateStore(database, dstNames, stateScripts, sampler, _time, Setup.ContractJournal, sequence);
         var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);
         var dstClaim = connections.Claim(RecordSide.Dst, placement, dstCaps);
@@ -65,6 +69,7 @@ internal sealed partial class KeyMoveNode
         var baselines = new RedisAdmissionBaselines(database, dstNames, stateScripts);
         var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens, rules) { Marks = placement.Marks?.Records ?? [] };
         var reader = new InstanceClaimReader(srcClaim, dstClaim);
+        commands = new StageCommands(store, stateScripts, dstNames, replicas: ReplicaCommandsOf(rules, reader.ReadMirrorAsync));
         var records = new InstanceRecordReader(
             new ControlRecordReader(() => views.SourcePrefixed, srcNames),
             new ControlRecordReader(() => views.Destination, dstNames),
@@ -99,6 +104,8 @@ internal sealed partial class KeyMoveNode
         {
             Alert = Setup.Alert,
             Modes = rules,
+            Absence = side => side == RecordSide.Src ? srcAbsence : dstAbsence,
+            Waits = rules.WaitsAsync,
             ReadingTaken = parts.ReadingTaken,
             StartReadingLife = Setup.Driver.AdvertFresh / 2,
         });
@@ -115,6 +122,13 @@ internal sealed partial class KeyMoveNode
             WireGates(parts, sampler, srcClaim, dstClaim, store, pause, rules),
             rules,
             reader.ReadMirrorAsync);
+
+        ReplicaAbsence AbsenceOf(RecordSide side) =>
+            new(_absences.GetOrAdd(side, _ => new ReplicaAbsenceCount(_time, LeaseTerms)), (unanswered, term, cancellationToken) =>
+                commands?.GoOnWithPrimaryOnlyAsync(side, unanswered, group => HoldsLease(group) && LeaseTerms() == term ? FenceOf(group) : null, cancellationToken) ?? Task.FromResult(false));
+
+        // One count serves every group of a side, so a lease of any group that was taken again starts it again.
+        long LeaseTerms() => _leases.Values.Sum(static lease => lease.Term);
     }
 
     // Each instance's set gate scans and drains on the host's barrier connection, under that instance's prefix.
@@ -137,13 +151,14 @@ internal sealed partial class KeyMoveNode
         return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), recovery, claim, store, null);
     }
 
-    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, MoveMarks? marks, Func<LeaseFence, Task<bool>>? holdsFence)
+    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, ReplicaAbsence absence, MoveMarks? marks, Func<LeaseFence, Task<bool>>? holdsFence)
     {
         var state = Setup.State;
         var barrier = new ServerBarrier(database, owner, _time, () => rules.OfAsync(side), marks?.Key)
         {
             Retries = state.BarrierRetries,
             Timeout = state.BarrierWait,
+            Absence = absence,
         };
         return new ServerRecordWriter(barrier, caps, SideCapabilities.Label(side), key => database.HashGetAllAsync(key, Master), holdsFence);
     }

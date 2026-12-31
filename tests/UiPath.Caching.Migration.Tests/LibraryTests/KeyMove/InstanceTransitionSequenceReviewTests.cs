@@ -189,7 +189,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
             method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
         await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
-        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time, replicas: TwoServerKit.UnconfirmedModes());
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
 
         var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
 
@@ -197,9 +197,9 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
     }
 
     [Theory]
-    [InlineData(null, true)]
-    [InlineData(1, false)]
-    public async Task A_denied_role_requires_proof_when_a_replica_count_is_configured(int? expectedReplicas, bool allowed)
+    [InlineData(null)]
+    [InlineData(1)]
+    public async Task A_denied_role_passes_the_dst_check_whatever_replica_count_is_configured(int? expectedReplicas)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(ExpectedReplicas: expectedReplicas));
         await kit.SeedAsync();
@@ -213,15 +213,11 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
             method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
         await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
-        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time, replicas: TwoServerKit.UnconfirmedModes());
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
 
         var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
 
-        result.Ok.Should().Be(allowed);
-        if (!allowed)
-        {
-            result.Failures.Should().Contain(f => f.Code == KeyMoveGateIds.DstReplicaUnhealthy && f.Detail.Contains("denied", StringComparison.Ordinal));
-        }
+        result.Ok.Should().BeTrue();
     }
 
     [Fact]
@@ -229,14 +225,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var seeded = await kit.SeedAsync();
-        var disconnected = Substitute.For<IServer>();
-        disconnected.EndPoint.Returns(new System.Net.DnsEndPoint("unreachable", 6379));
-        var servers = kit.DstMux.GetServers().Append(disconnected).ToArray();
-        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.DstMux, (method, _) =>
-            method.Name == nameof(IConnectionMultiplexer.GetServers) ? servers : InterceptingProxy.Proceed);
-        var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
-            method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
-        await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
+        await using var conns = kit.WithLostDstPrimary();
         var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
 
         var target = TwoServerKit.Target(seeded);

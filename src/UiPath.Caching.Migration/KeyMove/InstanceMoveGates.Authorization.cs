@@ -168,7 +168,7 @@ internal static partial class InstanceMoveGates
         var now = input.Time.GetUtcNow();
         await CheckCloseFleetAsync(input, options, src, stored, RecordSide.Src, now, canary.Report, window, failures).ConfigureAwait(false);
         await CheckCloseFleetAsync(input, options, dst, stored, RecordSide.Dst, now, canary.Report, window, failures).ConfigureAwait(false);
-        var (srcSide, dstSide) = await ReadStartSidesAsync(input, token => WritesWaitAsync(input, RecordSide.Src, token), token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
+        var (srcSide, dstSide) = await ReadStartSidesAsync(input, null, null, failures, cancellationToken).ConfigureAwait(false);
         now = input.Time.GetUtcNow();
         CheckReadingAge(srcSide.Preflight, input.Source, RecordSide.Src, now, failures);
         CheckReadingAge(dstSide.Preflight, input.Destination, RecordSide.Dst, now, failures);

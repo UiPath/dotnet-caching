@@ -13,49 +13,25 @@ public sealed class DstPreflightMastersTests
     [Theory]
     [InlineData(Refused)]
     [InlineData(Unsupported)]
-    public async Task A_role_error_does_not_block_the_preflight_when_no_replica_count_is_expected(string error)
+    public async Task A_role_error_does_not_block_the_preflight(string error)
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: null, fromSettings: false, Confirms(false), TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, TestContext.Current.CancellationToken);
 
         failures.Should().BeEmpty();
     }
 
     [Theory]
-    [InlineData(Refused, "ROLE was refused")]
-    [InlineData(Unsupported, "ROLE failed")]
-    public async Task A_role_error_blocks_the_preflight_when_replicas_are_expected(string error, string detail)
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task A_connected_master_passes_whatever_replicas_it_lists(int listed)
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: 1, fromSettings: true, Confirms(false), TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([RoleLists(listed)], failures, TestContext.Current.CancellationToken);
 
-        failures.Should().ContainSingle().Which.Should().Match<PreflightFailure>(f => f.Code == KeyMoveGateIds.DstReplicaUnhealthy && f.Detail.StartsWith(detail));
-    }
-
-    // Listed null is a refused ROLE; confirmed is false only for a side whose stored mode says no replica confirms.
-    [Theory]
-    [InlineData(null, 0, false, null)]
-    [InlineData(null, 0, true, null)]
-    [InlineData(1, 0, true, null)]
-    [InlineData(1, 0, false, KeyMoveGateIds.DstReplicaUnhealthy)]
-    [InlineData(2, 1, true, KeyMoveGateIds.DstReplicaUnhealthy)]
-    [InlineData(0, 1, true, "replicas_mismatch")]
-    [InlineData(null, null, false, null)]
-    [InlineData(1, null, true, null)]
-    [InlineData(1, null, false, KeyMoveGateIds.DstReplicaUnhealthy)]
-    [InlineData(0, null, false, null)]
-    [InlineData(0, null, true, null)]
-    public async Task A_master_is_judged_by_the_count_and_by_the_mode_of_the_destination(int? expected, int? listed, bool confirmed, string? code)
-    {
-        var server = listed is { } count ? RoleLists(count) : RoleFails(Refused);
-        var failures = new List<PreflightFailure>();
-
-        await InstanceTransitionSequence.CheckMastersAsync([server], failures, expected, fromSettings: expected is not null, Confirms(confirmed), TestContext.Current.CancellationToken);
-
-        IEnumerable<string> wanted = code is null ? [] : [code];
-        failures.Select(failure => failure.Code).Should().Equal(wanted);
+        failures.Should().BeEmpty();
     }
 
     [Fact]
@@ -66,7 +42,7 @@ public sealed class DstPreflightMastersTests
         server.EndPoint.Returns(new DnsEndPoint("dst-old", 6379));
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([server], failures, expected: null, fromSettings: false, Confirms(true), TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([server], failures, TestContext.Current.CancellationToken);
 
         var failure = failures.Should().ContainSingle().Subject;
         failure.Code.Should().Be(KeyMoveGateIds.DstUnreachable);
@@ -79,12 +55,10 @@ public sealed class DstPreflightMastersTests
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([], failures, expected: null, fromSettings: false, Confirms(true), TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([], failures, TestContext.Current.CancellationToken);
 
         failures.Should().ContainSingle().Which.Code.Should().Be(KeyMoveGateIds.DstUnreachable);
     }
-
-    private static Func<ValueTask<bool>> Confirms(bool confirmed) => () => ValueTask.FromResult(confirmed);
 
     private static IServer RoleLists(int replicas)
     {

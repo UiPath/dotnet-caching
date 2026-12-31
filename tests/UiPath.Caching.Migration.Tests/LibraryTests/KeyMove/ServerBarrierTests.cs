@@ -338,6 +338,63 @@ public class ServerBarrierTests
         barrier.LastWaitFailed.Should().Be(waitFailed);
     }
 
+    // Each attempt takes ten seconds, under the first lease of the node. Only a WAIT that answers says that no replica did, also when an error came between.
+    // During the answered one another proof found a replica.
+    [Theory]
+    [InlineData(new[] { "zero", "zero" }, new[] { 10d, 20d })]
+    [InlineData(new[] { "lost", "zero", "zero" }, new[] { 10d, 20d })]
+    [InlineData(new[] { "lost", "lost" }, new double[0])]
+    [InlineData(new[] { "zero", "lost", "zero" }, new[] { 10d, 30d })]
+    [InlineData(new[] { "zero", "answered", "zero" }, new[] { 10d, 10d })]
+    public async Task The_absence_of_a_replica_counts_from_the_first_attempt_whose_wait_failed(string[] attempts, double[] told)
+    {
+        var fake = new Fake(Marked);
+        var waits = 0;
+        fake = new Fake(Marked)
+        {
+            Wait = _ =>
+            {
+                fake.Clock.Advance(TimeSpan.FromSeconds(10));
+                if (attempts[waits] == "answered")
+                {
+                    fake.Absence!.Answered();
+                }
+
+                return attempts[waits++] == "zero" ? Task.FromResult(0L) : Task.FromException<long>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost"));
+            },
+        };
+        var elapsed = new List<double>();
+        fake.Absence = new ReplicaAbsence(new ReplicaAbsenceCount(fake.Clock, () => 1), (unanswered, _, _) =>
+        {
+            elapsed.Add(unanswered.TotalSeconds);
+            return Task.FromResult(false);
+        });
+
+        (await fake.Barrier(retries: attempts.Length - 1).WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+
+        elapsed.Should().Equal(told);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_confirmed_write_ends_only_the_absence_it_began(bool earlier)
+    {
+        var fake = new Fake(Marked) { Wait = call => Task.FromResult(call == 0 ? 0L : 1L) };
+        var count = new ReplicaAbsenceCount(fake.Clock, () => 1);
+        fake.Absence = new ReplicaAbsence(count, (_, _, _) => Task.FromResult(false));
+        if (earlier)
+        {
+            // Another primary of a cluster, which this write says nothing about.
+            count.Unanswered(count.Begin(), null);
+            fake.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        (await fake.Barrier().WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.Confirmed);
+
+        count.Counting.Should().Be(earlier);
+    }
+
     [Fact]
     public async Task A_failed_wait_is_forgotten_by_the_next_run()
     {
@@ -743,6 +800,10 @@ public class ServerBarrierTests
 
         public FakeMark Mark => _mark!;
 
+        public ManualTimeProvider Clock { get; } = new(DateTimeOffset.UnixEpoch);
+
+        public ReplicaAbsence? Absence { get; set; }
+
         /// <summary>The primary that owns the mark; the first one the barrier resolves by default.</summary>
         public Func<EndPoint?> MarkOwner { get; init; }
 
@@ -832,7 +893,7 @@ public class ServerBarrierTests
             var db = Database();
             return timeout is { } explicitTimeout
                 ? new ServerBarrier(db, "barriertest:{fake}", new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree, MarkKey) { Retries = retries, Timeout = explicitTimeout }
-                : new ServerBarrier(db, "barriertest:{fake}", new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree, MarkKey) { Retries = retries };
+                : new ServerBarrier(db, "barriertest:{fake}", Clock, replicaFree, MarkKey) { Retries = retries, Absence = Absence };
         }
 
         private static Task<RedisResult> Busy() =>

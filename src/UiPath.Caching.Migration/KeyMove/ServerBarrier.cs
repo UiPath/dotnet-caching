@@ -63,6 +63,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>Told of each WAIT that no replica answered; a run goes on without one when it says so. Null keeps the rule of the run to its end.</summary>
+    public ReplicaAbsence? Absence { get; init; }
+
     /// <summary>The rule a run started now would follow.</summary>
     public Task<ReplicaRule> RuleAsync() => rule();
 
@@ -381,16 +384,20 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         var waitFailed = true;
         while (true)
         {
+            var began = Absence?.Begin();
             var result = await AttemptAsync(read, writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false);
             waitFailed &= LastWaitFailed;
             if (result is { } outcome)
             {
-                if (outcome == BarrierOutcome.NotConfirmed)
-                {
-                    Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
-                }
-
+                Settle(outcome, tally);
                 return outcome;
+            }
+
+            if (await GoesOnWithoutReplicaAsync(read, began, tally).ConfigureAwait(false))
+            {
+                // Not one of the attempts: the write is sent once more, with no WAIT.
+                read = ReplicaRule.Unconfirmed;
+                continue;
             }
 
             if (attempt >= Retries)
@@ -403,6 +410,24 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             attempt++;
         }
     }
+
+    // The tally stands for the run.
+    private void Settle(BarrierOutcome outcome, Tally tally)
+    {
+        if (outcome == BarrierOutcome.NotConfirmed)
+        {
+            Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
+        }
+        else if (outcome == BarrierOutcome.Confirmed)
+        {
+            Absence?.Answered(tally);
+        }
+    }
+
+    // An attempt that ended with an error says nothing about the replicas, so each one tells its own start.
+    private async Task<bool> GoesOnWithoutReplicaAsync(ReplicaRule read, ReplicaProofStart? began, Tally tally) =>
+        LastWaitFailed && read != ReplicaRule.Unconfirmed && Absence is { } absence && began is { } start &&
+        await absence.UnansweredAsync(start, tally, CancellationToken.None).ConfigureAwait(false);
 
     /// <summary>The writes in their transactions with no proof and no WAIT, for a connection that cannot prove one or a master that failed within the episode.</summary>
     private async Task WriteOnceAsync(IReadOnlyList<KeyedWrite> writes, Tally tally)

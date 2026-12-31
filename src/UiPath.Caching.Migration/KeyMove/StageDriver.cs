@@ -452,6 +452,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             await streams.LookAsync(group, state, nodes, cancellationToken).ConfigureAwait(false);
         }
 
+        // Only the start of an instance move judges the count of its destination, and it judges the mode by its own WAIT reading.
         return new StepInput(
             group,
             state,
@@ -465,7 +466,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.OwnScope,
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
-            replicasOnly => services.Preflight.CheckAsync(replicasOnly, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true, destinationConfirms: IsInstanceGroup(group) ? () => DestinationConfirmsAsync(state, cancellationToken) : null),
+            replicasOnly => services.Preflight.CheckAsync(replicasOnly, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true, destinationConfirms: IsInstanceGroup(group) ? static () => ValueTask.FromResult(true) : null),
             () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard, forTolerance: options.Leftovers.Tolerates && !services.Facts.SidesOnInstances(group)),
             drain,
             inventory,

@@ -367,22 +367,20 @@ internal static partial class InstanceMoveGates
         await CheckExclusivityAsync(input, source, destination, OwnStartClaim(input, window), failures, cancellationToken).ConfigureAwait(false);
         var excluded = failures.Count != 0;
 
-        Func<CancellationToken, ValueTask<bool>> sourceConfirms;
-        Func<CancellationToken, ValueTask<bool>> destinationConfirms;
+        Func<ValueTask<bool>>? sourceConfirms = null;
+        Func<ValueTask<bool>>? destinationConfirms = null;
 
         // A recovered pending start stored its modes before its first write, and records the ones it approved. A fresh one reads them beside the claims, so a refusal names both.
         if (window.Pending is { } pending)
         {
             await CheckStoredModesAsync(input, pending, failures, cancellationToken).ConfigureAwait(false);
-            sourceConfirms = token => ResumedConfirmsAsync(input, pending, RecordSide.Src, token);
-            destinationConfirms = token => ResumedConfirmsAsync(input, pending, RecordSide.Dst, token);
         }
         else
         {
             var (sourceSide, destinationSide) = await CheckReplicasAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
             window.Replicas = sourceSide is not null && destinationSide is not null ? (sourceSide.Change, destinationSide.Change) : null;
-            sourceConfirms = _ => ValueTask.FromResult(sourceSide?.Change.Judged != ReplicaMode.Unconfirmed);
-            destinationConfirms = _ => ValueTask.FromResult(destinationSide?.Change.Judged != ReplicaMode.Unconfirmed);
+            sourceConfirms = () => ValueTask.FromResult(sourceSide?.Change.Judged != ReplicaMode.Unconfirmed);
+            destinationConfirms = () => ValueTask.FromResult(destinationSide?.Change.Judged != ReplicaMode.Unconfirmed);
 
             // A durable start takes its proof from the reading that gave the mode: a later one could prove a side whose mode says no replica confirms.
             input = input with
@@ -470,7 +468,7 @@ internal static partial class InstanceMoveGates
             await CheckAuthoritativeStateAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         }
 
-        var (src, dst) = await ReadStartSidesAsync(input, token => WritesWaitAsync(input, RecordSide.Src, token), token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
+        var (src, dst) = await ReadStartSidesAsync(input, null, null, failures, cancellationToken).ConfigureAwait(false);
         var drain = InstanceCapabilityGates.NeedsDrain(input, source);
         var checkFleet = window.AuthorizesTransition || drain;
         var (srcView, dstView) = checkFleet ? await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false) : default;
@@ -807,7 +805,7 @@ internal static partial class InstanceMoveGates
     }
 
     private static async Task<InstanceMovePreflight?> ReadPreflightAsync(
-        InstanceMoveGateSide side, RecordSide role, Func<CancellationToken, ValueTask<bool>> confirms, List<GateFailure> failures, CancellationToken cancellationToken)
+        InstanceMoveGateSide side, RecordSide role, Func<ValueTask<bool>>? confirms, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var label = SideCapabilities.Label(role);
         var evidence = await ReadAsync(KeyMoveGateIds.StartServerPreflight, JudgedAsync, failures, label).ConfigureAwait(false);
@@ -825,10 +823,11 @@ internal static partial class InstanceMoveGates
 
         return evidence;
 
-        async Task<InstanceMovePreflight> JudgedAsync() =>
-            await PreflightChecker.WithReplicaVerdictsAsync(await side.ReadPreflight(cancellationToken).ConfigureAwait(false), ConfirmsAsync).ConfigureAwait(false);
-
-        ValueTask<bool> ConfirmsAsync() => confirms(cancellationToken);
+        async Task<InstanceMovePreflight> JudgedAsync()
+        {
+            var read = await side.ReadPreflight(cancellationToken).ConfigureAwait(false);
+            return confirms is null ? read : await PreflightChecker.WithReplicaVerdictsAsync(read, confirms).ConfigureAwait(false);
+        }
     }
 
     private static bool ReadingsAreCurrent(IReadOnlyList<InstancePrimaryReading> readings, SideCapabilities? capabilities, RecordSide role, DateTimeOffset now) =>

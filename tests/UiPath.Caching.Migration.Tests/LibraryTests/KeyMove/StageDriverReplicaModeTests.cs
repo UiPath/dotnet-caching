@@ -44,23 +44,24 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData("unconfirmed", 1L, true)]
-    [InlineData(null, 1L, false)]
-    [InlineData(null, 0L, true)]
-    public async Task A_later_step_judges_a_hidden_list_of_the_destination_by_the_stored_mode_and_without_one_by_the_probe(string? stored, long answer, bool blocked)
+    [InlineData("unconfirmed", 1L, 1)]
+    [InlineData("confirmed", 1L, 2)]
+    [InlineData(null, 1L, 1)]
+    [InlineData(null, 0L, 1)]
+    public async Task A_later_step_goes_on_when_the_destination_lists_fewer_replicas_than_its_count(string? stored, long answer, int count)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas == "0", "The destination must list no replica.");
-        await using var run = await RunAsync(fixture, new TwoServerKit.KitOptions(DstExpectedReplicas: 1));
+        await using var run = await RunAsync(fixture, new TwoServerKit.KitOptions(DstExpectedReplicas: count));
         run.Answers[RecordSide.Dst] = answer;
-        var listed = 1;
+        var listed = count;
         run.Kit.ReplicaRole = _ => FakeRoles.Master(Volatile.Read(ref listed));
         run.Destination.Probe = _ => new MasterProbe(Volatile.Read(ref listed), "noeviction");
-        run.Destination.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = 1 })], layout.Unsettled, layout.ReplicaEndpoints);
+        run.Destination.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = count })], layout.Unsettled, layout.ReplicaEndpoints);
         await run.StartAsync();
         (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
 
-        // The destination lists its replica at the start and hides it from the next step on.
-        Volatile.Write(ref listed, 0);
+        // The destination lists all its replicas at the start, and one fewer from the next step on.
+        Volatile.Write(ref listed, count - 1);
         if (stored is null)
         {
             await run.DeleteModeAsync(RecordSide.Dst);
@@ -73,7 +74,8 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         await run.ReadyForNextStepAsync();
         var outcome = await run.StepAsync(TimeSpan.FromMinutes(1));
 
-        (outcome!.Plan.Alerts?.Any(alert => alert.Code == "replica_unhealthy") ?? false).Should().Be(blocked, string.Join(';', outcome.Plan.Alerts ?? []));
+        outcome!.Plan.Kind.Should().Be(StepKind.Transit, string.Join(';', outcome.Plan.Alerts ?? []));
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be(stored ?? (answer > 0 ? "confirmed" : null));
     }
 
     // A replica that hangs stays in the list of its primary until the replication timeout.
@@ -99,7 +101,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         var after = (await run.Kit.ReadStateAsync())!;
         (after.Identity, after.State, after.Durable).Should().Be((before.Identity, KeyMoveStates.Preparing, true));
         run.ControlWaits.Should().HaveCount(controlWaits, "no control write is sent");
-        (probe.Waits - waits).Should().Be(new InstanceDurabilityProbeOptions().Attempts, "the check gives up after a few short waits");
+        (probe.Waits - waits).Should().BeGreaterThanOrEqualTo(new InstanceDurabilityProbeOptions().Attempts, "a side is judged by a full proof, and each pass of the step runs its own");
         InstanceNodeTests.Alerts(run.AlertList, "stage_pending").Select(alert => alert.Detail)
             .Should().Contain($"instance.replica_evidence:{hanging.ToLowerInvariant()}:no_replica_answers");
     }
@@ -311,32 +313,23 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_late_swap_that_raises_a_side_holds_the_start_until_the_flag_is_lowered()
+    public async Task A_late_swap_that_raises_a_side_with_no_replica_is_undone_by_the_leader()
     {
         await using var run = await RunAsync(fixture);
         run.Answers[RecordSide.Dst] = 0;
         run.AfterSwap = side => run.LateSwapAsync(side, ReplicaMode.Confirmed);
 
         await run.StartAsync();
-        await run.StepsAsync();
 
         run.LateSwaps.Should().Be(1);
         (await run.Kit.ReadStateAsync())!.Durable.Should().BeFalse("no replica of the side answers");
         (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
 
         run.AfterSwap = null;
-        run.LowerFlag();
         await run.StepsAsync();
 
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        (await run.ModeAsync(RecordSide.Dst)).Should().BeNull();
-
-        // A new start judges again.
-        await run.RaiseFlagAsync();
-        await run.StepAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed", string.Join(" | ", run.AlertList.Select(alert => alert.Code + " " + alert.Detail).Distinct()));
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
+        (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
     }
 
     [Fact]
@@ -693,9 +686,17 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         }
 
         // The clock moves once per step: a renewal the lease loop sent on an earlier move can answer after this one's, and date the lease back past its lifetime.
-        public async Task<StepOutcome?> StepAsync(TimeSpan later = default)
+        // A step that renews moves it in parts of half a lifetime, and still holds the lease with such a renewal. Any other step takes a lease that ran out.
+        public async Task<StepOutcome?> StepAsync(TimeSpan later = default, bool renew = false)
         {
-            Kit.Time.Advance(later + InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1));
+            var pause = later + InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1);
+            for (var part = new KeyMoveStateOptions().LeaseTtl / 2; renew && pause > part; pause -= part)
+            {
+                Kit.Time.Advance(part);
+                (await _node!.HoldLeaseAsync(Kit.Group)).Should().BeTrue();
+            }
+
+            Kit.Time.Advance(pause);
             (await _node!.HoldLeaseAsync(Kit.Group)).Should().BeTrue();
             return await _node.StepSettledAsync(Kit.Group, Ct);
         }
@@ -708,7 +709,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         {
             for (var step = 0; step < 5 && !(await Kit.ReadStateAsync())!.Durable; step++)
             {
-                await StepAsync(TimeSpan.FromMinutes(1));
+                await StepAsync(TimeSpan.FromMinutes(1), renew: true);
             }
         }
 
@@ -775,6 +776,24 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             var replaced = late == ReplicaMode.Confirmed ? ReplicaMode.Unconfirmed : ReplicaMode.Confirmed;
             (await Kit.ModesOn(Kit.RawDst).SwapAsync(side, late, replaced, claim, Ct)).Should().BeTrue();
             LateSwaps++;
+        }
+
+        // The new driver takes a step of its own first, and no other one enters meanwhile.
+        public async Task RewireAsync()
+        {
+            while (_stepped.Wait(0))
+            {
+                // A step of the driver that stops now.
+            }
+
+            await _node!.RewireNowAsync();
+            await _stepped.WaitAsync(Ct);
+        }
+
+        public async Task LoseAndTakeLeaseAsync()
+        {
+            Kit.Time.Advance(new KeyMoveStateOptions().LeaseTtl);
+            (await _node!.HoldLeaseAsync(Kit.Group)).Should().BeTrue();
         }
 
         public Task ReleaseLeaseAsync() => _node!.ReleaseLeaseAsync(Kit.Group);

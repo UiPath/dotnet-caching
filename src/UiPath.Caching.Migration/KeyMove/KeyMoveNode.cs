@@ -11,6 +11,8 @@ internal sealed partial class KeyMoveNode
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
 
+    // Kept when the services are built again over a new connection.
+    private readonly ConcurrentDictionary<RecordSide, ReplicaAbsenceCount> _absences = new();
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _rewiring = new(1, 1);
     private readonly DeferredStateReader _reader = new();
@@ -624,8 +626,11 @@ internal sealed partial class KeyMoveNode
 
     // Only an instance move keeps replica modes.
     private ReplicaCommandParts? ReplicaCommandsOf(Wiring w) => w is { Replicas: { } modes, MirrorClaim: { } claim }
-        ? new(modes, claim, [.. Setup.Groups.Where(g => g.InstanceMove).Select(g => g.Name)], Setup.Caches, Setup.Alert)
+        ? ReplicaCommandsOf(modes, claim)
         : null;
+
+    private ReplicaCommandParts ReplicaCommandsOf(ReplicaRules modes, Func<string, CancellationToken, Task<ClaimValue?>> claim) =>
+        new(modes, claim, [.. Setup.Groups.Where(g => g.InstanceMove).Select(g => g.Name)], Setup.Caches, Setup.Alert);
 
     // The connector replaces its connection after a failure and on a forced reconnect, and disposes the old one: the services are rebuilt over the new one, keeping the leases and their tokens.
     private async Task RunRewireAsync(string[] names, CancellationToken cancellationToken)

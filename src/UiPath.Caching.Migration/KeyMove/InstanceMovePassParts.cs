@@ -17,6 +17,12 @@ internal sealed record InstanceMovePassParts(
     /// <summary>The stored replica modes, which the pass stores again when a moving group finds none; null leaves them alone.</summary>
     public IReplicaModes? Modes { get; init; }
 
+    /// <summary>What the leader does about a side whose writes wait for a replica while none answers; null leaves the side waiting.</summary>
+    public Func<RecordSide, ReplicaAbsence>? Absence { get; init; }
+
+    /// <summary>Whether the writes to a side wait for a replica.</summary>
+    public Func<RecordSide, CancellationToken, Task<bool>> Waits { get; init; } = static (_, _) => Task.FromResult(false);
+
     /// <summary>Takes each durability reading this node's probes make.</summary>
     public Action<InstanceDurabilityReading>? ReadingTaken { get; init; }
 

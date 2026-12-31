@@ -4,6 +4,15 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
 {
     private const int ApprovalWrites = 3;
 
+    // Covers a failover in progress, where a missing answer means that the primary itself is about to be replaced.
+    private static readonly TimeSpan OpenWritesGrace = TimeSpan.FromSeconds(60);
+
+    // Writes wait up to 10 s at a stage change, so this refuses none.
+    private static readonly TimeSpan ClosedWritesGrace = TimeSpan.FromSeconds(5);
+
+    // A server can end its WAIT a moment before the timeout, which must not cost a second WAIT.
+    private static readonly TimeSpan WaitEndsEarly = TimeSpan.FromMilliseconds(100);
+
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
 
     public Task<bool> HoldAsync(string group, string reason) => store.SetHoldAsync(group, HoldKind.Operator, reason);
@@ -75,18 +84,28 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
             return false;
         }
 
-        foreach (var (group, state) in moving)
+        return await LowerOpenMoveAsync(parts, side, moving, $"operator {operatorId} let the move go on without a replica's confirmation", null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The leader's own form of <see cref="AcceptUnconfirmedWritesAsync"/>, once no replica of the side has answered for <paramref name="unanswered"/>; false while that is too short, or for a move the operator command refuses.</summary>
+    internal async Task<bool> GoOnWithPrimaryOnlyAsync(RecordSide side, TimeSpan unanswered, Func<string, LeaseFence?> lease, CancellationToken cancellationToken)
+    {
+        var absent = unanswered + WaitEndsEarly;
+        if (replicas is not { } parts || absent < ClosedWritesGrace)
         {
-            // A claim that is live under the state's token is the open move; the claim refuses a second one.
-            if (state.Claim.Length > 0 &&
-                await parts.ReadClaim(group, cancellationToken).ConfigureAwait(false) is { IsLive: true } claim && claim.Token == state.Claim)
-            {
-                var held = new ReplicaModeClaim(group, claim.Status, claim.Token);
-                return await LowerAsync(parts, side, state, held, operatorId, cancellationToken).ConfigureAwait(false);
-            }
+            return false;
         }
 
-        return false;
+        var moving = await MovingGroupsAsync(parts, cancellationToken).ConfigureAwait(false);
+        if (absent < OpenWritesGrace && !moving.Any(move => ClosesWrites(parts, move.Group, move.State)))
+        {
+            return false;
+        }
+
+        // The wait itself is told already, so a refusal says nothing more.
+        return !RefusedForKeptData(parts with { Alert = null }, moving) &&
+            await LowerOpenMoveAsync(
+                parts, side, moving, $"no replica answered for {(long)absent.TotalSeconds} s, so the move goes on with the primary only", lease, cancellationToken).ConfigureAwait(false);
     }
 
     internal Task<InitResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken)
@@ -111,6 +130,11 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
 
         return store.ForceInitializeAsync(group, cacheIds, new ForcedInitialization(operatorId, reason), cancellationToken);
     }
+
+    // Every node waits with its writes while a state is pending, and a cache with no origin takes none in switching, nor in preparing on the way back.
+    private static bool ClosesWrites(ReplicaCommandParts parts, string group, StateRecord state) =>
+        !state.Durable ||
+        (state is { State: KeyMoveStates.Switching } or { State: KeyMoveStates.Preparing, Direction: MoverPasses.Reverse } && parts.Caches.Any(cache => cache.Group == group && cache.NoOrigin));
 
     private static bool RefusedForKeptData(ReplicaCommandParts parts, IReadOnlyList<(string Group, StateRecord State)> moving)
     {
@@ -155,11 +179,35 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
         return moving;
     }
 
-    private async Task<bool> LowerAsync(
-        ReplicaCommandParts parts, RecordSide side, StateRecord state, ReplicaModeClaim claim, string operatorId, CancellationToken cancellationToken)
+    private async Task<bool> LowerOpenMoveAsync(
+        ReplicaCommandParts parts, RecordSide side, IReadOnlyList<(string Group, StateRecord State)> moving, string reason, Func<string, LeaseFence?>? lease, CancellationToken cancellationToken)
     {
-        // Up to the commit marker the leader raises the stored mode back to the approved one, so that goes first: a command that stops in between leaves a start that still waits.
-        if (await LowerApprovalAsync(side, claim.Group, state, cancellationToken).ConfigureAwait(false) is not { } approvalLowered)
+        foreach (var (group, state) in moving)
+        {
+            // A claim that is live under the state's token is the open move; the claim refuses a second one.
+            if (state.Claim.Length > 0 &&
+                await parts.ReadClaim(group, cancellationToken).ConfigureAwait(false) is { IsLive: true } claim && claim.Token == state.Claim)
+            {
+                // The leader writes under its lease only. It is asked for after the reads, since it may end, or be taken again, while they run.
+                var fence = lease?.Invoke(group);
+                if (lease is not null && fence is null)
+                {
+                    continue;
+                }
+
+                var held = new ReplicaModeClaim(group, claim.Status, claim.Token) { Lease = fence };
+                return await LowerAsync(parts, side, state, held, reason, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<bool> LowerAsync(
+        ReplicaCommandParts parts, RecordSide side, StateRecord state, ReplicaModeClaim claim, string reason, CancellationToken cancellationToken)
+    {
+        // Up to the commit marker the leader raises the stored mode back to the approved one, so that goes first: one that stops in between leaves a start that still waits.
+        if (await LowerApprovalAsync(side, claim.Group, state, claim.Lease, cancellationToken).ConfigureAwait(false) is not { } approvalLowered)
         {
             return false;
         }
@@ -172,14 +220,14 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
             parts.Alert?.Invoke(new KeyMoveAlert(
                 claim.Group,
                 InstanceWitness.ReplicaUnconfirmed,
-                $"{SideCapabilities.Label(side)}: operator {operatorId} let the move go on without a replica's confirmation, a failover can lose its last writes"));
+                $"{SideCapabilities.Label(side)}: {reason}, a failover can lose its last writes"));
         }
 
         return swapped;
     }
 
     // Whether the approval of the side was lowered; null when it could not be. A command for the other side writes the same field.
-    private async Task<bool?> LowerApprovalAsync(RecordSide side, string group, StateRecord state, CancellationToken cancellationToken)
+    private async Task<bool?> LowerApprovalAsync(RecordSide side, string group, StateRecord state, LeaseFence? fence, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= ApprovalWrites; attempt++)
         {
@@ -190,7 +238,7 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
 
             var lowered = Lowered(side, state.Id, source, destination);
             var written = await scripts.FieldsAsync(
-                names.State(group), state.Id, [(StateFields.ApprovedReplicaModes, lowered)], [], uncommittedAt: (StateFields.ApprovedReplicaModes, state.Field(StateFields.ApprovedReplicaModes)))
+                names.State(group), state.Id, [(StateFields.ApprovedReplicaModes, lowered)], [], fence, uncommittedAt: (StateFields.ApprovedReplicaModes, state.Field(StateFields.ApprovedReplicaModes)))
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
 
             // A marker set since the state was read leaves only the stored mode to lower.
@@ -199,7 +247,7 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
                 return written == MoveScripts.Written;
             }
 
-            // A move abandoned and started again since is not the one the operator accepted.
+            // A move abandoned and started again since is not the one that was accepted.
             if (written != MoveScripts.FieldChanged ||
                 await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } current ||
                 current.Id != state.Id || current.Claim != state.Claim)
