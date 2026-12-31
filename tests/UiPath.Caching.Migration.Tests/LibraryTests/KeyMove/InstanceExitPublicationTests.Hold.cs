@@ -50,17 +50,21 @@ public sealed partial class InstanceExitPublicationTests
     }
 
     [Theory]
-    [InlineData(false, "operator", MoveScripts.Written)]
-    [InlineData(false, RouterMoveClaim.ConflictReason, MoveScripts.StateHeld)]
-    [InlineData(false, StateRecovery.QuarantineHold, MoveScripts.StateHeld)]
-    [InlineData(true, "operator", MoveScripts.StateHeld)]
-    public async Task Only_the_exit_of_the_way_back_is_released_under_an_operators_hold(bool forward, string hold, long code)
+    [InlineData(false, StateFields.HoldOp, "operator", MoveScripts.Written)]
+    [InlineData(false, StateFields.HoldOp, RouterMoveClaim.ConflictReason, MoveScripts.StateHeld)]
+    [InlineData(false, StateFields.HoldOp, StateRecovery.QuarantineHold, MoveScripts.StateHeld)]
+    [InlineData(true, StateFields.HoldOp, "operator", MoveScripts.StateHeld)]
+    [InlineData(false, StateFields.HoldAuto, StateFields.ContractHoldPrefix + "src: refused", MoveScripts.StateHeld)]
+    [InlineData(true, StateFields.HoldAuto, StateFields.ContractHoldPrefix + "src: refused", MoveScripts.StateHeld)]
+    [InlineData(false, StateFields.HoldAuto, "failure:src:failover", MoveScripts.Written)]
+    [InlineData(true, StateFields.HoldAuto, "failure:src:failover", MoveScripts.Written)]
+    public async Task An_exit_is_not_released_under_a_hold_that_stops_it_or_a_broken_contract(bool forward, string field, string hold, long code)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (copied, target) = await CopiedAsync(kit, forward);
         var lease = await LeaseAsync(kit);
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await kit.ApproveAsync(copied, target, lease), null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
-        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldOp, hold);
+        await kit.RawDst.HashSetAsync(kit.StateKey, field, hold);
         var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
 
         (await kit.Placement.Witnesses(kit.Generations, kit.Time).ReleaseExitSettleAsync(kit.Group, settle, lease.Fence!)).Should().Be(code);
