@@ -61,6 +61,7 @@ public sealed partial class InstanceMoveGateTests
     [InlineData(KeyMoveStates.Preparing, "fwd", 0, KeyMoveStates.Copying, "fwd", 1, true)]
     [InlineData(KeyMoveStates.Copying, "fwd", 1, KeyMoveStates.Copied, "fwd", 1, true)]
     [InlineData(KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Done, "fwd", 1, true)]
+    [InlineData(KeyMoveStates.Copied, "fwd", 1, KeyMoveStates.Copying, "fwd", 1, true)]
     [InlineData(KeyMoveStates.Copying, "fwd", 1, KeyMoveStates.Preparing, "rev", 1, false)]
     [InlineData(KeyMoveStates.Preparing, "rev", 1, KeyMoveStates.Copying, "rev", 1, false)]
     [InlineData(KeyMoveStates.Copying, "rev", 1, KeyMoveStates.Copied, "rev", 1, false)]
@@ -70,7 +71,7 @@ public sealed partial class InstanceMoveGateTests
         var prior = PlannerKit.State(from, fromDirection, nPop: fromPopulation);
         var target = TwoServerKit.Target(prior, to) with { Direction = direction, NPop = population };
 
-        StageDriver.AsksReplicas(InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name, target).Should().Be(asks);
+        StageDriver.AsksReplicas(target).Should().Be(asks);
     }
 
     private static ReplicaRules Modes(ReplicaMode mode)

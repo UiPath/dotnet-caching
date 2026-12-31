@@ -20,9 +20,9 @@ internal sealed partial class StageDriver
     internal static string GateAlert(InstanceGateDecision decision) =>
         PendingRecheck.LacksOnlyScans(decision) ? StagePending : InstanceGateRefusedAlert;
 
-    // Every forward stage change past the start, which has its own check. X4 has no gate, so it has no name here.
-    internal static bool AsksReplicas(string? transition, StateTarget target) =>
-        transition is "X2" or "X3" or "X3o" or "X5" || target is { State: KeyMoveStates.Copied, Direction: MoverPasses.Forward };
+    // Every forward stage change past the start, which has its own check. X4 and X13 are among them, though they have no gate.
+    internal static bool AsksReplicas(StateTarget target) =>
+        target is { Direction: MoverPasses.Forward, State: KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done };
 
     /// <summary>Whether the evidence of an approval outlives an attempt, or at least half of the longest life its adverts and readings allow. A close checks its gate once more past the pending state, so its source scan must still count then.</summary>
     internal static bool LastsForAttempt(InstanceGateApproval approval, StateTarget target, InstanceMoveGateInput gate, StageDriverOptions options, TimeProvider time)
@@ -92,7 +92,7 @@ internal sealed partial class StageDriver
             "X5" => InstanceMoveGates.BeforeCloseAsync(gate, options, target, cancellationToken),
             _ => null,
         };
-        var replicas = AsksReplicas(transition, target) ? InstanceMoveGates.UnansweredSidesAsync(gate, cancellationToken) : NoFailures;
+        var replicas = AsksReplicas(target) ? InstanceMoveGates.UnansweredSidesAsync(gate, cancellationToken) : NoFailures;
         await Task.WhenAll(replicas, (Task?)check ?? Task.CompletedTask).ConfigureAwait(false);
         if (!await ReplicasAnsweredAsync(group, state, await replicas.ConfigureAwait(false)).ConfigureAwait(false))
         {

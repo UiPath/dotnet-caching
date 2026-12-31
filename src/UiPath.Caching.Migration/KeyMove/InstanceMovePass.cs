@@ -155,7 +155,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
             : null;
     }
 
-    // A reading younger than the given life is taken again.
+    // A reading younger than the given life is taken again, unless the clock went back since.
     private async Task<InstanceDurabilityReading?> ReadAsync(string group, RecordSide side, ServerGeneration? generation, TimeSpan life, CancellationToken cancellationToken)
     {
         if (!parts.HoldsLease(group))
@@ -170,7 +170,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
 
         var now = parts.Time.GetUtcNow();
         probes.AskedAt = now;
-        if (probes.Last(side) is { } last && now - last.At < life && (generation is null || last.Generation == generation))
+        if (probes.Last(side) is { } last && now - last.At is var age && age >= TimeSpan.Zero && age < life && (generation is null || last.Generation == generation))
         {
             return last;
         }
