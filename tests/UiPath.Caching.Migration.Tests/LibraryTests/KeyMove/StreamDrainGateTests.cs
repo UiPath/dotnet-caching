@@ -58,6 +58,179 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired, "the tail was trimmed unread");
     }
 
+    // Every node publishes on the source too at forward copied, so under a steady write load the groups never all stand at the newest entry at one moment.
+    // What came after the first look is on the destination as well, which every node takes there.
+    [Fact]
+    public async Task A_stream_that_keeps_growing_retires_once_every_group_passed_the_entry_that_was_last_at_the_first_look()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
+        await db.StreamCreateConsumerGroupAsync(Stream, "b", "0-0");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "no group has read the entry that is last now");
+
+        await AddReadByAsync(db, Stream, "a");
+        await db.StreamAddAsync(Stream, "f", "2");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the second group has not read the entry that was last");
+        await ReadAsync(db, "b", count: 1);
+        await db.StreamAddAsync(Stream, "f", "3");
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired, "both groups passed it, and both are behind the newest entry");
+        (await db.KeyExistsAsync(Stream)).Should().BeFalse();
+        StreamDrainGate.IsDrained((await kit.ReadStateAsync())!, Stream).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Only_a_pending_entry_that_was_there_at_the_first_look_holds_the_retire()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
+        var first = await db.StreamReadGroupAsync(Stream, "a", "c", ">");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the entry is pending");
+
+        await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamReadGroupAsync(Stream, "a", "c", ">");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the first entry is still pending");
+
+        await db.StreamAcknowledgeAsync(Stream, "a", first[0].Id);
+        (await db.StreamGroupInfoAsync(Stream))[0].PendingMessageCount.Should().Be(1, "the later entry is pending");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+    }
+
+    // The nodes stop publishing on the destination there once the leader stamped the way back, and one of an earlier build may not take the source.
+    [Fact]
+    public async Task On_the_way_back_every_group_must_reach_the_newest_entry()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        try
+        {
+            await kit.RawDst.StreamAddAsync(stream, "f", "1");
+            await kit.RawDst.StreamCreateConsumerGroupAsync(stream, "a", "0-0");
+            (await gate.RetireAsync(kit.Group, state, stream, TestContext.Current.CancellationToken)).Should().Be(StreamRetireOutcome.NotDrained);
+            await AddReadByAsync(kit.RawDst, stream, "a");
+            await kit.RawDst.StreamAddAsync(stream, "f", "2");
+
+            (await gate.RetireAsync(kit.Group, state, stream, TestContext.Current.CancellationToken)).Should().Be(StreamRetireOutcome.NotDrained);
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeTrue();
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
+
+    [Fact]
+    public async Task The_entry_to_pass_is_looked_up_again_for_another_identity_and_after_the_move_was_forgotten()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+        await AddReadByAsync(db, Stream, "a");
+        await db.StreamAddAsync(Stream, "f", "2");
+
+        gate.Forget(kit.Group);
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the group has not read the entry that is last at this first look");
+
+        await ReadAsync(db, "a", count: 1);
+        await db.StreamAddAsync(Stream, "f", "3");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+    }
+
+    [Fact]
+    public async Task The_alert_leaves_out_the_groups_that_passed_the_entry_and_are_behind_the_newest_one()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, "passed");
+        await db.StreamCreateConsumerGroupAsync(Stream, "stuck", "0-0");
+        await Retire(gate, kit, state);
+        await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamReadGroupAsync(Stream, "passed", "c", ">");
+        await db.StreamAddAsync(Stream, "f", "3");
+
+        kit.Time.Advance(TimeSpan.FromMinutes(6));
+        await Retire(gate, kit, state);
+
+        kit.Reports.Should().ContainSingle().Which.Detail.Should().StartWith($"{Stream} held by stuck (pending 0").And.NotContain("passed");
+    }
+
+    [Fact]
+    public async Task The_alert_leaves_out_a_group_whose_unread_entries_up_to_the_first_look_were_trimmed()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, "stuck");
+        var pending = await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamReadGroupAsync(Stream, "stuck", "c", ">");
+        await db.StreamCreateConsumerGroupAsync(Stream, "trimmed", pending);
+        var unread = await db.StreamAddAsync(Stream, "f", "3");
+        await Retire(gate, kit, state);
+        await db.StreamDeleteAsync(Stream, [unread]);
+        await db.StreamAddAsync(Stream, "f", "4");
+
+        kit.Time.Advance(TimeSpan.FromMinutes(6));
+        await Retire(gate, kit, state);
+
+        kit.Reports.Should().ContainSingle().Which.Detail.Should().StartWith($"{Stream} held by stuck (pending 1").And.NotContain("trimmed");
+    }
+
+    // Its group no longer holds the retire, so it is not removed: with no group left the later entries would need a discard.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_node_that_goes_after_its_group_passed_the_entry_leaves_a_stream_that_retires(bool departed)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (_, state) = await ReadyAsync(kit);
+        var nodes = Absent(GoneNode);
+        var gate = GateOf(kit, () => nodes);
+        var db = kit.RawSrc;
+        await HeldByAsync(db, GoneNode);
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the node is there and has not read the entry");
+        await ReadAsync(db, GoneNode, count: 1);
+        await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamReadGroupAsync(Stream, GoneNode, "c", ">");
+        await db.StreamAddAsync(Stream, "f", "3");
+
+        nodes = departed ? Absent() with { Departed = new HashSet<string>(StringComparer.Ordinal) { GoneNode } } : Absent();
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+        (await db.KeyExistsAsync(Stream)).Should().BeFalse();
+    }
+
+    // It holds the retire by its pending entry alone. Before Redis 7.2 only what it has not read, up to the newest entry, says that it stands still.
+    [Fact]
+    public async Task A_group_of_an_absent_node_with_a_pending_entry_is_judged_by_the_entries_it_has_not_read()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (_, state) = await ReadyAsync(kit);
+        var nodes = Absent(GoneNode);
+        var gate = GateOf(kit, () => nodes);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, LiveNode);
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+        await db.StreamReadGroupAsync(Stream, GoneNode, "c", ">");
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the node is there and has not acknowledged the entry");
+        await db.StreamAddAsync(Stream, "f", "2");
+
+        nodes = Absent();
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+        (await db.KeyExistsAsync(Stream)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task An_absent_stream_retires_and_the_mark_is_written_again()
     {
@@ -1354,6 +1527,15 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         foreach (var entry in await db.StreamReadGroupAsync(stream, consumerGroup, "c", ">"))
         {
             await db.StreamAcknowledgeAsync(stream, consumerGroup, entry.Id);
+        }
+    }
+
+    // The group reads the next entries and acknowledges them.
+    private static async Task ReadAsync(IDatabase db, string consumerGroup, int count)
+    {
+        foreach (var entry in await db.StreamReadGroupAsync(Stream, consumerGroup, "c", ">", count: count))
+        {
+            await db.StreamAcknowledgeAsync(Stream, consumerGroup, entry.Id);
         }
     }
 
