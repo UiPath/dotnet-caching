@@ -15,6 +15,8 @@ dotnet add package UiPath.Caching.Azure
 
 The core `UiPath.Caching` package does not depend on the Azure SDK. The Azure dependency lives only in `UiPath.Caching.Azure`.
 
+`UiPath.Caching.Azure` needs `Microsoft.Azure.StackExchangeRedis` 3.3.1 or later, below 4.0.0. Do not reference 4.0.0 in your application: it renamed the class this package calls, so the first connection fails with a `TypeLoadException`. NuGet warns about it with NU1608.
+
 ## Code
 
 Point the connection string at the Azure Redis endpoint (no key) and add Entra auth:
