@@ -14,7 +14,8 @@ public sealed class WatchedWitnessRefusalTests
     [InlineData(false, false, true, true, MoveScripts.ExitFenced, false)]
     [InlineData(false, true, true, true, MoveScripts.IdentityMismatch, false)]
     [InlineData(true, true, false, true, MoveScripts.ExpectationFailed, false)]
-    [InlineData(true, true, true, false, MoveScripts.ExpectationFailed, true)]
+    [InlineData(true, true, true, false, MoveScripts.WitnessesFull, true)]
+    [InlineData(true, true, false, false, MoveScripts.ExpectationFailed, true)]
     [InlineData(false, true, true, false, MoveScripts.IdentityMismatch, false)]
     public void A_watched_witness_refusal_is_read_from_its_conditions(bool identity, bool unfenced, bool held, bool? room, long code, bool atCapacity) =>
         MoveScripts.WitnessRefusal(identity, unfenced, held, room).Should().Be((code, atCapacity));
@@ -37,6 +38,10 @@ public sealed class WatchedWitnessRefusalTests
         fenced.Should().Be(new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.ExitFenced));
         refused.LostContract.Should().BeTrue();
     }
+
+    [Fact]
+    public void A_full_witness_set_is_no_proof_and_keeps_the_contract() =>
+        InstanceWitness.Unverified(MoveScripts.WitnessesFull, Reason).Should().Be(new CheckedMoveResult(CheckedMoveOutcome.Unknown, CheckedMoveResult.TokenCapacity));
 
     [Fact]
     public void A_token_check_that_meets_a_newer_identity_keeps_the_contract() =>

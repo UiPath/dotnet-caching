@@ -16,4 +16,7 @@ internal readonly record struct CheckedMoveResult(CheckedMoveOutcome Outcome, st
 
     /// <summary>The instance that took a command of a witnessed step and did not answer, when one did.</summary>
     public RecordSide? UnansweredSide { get; init; }
+
+    /// <summary>The proven tokens the effect took out of their set, for the writer to retire or give back; null when none were due.</summary>
+    public RedisValue[]? Taken { get; init; }
 }

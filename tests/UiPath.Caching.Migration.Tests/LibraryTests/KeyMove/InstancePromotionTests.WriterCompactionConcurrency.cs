@@ -68,7 +68,7 @@ public sealed partial class InstancePromotionTests
         var (src, dst) = (RetireCounting(kit.RawSrc, retired), RetireCounting(kit.RawDst, retired));
         await FillProvenAsync(Writer(kit), kit, state, logical, OriginBacked);
 
-        // The second writer runs whole right after the first one has taken its tokens and before its first step.
+        // The second writer runs whole before the first effect of the first one, so it takes the tokens and the first one finds none due.
         var first = AtCall(src, CompactingSourceEffectCall, before: async () =>
             (await Writer(kit, src, dst, report: (_, _, side) => reported.Add(side)).WriteAsync(kit.Group, logical, OriginBacked, state, "second", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied));
         var result = await Writer(kit, first, dst, report: (_, _, side) => reported.Add(side)).WriteAsync(kit.Group, logical, OriginBacked, state, "first", MoveScripts.NoExpiry, Ct);

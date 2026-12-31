@@ -14,12 +14,16 @@ internal sealed class InstanceWriter
 
     // The value of a write whose effect is a hash: it only tells the write from a delete.
     private static readonly RedisValue HashWritten = "h";
+    private static readonly Task<InstanceWriteResult?> NotAsked = Task.FromResult<InstanceWriteResult?>(null);
 
     // The move id that lost its contract, by group; a state with another id is a new move and writes again.
     private readonly ConcurrentDictionary<string, string> _broken = new(StringComparer.Ordinal);
 
     // The moves whose broken contract was told: a late write of an earlier move breaks its group again.
     private readonly ConcurrentDictionary<(string Group, string Id), byte> _told = new();
+
+    // The state id under which a write may have changed the first side and not the last one, by group.
+    private readonly ConcurrentDictionary<string, string> _unknownLast = new(StringComparer.Ordinal);
     private readonly InstanceWitness _witness;
     private readonly InstanceSourceBreaker _breaker;
     private readonly long _fenceLife;
@@ -188,7 +192,7 @@ internal sealed class InstanceWriter
         }
 
         var call = new WriteCall(group, logical, adopted.Id, hash is null ? value : HashWritten, lifetime, MoveScripts.NewNonce(), cache.Durable ? ReplicaWait : null, Hash: hash);
-        var other = evidence.Side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
+        var other = Other(evidence.Side);
         if (!evidence.OtherProven && await DeleteSideAsync(call, other, cancellationToken).ConfigureAwait(false) is { Outcome: not InstanceWriteOutcome.Applied } unproven)
         {
             return unproven;
@@ -223,6 +227,8 @@ internal sealed class InstanceWriter
     private static bool Failure(Exception exception) => exception is RedisException or TimeoutException or OperationCanceledException;
 
     private static long Mark(WriteCall call, RecordSide side) => call.Wait?.Mark(side) ?? 0;
+
+    private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
     private static void CountFull(string group, bool hasRoom, RecordSide side)
     {
@@ -347,8 +353,9 @@ internal sealed class InstanceWriter
     // The delete a fill proves on the side it does not fill. The tokens of the filled side stay: the fill adds no newer proof there.
     private async Task<InstanceWriteResult> DeleteSideAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken)
     {
-        var room = await RoomAsync(call, cancellationToken, side).ConfigureAwait(false);
-        return room.Full ?? await FinishAsync(call, room, DeleteSideCoreAsync(call, side, cancellationToken), cancellationToken).ConfigureAwait(false);
+        call = call with { Taken = new TakenTokens() };
+        return await RoomAsync(call, side, null, cancellationToken).ConfigureAwait(false) ??
+            await FinishAsync(call, DeleteSideCoreAsync(call, side, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<InstanceWriteResult> DeleteSideCoreAsync(WriteCall call, RecordSide side, CancellationToken cancellationToken) =>
@@ -500,39 +507,60 @@ internal sealed class InstanceWriter
     }
 
     // The witnessed pair of a two-copy state: the first side's effect, then BUMP of the other side, which replaces its fence.
+    // An exit fences the source first. A write that starts on the destination would land there and stop at the source, so both sides are asked before it.
+    // Both are also asked when one of them runs no scripts, and after a write that ended unknown: nothing retires the token such a write leaves on the first side, so more of them would fill the key's token set.
     private async Task<InstanceWriteResult> TwoStepAsync(WriteCall call, RecordSide first, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
     {
-        var room = await RoomAsync(call, cancellationToken).ConfigureAwait(false);
-        return room.Full ?? await FinishAsync(call, room, TwoStepCoreAsync(call, first, firstValue, lastValue, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var last = Other(first);
+        var unknown = _unknownLast.TryGetValue(call.Group, out var id) && string.Equals(id, call.Id, StringComparison.Ordinal);
+        call = call with { Taken = new TakenTokens(), Asked = unknown || first == RecordSide.Dst || !_witness.ScriptsOf(first).UsesScripts || !_witness.ScriptsOf(last).UsesScripts };
+        if (await RoomAsync(call, first, last, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        if (unknown)
+        {
+            _unknownLast.TryRemove(KeyValuePair.Create(call.Group, call.Id));
+        }
+
+        var result = await FinishAsync(call, TwoStepCoreAsync(call, first, last, firstValue, lastValue, cancellationToken), cancellationToken).ConfigureAwait(false);
+        if (result.Outcome == InstanceWriteOutcome.Unknown)
+        {
+            _unknownLast[call.Group] = call.Id;
+        }
+
+        return result;
     }
 
-    private async Task<InstanceWriteResult> TwoStepCoreAsync(WriteCall call, RecordSide first, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
+    private async Task<InstanceWriteResult> TwoStepCoreAsync(WriteCall call, RecordSide first, RecordSide last, RedisValue firstValue, RedisValue lastValue, CancellationToken cancellationToken)
     {
         if (await StepAsync(call, first, firstValue, FirstStep, null, true, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
-        var last = first == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
         return await StepAsync(call, last, lastValue, SecondStep, Bump(mark: false), false, cancellationToken).ConfigureAwait(false) ?? InstanceWriteResult.Applied;
     }
 
     // The no-origin write: the new side first with its token as the marker, then the copy of the other side, then the marker is cleared while it is still this write's.
     // Forward the new side is the destination, in reverse the source.
+    // One that stops after its first effect leaves a marker for a cleanup, so both sides are asked before it.
     private async Task<InstanceWriteResult> MarkedAsync(WriteCall call, RecordSide marked, CancellationToken cancellationToken)
     {
-        var room = await RoomAsync(call, cancellationToken).ConfigureAwait(false);
-        return room.Full ?? await FinishAsync(call, room, MarkedCoreAsync(call, marked, cancellationToken), cancellationToken).ConfigureAwait(false);
+        call = call with { Taken = new TakenTokens(), Asked = true };
+        var other = Other(marked);
+        return await RoomAsync(call, marked, other, cancellationToken).ConfigureAwait(false) ??
+            await FinishAsync(call, MarkedCoreAsync(call, marked, other, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<InstanceWriteResult> MarkedCoreAsync(WriteCall call, RecordSide marked, CancellationToken cancellationToken)
+    private async Task<InstanceWriteResult> MarkedCoreAsync(WriteCall call, RecordSide marked, RecordSide other, CancellationToken cancellationToken)
     {
         if (await StepAsync(call, marked, call.Value, FirstStep, Bump(mark: true), true, cancellationToken).ConfigureAwait(false) is { } refused)
         {
             return refused;
         }
 
-        var other = marked == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
         if (await StepAsync(call, other, RedisValue.Null, SecondStep, null, false, cancellationToken).ConfigureAwait(false) is { } unproven)
         {
             return unproven;
@@ -555,7 +583,7 @@ internal sealed class InstanceWriter
     }
 
     // An applied write retires the tokens it took; any other end, a thrown one included, gives them back to the proven sets.
-    private async Task<InstanceWriteResult> FinishAsync(WriteCall call, Room room, Task<InstanceWriteResult> write, CancellationToken cancellationToken)
+    private async Task<InstanceWriteResult> FinishAsync(WriteCall call, Task<InstanceWriteResult> write, CancellationToken cancellationToken)
     {
         InstanceWriteResult result;
         try
@@ -564,30 +592,43 @@ internal sealed class InstanceWriter
         }
         catch
         {
-            await ReturnTakenAsync(call, room.Src, room.Dst).ConfigureAwait(false);
+            await ReturnTakenAsync(call).ConfigureAwait(false);
             throw;
         }
 
         if (result.Outcome == InstanceWriteOutcome.Applied)
         {
-            await CompactAsync(call, room, cancellationToken).ConfigureAwait(false);
+            await CompactAsync(call, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            await ReturnTakenAsync(call, room.Src, room.Dst).ConfigureAwait(false);
+            await ReturnTakenAsync(call).ConfigureAwait(false);
         }
 
         return result;
     }
 
-    // Each step adds a token on its side and a witness on the other, so both sides need room for one more of each before the first step.
-    // A concurrent writer can still fill a set between this check and the second step, which then ends Unknown.
-    // The same read takes each side's proven tokens once they are due, so the write retires them after its own effects are proven.
-    // With a side given, only that side is asked and only its tokens are taken.
-    private async Task<Room> RoomAsync(WriteCall call, CancellationToken cancellationToken, RecordSide? only = null)
+    // Each step adds a token on its side and a witness on the other, and takes the proven tokens of its side once they are due, so the write retires them after its own effects are proven.
+    // The effect scripts of a write that starts on the source and sets no marker do all of it. So a side is asked before the first step only when the write says so, when a write of one step has no script to do it, or when the side comes last and its connection is down: the write then ends before it changes the first side.
+    // The last side can still fill, change or go down after the first step, which then ends the write unknown.
+    private Task<InstanceWriteResult?> RoomAsync(WriteCall call, RecordSide first, RecordSide? last, CancellationToken cancellationToken)
     {
-        var source = SideRoomAsync(RecordSide.Src);
-        var destination = SideRoomAsync(RecordSide.Dst);
+        var asksFirst = call.Asked || !_witness.ScriptsOf(first).UsesScripts;
+        var asksLast = last is { } side && (call.Asked || !_witness.Connected(call.Group, call.Logical, side));
+        if (!asksFirst && !asksLast)
+        {
+            return NotAsked;
+        }
+
+        var (src, dst) = first == RecordSide.Src ? (asksFirst, asksLast) : (asksLast, asksFirst);
+        return AskRoomAsync(call, src, dst, cancellationToken);
+    }
+
+    // Null when each side that is asked has room.
+    private async Task<InstanceWriteResult?> AskRoomAsync(WriteCall call, bool src, bool dst, CancellationToken cancellationToken)
+    {
+        var source = SideRoomAsync(RecordSide.Src, src);
+        var destination = SideRoomAsync(RecordSide.Dst, dst);
         try
         {
             await Task.WhenAll(source, destination).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -595,40 +636,49 @@ internal sealed class InstanceWriter
         catch (Exception ex) when (Failure(ex))
         {
             // Only reads and takes were sent, so nothing was applied whichever side failed. A side that answered gives its taken tokens back.
-            await ReturnTakenAsync(call, TakenOf(source), TakenOf(destination)).ConfigureAwait(false);
+            Keep(source, destination);
+            await ReturnTakenAsync(call).ConfigureAwait(false);
             var side = source.IsFaulted ? RecordSide.Src : RecordSide.Dst;
-            return new Room(await FailedAsync(call, ex, side, first: true, cancellationToken).ConfigureAwait(false) with { Outcome = InstanceWriteOutcome.NotSent }, [], []);
+            return await FailedAsync(call, ex, side, first: true, cancellationToken).ConfigureAwait(false) with { Outcome = InstanceWriteOutcome.NotSent };
         }
 
-        var (src, dst) = (await source.ConfigureAwait(false), await destination.ConfigureAwait(false));
-        if (src.HasRoom && dst.HasRoom)
+        Keep(source, destination);
+        var (srcRoom, dstRoom) = (await source.ConfigureAwait(false), await destination.ConfigureAwait(false));
+        if (srcRoom.HasRoom && dstRoom.HasRoom)
         {
-            return new Room(null, src.Proven, dst.Proven);
+            return null;
         }
 
-        await ReturnTakenAsync(call, src.Proven, dst.Proven).ConfigureAwait(false);
-        if (src.Fenced || dst.Fenced)
+        await ReturnTakenAsync(call).ConfigureAwait(false);
+        if (srcRoom.Fenced || dstRoom.Fenced)
         {
-            return new Room(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ExitFenced), [], []);
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ExitFenced);
         }
 
-        if (src.IdentityChanged || dst.IdentityChanged)
+        if (srcRoom.IdentityChanged || dstRoom.IdentityChanged)
         {
-            return new Room(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged), [], []);
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged);
         }
 
-        CountFull(call.Group, src.HasRoom, RecordSide.Src);
-        CountFull(call.Group, dst.HasRoom, RecordSide.Dst);
-        return new Room(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity), [], []);
+        CountFull(call.Group, srcRoom.HasRoom, RecordSide.Src);
+        CountFull(call.Group, dstRoom.HasRoom, RecordSide.Dst);
+        return new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity);
 
-        Task<WitnessRoom> SideRoomAsync(RecordSide side) =>
-            only is null || only == side ? _witness.WitnessRoomAsync(call.Group, call.Logical, side, call.Id) : Task.FromResult(new WitnessRoom(true, []));
+        Task<WitnessRoom> SideRoomAsync(RecordSide side, bool asked) =>
+            asked ? _witness.WitnessRoomAsync(call.Group, call.Logical, side, call.Id) : Task.FromResult(new WitnessRoom(true, []));
+
+        void Keep(Task<WitnessRoom> source, Task<WitnessRoom> destination)
+        {
+            call.Taken?.Add(RecordSide.Src, TakenOf(source));
+            call.Taken?.Add(RecordSide.Dst, TakenOf(destination));
+        }
 
         static RedisValue[] TakenOf(Task<WitnessRoom> room) => room.IsCompletedSuccessfully ? room.Result.Proven : [];
     }
 
-    private Task ReturnTakenAsync(WriteCall call, RedisValue[] src, RedisValue[] dst) =>
-        Task.WhenAll(ReturnTakenAsync(call, RecordSide.Src, src), ReturnTakenAsync(call, RecordSide.Dst, dst));
+    private Task ReturnTakenAsync(WriteCall call) => call.Taken is { Any: true } taken
+        ? Task.WhenAll(ReturnTakenAsync(call, RecordSide.Src, taken.Src), ReturnTakenAsync(call, RecordSide.Dst, taken.Dst))
+        : Task.CompletedTask;
 
     // Best effort: tokens that fail to go back stay in the token sets until the cap refuses the key.
     private async Task ReturnTakenAsync(WriteCall call, RecordSide side, RedisValue[] tokens)
@@ -650,9 +700,10 @@ internal sealed class InstanceWriter
 
     // Per side, the peer drops its witnesses first, then the side drops its tokens: no read sees a witness whose token is gone. The write has its result already, so a side
     // that does not finish gives its tokens back, and a later write retires them.
-    // A crash between the take and the retire leaves the taken tokens in both the token set and the peer witnesses, which is safe: it only skips their compaction.
-    private Task CompactAsync(WriteCall call, Room room, CancellationToken cancellationToken) =>
-        Task.WhenAll(CompactSideAsync(call, RecordSide.Src, room.Src, cancellationToken), CompactSideAsync(call, RecordSide.Dst, room.Dst, cancellationToken));
+    // A crash between the take and the retire, or an effect whose reply is lost, leaves the taken tokens in both the token set and the peer witnesses, which is safe: it only skips their compaction.
+    private Task CompactAsync(WriteCall call, CancellationToken cancellationToken) => call.Taken is { Any: true } taken
+        ? Task.WhenAll(CompactSideAsync(call, RecordSide.Src, taken.Src, cancellationToken), CompactSideAsync(call, RecordSide.Dst, taken.Dst, cancellationToken))
+        : Task.CompletedTask;
 
     private async Task CompactSideAsync(WriteCall call, RecordSide side, RedisValue[] tokens, CancellationToken cancellationToken)
     {
@@ -686,11 +737,12 @@ internal sealed class InstanceWriter
         try
         {
             var lifetime = value.IsNull ? MoveScripts.NoExpiry : call.Lifetime;
-            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, cancellationToken, call.HashOf(value)).ConfigureAwait(false);
+            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, call.RoomOf(first), cancellationToken, call.HashOf(value)).ConfigureAwait(false);
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return await FailedAsync(call, ex, side, first, cancellationToken, SourceProbe.Write).ConfigureAwait(false);
+            // Only the effect can fail here with an EVAL the server refused: a failed witness or check ends as a result.
+            return await FailedAsync(call, ex, side, first, cancellationToken, SourceProbe.Write, conditional: true).ConfigureAwait(false);
         }
 
         if (result.UnansweredSide == RecordSide.Src)
@@ -699,12 +751,13 @@ internal sealed class InstanceWriter
         }
 
         BreakOnContract(call, side, result);
+        call.Taken?.Add(side, result.Taken);
 
         return result.Outcome switch
         {
             CheckedMoveOutcome.Applied or CheckedMoveOutcome.AlreadyApplied => null,
             CheckedMoveOutcome.Refused => new InstanceWriteResult(first ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown, result.ContractError ?? InstanceWriteResult.IdentityChanged),
-            _ when !first => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError ?? result.Outcome.ToString()),
+            _ when !first => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError ?? result.BusyReason ?? result.Outcome.ToString()),
             CheckedMoveOutcome.Busy => new InstanceWriteResult(InstanceWriteOutcome.Busy, result.BusyReason),
             _ => new InstanceWriteResult(InstanceWriteOutcome.Unknown, result.ContractError),
         };
@@ -741,7 +794,7 @@ internal sealed class InstanceWriter
     {
         await CountSourceFailureAsync(call, exception, side, probe, cancellationToken).ConfigureAwait(false);
 
-        // A conditional write is one script: an EVAL the server refused ran none of it, which a write of several steps cannot tell from one that landed.
+        // A conditional write, or the effect of a step, is one script: an EVAL the server refused ran none of it, which a write of several steps cannot tell from one that landed.
         var notSent = conditional ? MoveScripts.ConditionalWriteWasNotSent(exception) : MoveScripts.CheckedWriteWasNotSent(exception);
         var outcome = first && notSent ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
         return new InstanceWriteResult(outcome, exception.Message);
@@ -765,14 +818,49 @@ internal sealed class InstanceWriter
     }
 
     internal readonly record struct WriteCall(
-        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false, InstanceHashEffect? Hash = null)
+        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false, InstanceHashEffect? Hash = null, TakenTokens? Taken = null, bool Asked = false)
     {
         /// <summary>The hash effect of a step that writes <paramref name="value"/>: none for a delete.</summary>
         internal InstanceHashEffect? HashOf(RedisValue value) => value.IsNull ? null : Hash;
+
+        internal EffectRoom RoomOf(bool first)
+        {
+            if (Asked)
+            {
+                return EffectRoom.Asked;
+            }
+
+            return first ? EffectRoom.TakeAndWitness : EffectRoom.Take;
+        }
     }
 
     private readonly record struct WriteRequest(
         string Group, string Logical, InstanceMoveCacheRequirements Cache, StateRecord Adopted, RedisValue Value, long Lifetime, InstanceHashEffect? Hash = null);
 
-    private readonly record struct Room(InstanceWriteResult? Full, RedisValue[] Src, RedisValue[] Dst);
+    /// <summary>The proven tokens the steps of one write took, by side.</summary>
+    internal sealed class TakenTokens
+    {
+        public RedisValue[] Src { get; private set; } = [];
+
+        public RedisValue[] Dst { get; private set; } = [];
+
+        public bool Any => Src.Length > 0 || Dst.Length > 0;
+
+        public void Add(RecordSide side, RedisValue[]? tokens)
+        {
+            if (tokens is null or [])
+            {
+                return;
+            }
+
+            if (side == RecordSide.Src)
+            {
+                Src = [.. Src, .. tokens];
+            }
+            else
+            {
+                Dst = [.. Dst, .. tokens];
+            }
+        }
+    }
 }

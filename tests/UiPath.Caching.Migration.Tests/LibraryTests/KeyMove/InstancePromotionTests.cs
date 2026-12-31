@@ -379,9 +379,11 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
         };
     }
 
-    private async Task<TwoServerKit> OpenAsync(bool scripts, bool reverse = false)
+    private Task<TwoServerKit> OpenAsync(bool scripts, bool reverse = false) => OpenAsync(scripts, scripts, reverse);
+
+    private async Task<TwoServerKit> OpenAsync(bool srcScripts, bool dstScripts, bool reverse)
     {
-        var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts));
+        var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: srcScripts, DstScripts: dstScripts));
         try
         {
             var state = await kit.SeedAsync();
