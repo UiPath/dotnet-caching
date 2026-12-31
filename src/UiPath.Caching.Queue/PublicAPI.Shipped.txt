@@ -29,50 +29,14 @@ UiPath.Caching.ISetCache<T>.RemoveAsync(UiPath.Caching.CacheKey cacheKey, System
 UiPath.Caching.ISetCache<T>.RemoveItemAsync(UiPath.Caching.CacheKey cacheKey, T item, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 UiPath.Caching.ISetCache<T>.RemoveItemsAsync(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
 UiPath.Caching.InMemoryQueueCacheOptions
-UiPath.Caching.InMemoryQueueCacheOptions.CompactionPercentage.get -> double?
-UiPath.Caching.InMemoryQueueCacheOptions.CompactionPercentage.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.DefaultExpiration.get -> System.TimeSpan?
-UiPath.Caching.InMemoryQueueCacheOptions.DefaultExpiration.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.Enabled.get -> bool
-UiPath.Caching.InMemoryQueueCacheOptions.Enabled.set -> void
 UiPath.Caching.InMemoryQueueCacheOptions.InMemoryQueueCacheOptions() -> void
-UiPath.Caching.InMemoryQueueCacheOptions.SizeLimit.get -> long?
-UiPath.Caching.InMemoryQueueCacheOptions.SizeLimit.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.SizeProvider.get -> UiPath.Caching.ICacheEntrySizeProvider?
-UiPath.Caching.InMemoryQueueCacheOptions.SizeProvider.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.StatisticsFlushInterval.get -> System.TimeSpan
-UiPath.Caching.InMemoryQueueCacheOptions.StatisticsFlushInterval.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.TrackStatistics.get -> bool
-UiPath.Caching.InMemoryQueueCacheOptions.TrackStatistics.set -> void
 UiPath.Caching.InMemoryQueueCacheProvider
 UiPath.Caching.InMemoryQueueCacheProvider.CreateSetCache() -> UiPath.Caching.ISetCache!
 UiPath.Caching.InMemoryQueueCacheProvider.Dispose() -> void
 UiPath.Caching.InMemoryQueueCacheProvider.Enabled.get -> bool
 UiPath.Caching.InMemoryQueueCacheProvider.Name.get -> string!
 UiPath.Caching.InMemoryRedisQueueCacheOptions
-UiPath.Caching.InMemoryRedisQueueCacheOptions.CompactionPercentage.get -> double?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.CompactionPercentage.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.ConnectionMonitorEnabled.get -> bool
-UiPath.Caching.InMemoryRedisQueueCacheOptions.ConnectionMonitorEnabled.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.ConnectionMonitorPeriod.get -> System.TimeSpan?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.ConnectionMonitorPeriod.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.Enabled.get -> bool
-UiPath.Caching.InMemoryRedisQueueCacheOptions.Enabled.set -> void
 UiPath.Caching.InMemoryRedisQueueCacheOptions.InMemoryRedisQueueCacheOptions() -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.LocalMaxExpiration.get -> System.TimeSpan?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.LocalMaxExpiration.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.LocalMaxExpirationDisconnected.get -> System.TimeSpan?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.LocalMaxExpirationDisconnected.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.SizeLimit.get -> long?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.SizeLimit.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.SizeProvider.get -> UiPath.Caching.ICacheEntrySizeProvider?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.SizeProvider.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.StatisticsFlushInterval.get -> System.TimeSpan
-UiPath.Caching.InMemoryRedisQueueCacheOptions.StatisticsFlushInterval.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.TrackStatistics.get -> bool
-UiPath.Caching.InMemoryRedisQueueCacheOptions.TrackStatistics.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.UseLocalOnlyWhenDisconnected.get -> bool
-UiPath.Caching.InMemoryRedisQueueCacheOptions.UseLocalOnlyWhenDisconnected.set -> void
 UiPath.Caching.InMemoryRedisQueueCacheProvider
 UiPath.Caching.InMemoryRedisQueueCacheProvider.CreateSetCache() -> UiPath.Caching.ISetCache!
 UiPath.Caching.InMemoryRedisQueueCacheProvider.Dispose() -> void
@@ -156,18 +120,6 @@ UiPath.Caching.IMultilayerSetCacheOptions.DefaultExpiration.get -> System.TimeSp
 UiPath.Caching.IMultilayerSetCacheOptions.LocalMaxExpiration.get -> System.TimeSpan?
 UiPath.Caching.IMultilayerSetCacheOptions.LocalMaxExpirationDisconnected.get -> System.TimeSpan?
 UiPath.Caching.IMultilayerSetCacheOptions.UseLocalOnlyWhenDisconnected.get -> bool
-UiPath.Caching.InMemoryQueueCacheOptions.ConnectionMonitorEnabled.get -> bool
-UiPath.Caching.InMemoryQueueCacheOptions.ConnectionMonitorEnabled.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.ConnectionMonitorPeriod.get -> System.TimeSpan?
-UiPath.Caching.InMemoryQueueCacheOptions.ConnectionMonitorPeriod.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.LocalMaxExpiration.get -> System.TimeSpan?
-UiPath.Caching.InMemoryQueueCacheOptions.LocalMaxExpiration.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.LocalMaxExpirationDisconnected.get -> System.TimeSpan?
-UiPath.Caching.InMemoryQueueCacheOptions.LocalMaxExpirationDisconnected.set -> void
-UiPath.Caching.InMemoryQueueCacheOptions.UseLocalOnlyWhenDisconnected.get -> bool
-UiPath.Caching.InMemoryQueueCacheOptions.UseLocalOnlyWhenDisconnected.set -> void
-UiPath.Caching.InMemoryRedisQueueCacheOptions.DefaultExpiration.get -> System.TimeSpan?
-UiPath.Caching.InMemoryRedisQueueCacheOptions.DefaultExpiration.set -> void
 UiPath.Caching.ISetCache.AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
 UiPath.Caching.ISetCache.AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
 UiPath.Caching.ISetCache.AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
@@ -221,3 +173,65 @@ UiPath.Caching.Queue.Config.NamedQueueCachingExtensions
 static UiPath.Caching.Queue.Config.NamedQueueCachingExtensions.ExposeQueueCaches(this UiPath.Caching.Config.INamedCaching! named) -> UiPath.Caching.Config.INamedCaching!
 UiPath.Caching.InMemoryQueueCacheProvider.InMemoryQueueCacheProvider(Microsoft.Extensions.Options.IOptions<UiPath.Caching.InMemoryQueueCacheOptions!>! optionsAccessor, UiPath.Caching.IMemoryCacheFactory! memoryCacheFactory, UiPath.Caching.ISerializerProxy<byte[]!>! serializer, System.TimeProvider! clock) -> void
 UiPath.Caching.InMemoryRedisQueueCacheProvider.InMemoryRedisQueueCacheProvider(Microsoft.Extensions.Options.IOptions<UiPath.Caching.InMemoryRedisQueueCacheOptions!>! optionsAccessor, UiPath.Caching.IMemoryCacheFactory! memoryCacheFactory, System.Func<UiPath.Caching.IQueueCacheFactory!>! queueCacheFactoryAccessor, UiPath.Caching.ISerializerProxy<byte[]!>! serializer, System.TimeProvider! clock) -> void
+UiPath.Caching.MultilayerSetCacheOptions
+UiPath.Caching.MultilayerSetCacheOptions.CompactionPercentage.get -> double?
+UiPath.Caching.MultilayerSetCacheOptions.CompactionPercentage.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.ConnectionMonitorEnabled.get -> bool
+UiPath.Caching.MultilayerSetCacheOptions.ConnectionMonitorEnabled.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.ConnectionMonitorPeriod.get -> System.TimeSpan?
+UiPath.Caching.MultilayerSetCacheOptions.ConnectionMonitorPeriod.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.DefaultExpiration.get -> System.TimeSpan?
+UiPath.Caching.MultilayerSetCacheOptions.DefaultExpiration.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.Enabled.get -> bool
+UiPath.Caching.MultilayerSetCacheOptions.Enabled.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.LocalMaxExpiration.get -> System.TimeSpan?
+UiPath.Caching.MultilayerSetCacheOptions.LocalMaxExpiration.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.LocalMaxExpirationDisconnected.get -> System.TimeSpan?
+UiPath.Caching.MultilayerSetCacheOptions.LocalMaxExpirationDisconnected.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.SizeLimit.get -> long?
+UiPath.Caching.MultilayerSetCacheOptions.SizeLimit.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.SizeProvider.get -> UiPath.Caching.ICacheEntrySizeProvider?
+UiPath.Caching.MultilayerSetCacheOptions.SizeProvider.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.StatisticsFlushInterval.get -> System.TimeSpan
+UiPath.Caching.MultilayerSetCacheOptions.StatisticsFlushInterval.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.TrackStatistics.get -> bool
+UiPath.Caching.MultilayerSetCacheOptions.TrackStatistics.set -> void
+UiPath.Caching.MultilayerSetCacheOptions.UseLocalOnlyWhenDisconnected.get -> bool
+UiPath.Caching.MultilayerSetCacheOptions.UseLocalOnlyWhenDisconnected.set -> void
+UiPath.Caching.Queue.Config.NamedQueueCachingExtensions.extension(UiPath.Caching.Config.INamedCaching!)
+UiPath.Caching.Queue.Config.NamedQueueCachingExtensions.extension(UiPath.Caching.Config.INamedCaching!).ExposeQueueCaches() -> UiPath.Caching.Config.INamedCaching!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueInMemoryRedis() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueInMemoryRedis(System.Action<UiPath.Caching.InMemoryRedisQueueCacheOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueInMemoryRedis(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueMemory() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueMemory(System.Action<UiPath.Caching.InMemoryQueueCacheOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueMemory(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueRedis() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueRedis(System.Action<UiPath.Caching.Redis.RedisSetCacheOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Queue.Config.QueueCacheCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddQueueRedis(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.QueueCacheFactoryExtensions.extension(UiPath.Caching.IQueueCacheFactory!)
+UiPath.Caching.QueueCacheFactoryExtensions.extension(UiPath.Caching.IQueueCacheFactory!).CreateSetCache<T>(string? providerName = null) -> UiPath.Caching.ISetCache<T>!
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!)
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).AddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).AddAsync<T>(UiPath.Caching.CacheKey cacheKey, T item, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).MembersAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyCollection<T?>!>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).PopAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.SetCacheExtensions.extension(UiPath.Caching.ISetCache!).PopAsync<T>(UiPath.Caching.CacheKey cacheKey, long count, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyCollection<T?>!>
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!)
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Add(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> long
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Add(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> long
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Add(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> long
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Add(UiPath.Caching.CacheKey cacheKey, T item, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> bool
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Contains(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> bool
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).ContainsItem(UiPath.Caching.CacheKey cacheKey, T item, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> bool
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Count(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> long
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Members(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyCollection<T?>!
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Pop(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> T?
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Pop(UiPath.Caching.CacheKey cacheKey, long count, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyCollection<T?>!
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).Remove(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> bool
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).RemoveItem(UiPath.Caching.CacheKey cacheKey, T item, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> bool
+UiPath.Caching.SetCacheSyncExtensions.extension<T>(UiPath.Caching.ISetCache<T>!).RemoveItems(UiPath.Caching.CacheKey cacheKey, System.Collections.Generic.IEnumerable<T>! items, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> long

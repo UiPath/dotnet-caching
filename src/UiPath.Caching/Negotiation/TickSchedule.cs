@@ -20,7 +20,9 @@ internal sealed class TickSchedule
     public TimeSpan Wait(TimeSpan now)
     {
         var due = _advertiseDue < _viewDue ? _advertiseDue : _viewDue;
-        return due > now ? due - now : TimeSpan.Zero;
+
+        // Task.Delay cuts a wait to whole milliseconds, so less than one would be no wait and the loop would spin until the clock moves.
+        return due > now ? TimeSpan.FromMilliseconds(Math.Ceiling((due - now).TotalMilliseconds)) : TimeSpan.Zero;
     }
 
     /// <summary>What is due at <paramref name="now"/>, and counts it done; a due node list read brings the advertisement with it.</summary>

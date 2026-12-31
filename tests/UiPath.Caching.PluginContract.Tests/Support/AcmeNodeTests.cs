@@ -83,7 +83,7 @@ public abstract class AcmeNodeTests(RedisFixture fixture) : IDisposable
         if (!view.IsCompleted)
         {
             var earliest = (ViewInterval * 0.8) - TimeSpan.FromMilliseconds(1);
-            var latest = ViewInterval * 1.2;
+            var latest = (ViewInterval * 1.2) + TimeSpan.FromMilliseconds(1);
             await time.WaitForTimerAsync(delay => delay >= earliest && delay <= latest, Ct);
             time.Advance(latest);
         }
