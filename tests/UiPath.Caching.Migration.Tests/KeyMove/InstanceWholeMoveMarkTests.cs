@@ -53,7 +53,9 @@ public sealed class InstanceWholeMoveMarkTests() : InstanceWholeMoveTests(TwoSer
         await fleet.WhileMarkedAsync(LoseAndGoOnAsync());
 
         holds[0].Should().NotBeEmpty("the failover holds the move at once");
-        holds.Where(hold => hold.Length > 0).Distinct().Should().Equal([$"failure:{(source ? "src" : "dst")}:generation"], fleet.Diagnostics());
+        // The witness can see the older data a pass before the new generation is read.
+        var side = source ? "src" : "dst";
+        holds.Where(hold => hold.Length > 0).Distinct().Should().ContainSingle(fleet.Diagnostics()).Which.Should().BeOneOf($"failure:{side}:generation", $"failure:{side}:rolled");
 
         // Before the copy the source has the only value, so its loss is that of an application without a move.
         if (!source || stage != KeyMoveStates.Preparing)

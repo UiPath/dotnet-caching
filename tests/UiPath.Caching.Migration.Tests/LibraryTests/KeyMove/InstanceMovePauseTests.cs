@@ -229,6 +229,35 @@ public sealed class InstanceMovePauseTests
         Pass(srcGeneration: GenerationB).Set.Should().BeNull("the rolled report belongs to the same episode");
     }
 
+    // The witness can see the older data a pass before the new generation is read.
+    [Fact]
+    public void A_rolled_report_and_its_late_generation_change_count_as_one_failure()
+    {
+        _limit = 2;
+        Pass(dstGeneration: GenerationA);
+        Pass(dstGeneration: GenerationA, rolled: [RecordSide.Dst]).Set.Should().Be("failure:dst:rolled");
+
+        Pass(dstGeneration: GenerationB, rolled: [RecordSide.Dst]).Set.Should().BeNull();
+        Pass(dstGeneration: GenerationB).Set.Should().BeNull("the change belongs to the same failover");
+
+        Pass(dstGeneration: GenerationA).Set.Should().Be("failure:dst:generation", "a further change is another failover");
+        Pass(dstGeneration: GenerationA).Set.Should().Be("failure_limit:2");
+    }
+
+    [Fact]
+    public void A_generation_change_after_its_rolled_report_restarts_the_quiet_time()
+    {
+        Pass(rolled: [RecordSide.Dst]);
+        _time.Advance(Soak - TimeSpan.FromSeconds(1));
+        Pass(dstGeneration: GenerationB);
+
+        _time.Advance(Soak - TimeSpan.FromSeconds(1));
+        Pass(dstGeneration: GenerationB).Clear.Should().BeFalse();
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Pass(dstGeneration: GenerationB).Clear.Should().BeTrue();
+    }
+
     [Fact]
     public void A_pass_with_a_side_whose_generation_could_not_be_read_is_not_quiet()
     {
