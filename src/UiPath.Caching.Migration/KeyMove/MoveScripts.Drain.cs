@@ -90,7 +90,9 @@ internal sealed partial class MoveScripts
         """;
 
     // STREAMRETIRE, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3 approved entry count ('-' none), 4 approved pending total ('-' none),
-    // 5 approved last entry id (empty for none), 6.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order:
+    // 5 approved last entry id (empty for none), 6 the entry up to which the groups must be drained (empty for the newest one), 7.. pairs of an abandoned
+    // group name and the last-delivered id it was approved at. With such an entry, a group must have reached the newest one left up to it, and a pending
+    // entry after it does not count, unless XPENDING is refused. Checks in order:
     // identity, durable, side, approval arguments, absence, discard counts and last entry, drain test, delete. The last entry binds a discard to the
     // stream it inspected: a stream deleted and written again has other ids, so it needs consent of its own. A group that moved off its approved id is live again. Entries with no live group (none, or every
     // one abandoned) are not drained: only a discard with both counts deletes them.
@@ -106,15 +108,22 @@ internal sealed partial class MoveScripts
         local last = nil
         if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
         local approved = {}
-        for i = 6, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
+        for i = 7, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
+        local upto, newest = ARGV[6] or '', last
+        if upto ~= '' then newest = (redis.call('XREVRANGE', KEYS[1], upto, '-', 'COUNT', 1)[1] or {})[1] end
+        local function holds(name)
+          if upto == '' then return true end
+          local found = redis.pcall('XPENDING', KEYS[1], name, '-', upto, 1)
+          return found['err'] ~= nil or #found > 0
+        end
         local pend, ok, live = 0, true, 0
         for _, gr in ipairs(groups) do
           local g = flat(gr)
           if approved[g['name']] ~= g['last-delivered-id'] then
             live = live + 1
             pend = pend + g['pending']
-            if g['pending'] ~= 0 then ok = false end
-            if len > 0 and not idge(g['last-delivered-id'], last) then ok = false end
+            if g['pending'] ~= 0 and ok and holds(g['name']) then ok = false end
+            if newest and not idge(g['last-delivered-id'], newest) then ok = false end
           end
         end
         if len > 0 and live == 0 then ok = false end
@@ -127,13 +136,15 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    // STREAMSNAP, read only. KEYS 1 stream. Returns the length, the last entry id ('' for none) and, per group, its name, pending count and
-    // last-delivered id, all from one moment, for the approval of a discard.
+    // STREAMSNAP, read only. KEYS 1 stream. ARGV 1 the entry up to which groups must be drained ('' for the newest). Returns the length, the last entry id
+    // and the newest entry left up to that one ('' for none) and, per group, its name, pending count and last-delivered id, all from one moment.
     internal const string StreamSnapshotScript = """
-        if redis.call('EXISTS', KEYS[1]) == 0 then return {0, '', {}} end
+        if redis.call('EXISTS', KEYS[1]) == 0 then return {0, '', '', {}} end
         local len = redis.call('XLEN', KEYS[1])
         local last = ''
         if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
+        local newest = last
+        if ARGV[1] ~= '' then newest = (redis.call('XREVRANGE', KEYS[1], ARGV[1], '-', 'COUNT', 1)[1] or {''})[1] end
         local out = {}
         for _, gr in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
           local g = {}
@@ -142,7 +153,7 @@ internal sealed partial class MoveScripts
           out[#out + 1] = g['pending']
           out[#out + 1] = g['last-delivered-id']
         end
-        return {len, last, out}
+        return {len, last, newest, out}
         """;
 
     // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, then per group its name, the last-delivered id it must still have ('' for
@@ -316,13 +327,13 @@ internal sealed partial class MoveScripts
         return reply.Resp2Type == ResultType.Integer ? new DrainPublish((long)reply, RedisValue.Null) : new DrainPublish(1, (RedisValue)reply);
     }
 
-    /// <summary>STREAMRETIRE: deletes the other side's stream once drained, or once an approved discard still matches.</summary>
-    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending, string Last)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
+    /// <summary>STREAMRETIRE: deletes the other side's stream once drained up to <paramref name="upTo"/>, or up to its newest entry for null, or once an approved discard still matches.</summary>
+    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending, string Last)? discard, IReadOnlyList<(string Group, string Position)> abandoned, string? upTo = null)
     {
         ArgumentNullException.ThrowIfNull(abandoned);
         RedisValue[] arguments =
         [
-            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, discard is { } l ? l.Last : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
+            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, discard is { } l ? l.Last : NoApproval, upTo ?? string.Empty, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
         ];
         return DrainLongAsync(StreamRetireScript, stream, control, arguments);
     }

@@ -382,7 +382,7 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "dead", "c", ">");
         var moved = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "dead").LastDeliveredId!;
-        static RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "-", "dead", position];
+        static RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "-", string.Empty, "dead", position];
 
         ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], AbandonedAt("0-0"))).Should().Be(MoveScripts.StreamNotDrained, "the group is no longer where it was checked");
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();
@@ -412,6 +412,81 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamAcknowledgeAsync(stream, "b", tailB[0].Id);
         (await Retire(env, stream)).Should().Be(1);
         (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Streamretire_up_to_an_entry_ignores_what_came_after_it()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        var first = await env.Db.StreamAddAsync(stream, "f", "1");
+        var upTo = (await env.Db.StreamAddAsync(stream, "f", "2")).ToString();
+        await env.Db.StreamAddAsync(stream, "f", "3");
+        await env.Db.StreamAddAsync(stream, "f", "4");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "g", "0-0");
+        await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 1);
+        (await RetireUpToAsync()).Should().Be(MoveScripts.StreamNotDrained, "the group is before the entry");
+
+        await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 2);
+        await env.Db.StreamAcknowledgeAsync(stream, "g", first);
+        (await RetireUpToAsync()).Should().Be(MoveScripts.StreamNotDrained, "the entry itself is pending");
+
+        await env.Db.StreamAcknowledgeAsync(stream, "g", upTo);
+        (await Retire(env, stream)).Should().Be(MoveScripts.StreamNotDrained, "with no entry to pass, the group must reach the newest one and have none pending");
+        (await RetireUpToAsync()).Should().Be(1);
+        (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
+
+        Task<long> RetireUpToAsync() => env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, [], upTo);
+    }
+
+    [Fact]
+    public async Task Streamretire_up_to_an_entry_that_was_trimmed_unread_needs_the_newest_one_left_before_it()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        var second = await env.Db.StreamAddAsync(stream, "f", "2");
+        var upTo = (await env.Db.StreamAddAsync(stream, "f", "3")).ToString();
+        await env.Db.StreamAddAsync(stream, "f", "4");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "g", "0-0");
+        var read = await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 1);
+        await env.Db.StreamAcknowledgeAsync(stream, "g", read[0].Id);
+        await env.Db.StreamDeleteAsync(stream, [upTo]);
+
+        (await RetireUpToAsync()).Should().Be(MoveScripts.StreamNotDrained, "the second entry is unread");
+        await env.Db.StreamDeleteAsync(stream, [second]);
+        (await RetireUpToAsync()).Should().Be(1, "nothing up to the entry is left to read");
+
+        Task<long> RetireUpToAsync() => env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, [], upTo);
+    }
+
+    [Fact]
+    public async Task Streamretire_up_to_an_entry_counts_every_pending_entry_where_the_server_refuses_to_list_them()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        Assert.SkipUnless(fixture.SupportsAcl, "The server allows no ACL SETUSER.");
+        var stream = env.Make("stream");
+        var upTo = (await env.Db.StreamAddAsync(stream, "f", "1")).ToString();
+        var later = await env.Db.StreamAddAsync(stream, "f", "2");
+        await env.Db.StreamAddAsync(stream, "f", "3");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "g", "0-0");
+        await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 2);
+        await env.Db.StreamAcknowledgeAsync(stream, "g", upTo);
+        var user = $"nopending{Guid.NewGuid():N}"[..20];
+        await env.Db.ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-xpending");
+        try
+        {
+            await using var restricted = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},user={user},password=pw");
+            var scripts = new MoveScripts(restricted.GetDatabase(), useScripts: true, env.ServerVersion);
+            (await scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, [], upTo)).Should().Be(MoveScripts.StreamNotDrained, "the pending entry may be one up to there");
+
+            await env.Db.StreamAcknowledgeAsync(stream, "g", later);
+            (await scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, [], upTo)).Should().Be(1);
+        }
+        finally
+        {
+            await env.Db.ExecuteAsync("ACL", "DELUSER", user);
+        }
     }
 
     [Theory]
