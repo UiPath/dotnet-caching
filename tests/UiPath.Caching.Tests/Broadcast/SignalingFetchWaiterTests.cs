@@ -719,6 +719,54 @@ public class SignalingFetchWaiterTests
     }
 
     [Theory]
+    [InlineData(0.0, 500)]
+    [InlineData(0.5, 450)]
+    [InlineData(1.0, 400)]
+    public async Task A_held_wait_lasts_a_random_part_of_the_last_fifth_of_the_least_time(double drawn, int expected)
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, 500.Milliseconds(), spread: new Drawn(drawn));
+        sut.ReadStarting();
+        sut.Ring();
+
+        var wait = sut.WaitAsync(CancellationToken.None);
+
+        clock.NextTimerDueIn.Should().Be(expected.Milliseconds());
+        clock.Advance(expected.Milliseconds());
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Readers_that_start_together_and_are_always_rung_drift_apart()
+    {
+        const int Readers = 200;
+        var reads = new int[10];
+        for (var reader = 0; reader < Readers; reader++)
+        {
+            var clock = NewClock();
+            using var sut = NewSpaced(clock, 1.Seconds(), spread: new Random(reader));
+            var started = clock.GetTimestamp();
+            while (clock.GetElapsedTime(started) is var at && at < 10.Seconds())
+            {
+                // The reads of the tenth second, in parts of 100 ms.
+                if (at >= 9.Seconds())
+                {
+                    reads[(int)((at - 9.Seconds()) / 100.Milliseconds())]++;
+                }
+
+                sut.ReadStarting();
+                sut.Ring();
+                var wait = sut.WaitAsync(CancellationToken.None);
+                clock.TryAdvanceToNextTimer().Should().BeTrue();
+                await wait.WaitAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        reads.Sum().Should().BeInRange(Readers, Readers * 5 / 4);
+        reads.Max().Should().BeLessThan(Readers / 4, "readers that stay together all read in the same tenth of a second");
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(0)]
     public async Task Without_a_least_time_a_doorbell_ends_the_wait_at_once(int? milliseconds)
@@ -901,9 +949,9 @@ public class SignalingFetchWaiterTests
     /// <summary>Polls at 100 ms, 1 s while live and up to 5 s when idle, with 500 ms as the least time between two reads.</summary>
     private static SignalingFetchWaiter NewSpaced(ManualTimeProvider clock, bool live = true) => NewSpaced(clock, 500.Milliseconds(), live);
 
-    private static SignalingFetchWaiter NewSpaced(ManualTimeProvider clock, TimeSpan? minReadInterval, bool live = true)
+    private static SignalingFetchWaiter NewSpaced(ManualTimeProvider clock, TimeSpan? minReadInterval, bool live = true, Random? spread = null)
     {
-        var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds(), minReadInterval);
+        var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds(), minReadInterval, spread);
         sut.SetNotifyLive(live);
         return sut;
     }
@@ -943,5 +991,11 @@ public class SignalingFetchWaiterTests
     {
         wait.IsCompleted.Should().BeFalse();
         return Task.CompletedTask;
+    }
+
+    /// <summary>Draws the same number every time.</summary>
+    private sealed class Drawn(double value) : Random
+    {
+        public override double NextDouble() => value;
     }
 }

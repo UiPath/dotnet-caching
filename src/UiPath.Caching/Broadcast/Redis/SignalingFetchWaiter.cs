@@ -1,11 +1,13 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null, TimeSpan? idlePollInterval = null, TimeSpan? minReadInterval = null) : IFetchWaiter
+internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null, TimeSpan? idlePollInterval = null, TimeSpan? minReadInterval = null, Random? spread = null) : IFetchWaiter
 {
     // One late entry may be a doorbell that raced the poll; two in a row, with no doorbell delivering between them, are not.
     private const int MissesToShorten = 2;
     // Notified intervals without an unannounced entry before a delivering doorbell lengthens the waits again.
     private const int QuietIntervalsToRecover = 12;
+    // The random part of a hold. A burst of reads spreads over a second within a few reads, for about a tenth more of them.
+    private const double SpreadShare = 0.2;
 
     private readonly SemaphoreSlim _semaphore = new(0, 1);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
@@ -71,7 +73,7 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         if (woken && minReadInterval is { } least && _readStarted is { } started)
         {
             // Never past the wait in force, so a doorbell does not bring a read later than no doorbell would.
-            await HoldAsync(started, least < interval ? least : interval, cancellationToken).ConfigureAwait(false);
+            await HoldAsync(started, Spread(least < interval ? least : interval), cancellationToken).ConfigureAwait(false);
         }
 
         if (!_timedOut)
@@ -226,6 +228,9 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
             // Disposed concurrently with Signal — nothing to wake up.
         }
     }
+
+    /// <summary>A random 80 to 100% of <paramref name="least"/>: readers that one event started together, such as a reconnect of every node, drift apart again.</summary>
+    private TimeSpan Spread(TimeSpan least) => spread is null ? least : least * (1 - (SpreadShare * spread.NextDouble()));
 
     /// <summary>Waits until <paramref name="least"/> has passed since <paramref name="started"/>; only a signal that is no doorbell ends it sooner.</summary>
     private async Task HoldAsync(long started, TimeSpan least, CancellationToken cancellationToken)

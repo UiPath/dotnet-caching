@@ -181,6 +181,14 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
         }
     }
 
+    public bool HasTimerDueBetween(TimeSpan least, TimeSpan most)
+    {
+        lock (_gate)
+        {
+            return _timers.Any(timer => timer.Due - _elapsed >= least && timer.Due - _elapsed <= most);
+        }
+    }
+
     /// <summary>How many timers fire exactly <paramref name="remaining"/> from now.</summary>
     public int TimersDueIn(TimeSpan remaining)
     {
