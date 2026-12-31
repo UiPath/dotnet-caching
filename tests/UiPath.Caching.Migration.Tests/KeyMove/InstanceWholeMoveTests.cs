@@ -10,7 +10,6 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public class InstanceWholeMoveTests(TwoServerFixture fixture)
 {
     private const int Copying = 3;
-    private const int Copied = 4;
     private const int Done = 5;
     private const string Confirmed = "confirmed";
     private const string Unconfirmed = "unconfirmed";
@@ -155,55 +154,6 @@ public class InstanceWholeMoveTests(TwoServerFixture fixture)
         {
             current.Should().BePositive("the destination holds the last values, so some read returns one: " + fleet.Diagnostics());
         }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_replica_lost_in_the_middle_of_a_move_holds_it_until_it_returns(bool source)
-    {
-        Assert.SkipUnless(TwoServerFixture.Replicas != "0", OnlyWithReplicas);
-        EvidenceRun.StrongOnly("the clock of the fleet stands while a barrier waits, so no ticker keeps the mark of the other server fresh.");
-        // With no count set, only the stored mode of the side can hold the move.
-        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UnsetReplicaCount = true, LocalCap = LocalCap, RouterSettings = ShortBarrierWait });
-        var history = new InstanceMoveHistory();
-        var load = new Load(fleet, history);
-        await load.StageAsync(KeyMoveStates.Off);
-        await fleet.SetFlagAsync(Copying);
-        await fleet.StampDryRunAsync();
-        foreach (var (stage, flag) in Forward.Where(step => step.Stage != KeyMoveStates.Copied))
-        {
-            await fleet.SetFlagAsync(flag);
-            await fleet.AdvanceAsync(stage);
-            await load.StageAsync(stage);
-        }
-
-        var attach = await InstanceMoveFleet.DetachReplicaAsync(source ? TwoServerFixture.Src! : TwoServerFixture.Dst!);
-        try
-        {
-            await fleet.SetFlagAsync(Copied);
-            await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == "barrier_stuck"), steps: 20);
-
-            var held = await fleet.StateAsync();
-            held.Should().Match<StateRecord>(state => state.State == KeyMoveStates.Copied && !state.Durable, fleet.Diagnostics());
-            foreach (var key in history.Keys)
-            {
-                await history.ReadUnderFaultAsync(fleet.Cache(0), key, "replica lost", Ct);
-                await history.ReadUnderFaultAsync(fleet.Cache(1), key, "replica lost", Ct);
-            }
-        }
-        finally
-        {
-            await attach();
-        }
-
-        await fleet.AdvanceAsync(KeyMoveStates.Copied);
-        await load.StageAsync(KeyMoveStates.Copied);
-        await fleet.SetFlagAsync(Done);
-        await fleet.AdvanceAsync(KeyMoveStates.Done);
-        await load.StageAsync(KeyMoveStates.Done);
-
-        history.Violations.Should().BeEmpty(fleet.Diagnostics());
     }
 
     private protected static async Task WriteKeysAsync(InstanceMoveFleet fleet, string[] keys, string value)

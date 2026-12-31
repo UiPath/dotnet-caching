@@ -83,11 +83,12 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
     }
 
-    // The start completes with both sides confirmed, the destination then stops answering, and the nodes get ready for the next step, which makes it a transition.
+    // The start completes with both sides confirmed, the destination then stops answering right after the check before the next stage, and the nodes get ready for the next step, which makes it a transition.
     private static async Task HoldAsync(Run run)
     {
         await run.StartAsync();
         (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        run.ProbeAnswers[RecordSide.Dst] = _ => 1;
         run.Answers[RecordSide.Dst] = 0;
         await run.ReadyForNextStepAsync();
 

@@ -263,15 +263,18 @@ At the start, the leader sends a real write and `WAIT` to each side. This also w
 - `confirmed`: a replica answered. The control writes of the move, except its claim records, wait for a replica, and the move holds when none confirms.
 - `unconfirmed`: no replica answered, or the server refuses `WAIT`. The move goes on and raises `replica_unconfirmed`. A failover of that side can lose the last writes of the move.
 
+Before each later forward stage, the leader proves again, with a write and `WAIT`, that a replica of each `confirmed` side answers. While none does, the stage waits with open writes (in `Switching`, a cache with no origin still takes none), `stage_pending` names the side once, and the move goes on by itself when the replica answers.
+
 The mode belongs to the server, so one value serves every group of the application. Both modes are stored on the destination, as `<prefix><library>mx:{<app>}:replicas:src` and `<prefix><library>mx:{<app>}:replicas:dst`. `<prefix>` is the connector's key prefix, `<library>` the library key prefix and `<app>` the lowercased application `KeyNamespace`. They are removed when the last open move of the application ends; a removal that failed is done on the next upkeep pass of the leader, within about a minute.
 
 An earlier build does not know these two keys. It counts them as invalid keys and refuses the step to `Copying` and every later start with `instance.destination_empty:unowned_standard_keys`. Before you deploy an earlier build, set the flag to `off` and wait until the group is at `Off` and both keys are gone. If only the earlier build runs, delete the two keys by hand.
 
 The gate `instance.replica_evidence` passes when each side gives one of these two answers. Otherwise its reason is `src:` or `dst:` followed by:
 
-- `unreadable:<cause>`: the check learned nothing, for example because the server changed during it. The start waits and asks again.
+- `unreadable:<cause>`: the check learned nothing, for example because the server changed during it. The start or the later stage waits and asks again.
 - `was_confirmed`: the side is stored as `confirmed`, no replica answers now, and a move of another group still relies on it. The start waits for that move in any case, so the refusal for its open claim comes with this reason.
 - `not_stored:<cause>`: the mode could not be stored.
+- `no_replica_answers`: the side is `confirmed`, and no replica answers now. Only a stage after the start gives this reason, with `stage_pending`. The stage waits and asks again.
 
 **Replica counts.** `InstanceMove:Source:ExpectedReplicasPerMaster` and `InstanceMove:Destination:ExpectedReplicasPerMaster`, in the router section, set the count of one side. An unset one takes `KeyMove:ExpectedReplicasPerMaster`. The count is a health check of the replicas the server lists. A server that hides its replicas, or refuses `ROLE`, needs no count. In-place moves still use the shared setting. `start.server_preflight` reports these codes for a side, as in `src:replica_unhealthy`:
 

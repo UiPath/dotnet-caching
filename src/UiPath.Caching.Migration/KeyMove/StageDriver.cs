@@ -673,6 +673,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         /// <summary>The durable state whose next transition was put off because its gate evidence would run out within the attempt, and how often.</summary>
         public (string? Identity, int Readings) ShortEvidence { get; set; }
 
+        /// <summary>The replicas the next stage waits for, as last told; null once they answered.</summary>
+        public string? ReplicaWait { get; set; }
+
         public void NoteEvidence(TransitionResult? result, string pending) => LacksEvidence = result is { RetriesAtOnce: true } ? (pending, Term) : null;
 
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>

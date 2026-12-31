@@ -299,7 +299,7 @@ internal static partial class InstanceMoveGates
     {
         var label = SideCapabilities.Label(role);
         var unreadable = $"{label}:unreadable";
-        if (await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, ReadingAsync, failures, unreadable).ConfigureAwait(false) is not { } reading)
+        if (await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, () => ReadReplicaAsync(side, generation, cancellationToken), failures, unreadable).ConfigureAwait(false) is not { } reading)
         {
             return null;
         }
@@ -326,18 +326,48 @@ internal static partial class InstanceMoveGates
 
         return new ReplicaJudgment(new ReplicaModeChange(stored, judged), reading.Proof);
 
-        async Task<InstanceDurabilityReading?> ReadingAsync()
-        {
-            var read = side.ReadStartWait ?? throw new InstanceEvidenceException("replica_reader_unavailable");
-            return await read(generation, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException(InstanceDurabilityProbe.LeaseLost);
-        }
-
         // The mode belongs to the server, so a move of another group still relies on a confirmed side.
         async Task<bool> AnotherGroupMovesAsync()
         {
             var (source, destination) = await ReadClaimsAsync(input, cancellationToken).ConfigureAwait(false);
             return source.Live.Concat(destination.Live).Any(move => ClaimGrammar.ValidField(move.Key) is { Kind: "im" or "imd" } field && field.Group != input.Start.Group);
         }
+    }
+
+    // Adds a side whose control writes wait for a replica while none is proven to answer.
+    private static async Task<List<GateFailure>> CheckReplicaAnswersAsync(InstanceMoveGateInput input, InstanceMoveGateSide side, RecordSide role, CancellationToken cancellationToken)
+    {
+        List<GateFailure> failures = [];
+        var label = SideCapabilities.Label(role);
+        await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, AskAsync, failures, $"{label}:unreadable").ConfigureAwait(false);
+        return failures;
+
+        async Task<bool> AskAsync()
+        {
+            if (!await WritesWaitAsync(input, role, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            var generation = (await ReadGenerationAsync(side, cancellationToken).ConfigureAwait(false))!.Value;
+            var reading = await ReadReplicaAsync(side, generation, cancellationToken).ConfigureAwait(false);
+            if (UnusableReason(reading, generation) is { } why)
+            {
+                failures.Add(new GateFailure(KeyMoveGateIds.InstanceReplicaEvidence, $"{label}:unreadable:{why}"));
+            }
+            else if (!reading.WaitConfirmed)
+            {
+                failures.Add(new GateFailure(KeyMoveGateIds.InstanceReplicaEvidence, $"{label}:no_replica_answers"));
+            }
+
+            return true;
+        }
+    }
+
+    private static async Task<InstanceDurabilityReading> ReadReplicaAsync(InstanceMoveGateSide side, ServerGeneration generation, CancellationToken cancellationToken)
+    {
+        var read = side.ReadStartWait ?? throw new InstanceEvidenceException("replica_reader_unavailable");
+        return await read(generation, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException(InstanceDurabilityProbe.LeaseLost);
     }
 
     // Why a reading judges nothing; null when it says of this server that a replica confirms or that none does.

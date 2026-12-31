@@ -11,6 +11,7 @@ internal sealed partial class StageDriver
 
     // From the pending state to the durable one, with 15 ms to each server and back.
     private static readonly TimeSpan AttemptTime = TimeSpan.FromSeconds(3);
+    private static readonly Task<IReadOnlyList<GateFailure>> NoFailures = Task.FromResult<IReadOnlyList<GateFailure>>([]);
 
     /// <summary>Whether a gate decision lets the step go on: a bound transition also needs the approval.</summary>
     internal static bool Accepts(InstanceGateDecision decision, bool bound) => decision.Failures.Count == 0 && (!bound || decision.Approval is not null);
@@ -18,6 +19,10 @@ internal sealed partial class StageDriver
     // A gate that only waits for its inventory scans is pending, not refused.
     internal static string GateAlert(InstanceGateDecision decision) =>
         PendingRecheck.LacksOnlyScans(decision) ? StagePending : InstanceGateRefusedAlert;
+
+    // Every forward stage change past the start, which has its own check. X4 and X13 are among them, though they have no gate.
+    internal static bool AsksReplicas(StateTarget target) =>
+        target is { Direction: MoverPasses.Forward, State: KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done };
 
     /// <summary>Whether the evidence of an approval outlives an attempt, or at least half of the longest life its adverts and readings allow. A close checks its gate once more past the pending state, so its source scan must still count then.</summary>
     internal static bool LastsForAttempt(InstanceGateApproval approval, StateTarget target, InstanceMoveGateInput gate, StageDriverOptions options, TimeProvider time)
@@ -87,6 +92,13 @@ internal sealed partial class StageDriver
             "X5" => InstanceMoveGates.BeforeCloseAsync(gate, options, target, cancellationToken),
             _ => null,
         };
+        var replicas = AsksReplicas(target) ? InstanceMoveGates.UnansweredSidesAsync(gate, cancellationToken) : NoFailures;
+        await Task.WhenAll(replicas, (Task?)check ?? Task.CompletedTask).ConfigureAwait(false);
+        if (!await ReplicasAnsweredAsync(group, state, await replicas.ConfigureAwait(false)).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         if (check is null)
         {
             return recovering;
@@ -110,6 +122,27 @@ internal sealed partial class StageDriver
         }
 
         return decision.Bind(recovering);
+    }
+
+    // A wait for a replica is told once, until the replicas answer or the reason changes.
+    private async Task<bool> ReplicasAnsweredAsync(string group, StateRecord state, IReadOnlyList<GateFailure> unanswered)
+    {
+        var memory = _memory.GetOrAdd(group, _ => new GroupMemory());
+        if (unanswered.Count == 0)
+        {
+            memory.ReplicaWait = null;
+            return true;
+        }
+
+        var detail = string.Join(',', unanswered);
+        if (memory.ReplicaWait != detail)
+        {
+            memory.ReplicaWait = detail;
+            services.Alert?.Invoke(new KeyMoveAlert(group, StagePending, detail));
+        }
+
+        await RecordBlockedAsync(group, state, StepPlan.Wait(StagePending, detail)).ConfigureAwait(false);
+        return false;
     }
 
     // Past preparing no gate waits for a node of an earlier build, so the leader tells of one that joined.

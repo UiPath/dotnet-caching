@@ -599,6 +599,26 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         second.WaitConfirmed.Should().Be(after > 0);
     }
 
+    [Fact]
+    public async Task A_moving_group_takes_a_new_reading_also_after_the_clock_went_back()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await MoveAsync(rk);
+        var fence = await FenceAsync(kit);
+        var topology = Replicated(kit);
+        var answer = 1L;
+        topology.Wait = (_, _) => answer;
+        await using var pass = DurablePass(kit, topology, durable: false);
+        await pass.RunAsync(kit.Group, state, fence, Ct);
+        (await pass.ReadStartAsync(kit.Group, RecordSide.Dst, null, Ct))!.WaitConfirmed.Should().BeTrue();
+
+        answer = 0;
+        kit.Time.JumpWall(TimeSpan.FromSeconds(-1));
+
+        (await pass.ReadStartAsync(kit.Group, RecordSide.Dst, null, Ct))!.WaitConfirmed.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(0, 1)]
     [InlineData(1, 0)]

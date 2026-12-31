@@ -43,6 +43,15 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, StateTarget target, CancellationToken cancellationToken) =>
         CloseAsync(input, options, new GateWindow(Target: target, Clock: input.Time), cancellationToken);
 
+    /// <summary>The confirmed sides on which no replica answers now. A stage change writes its pending state first and then waits for them, with the writes of the group closed.</summary>
+    public static async Task<IReadOnlyList<GateFailure>> UnansweredSidesAsync(InstanceMoveGateInput input, CancellationToken cancellationToken)
+    {
+        var sides = await Task.WhenAll(
+            CheckReplicaAnswersAsync(input, input.Source, RecordSide.Src, cancellationToken),
+            CheckReplicaAnswersAsync(input, input.Destination, RecordSide.Dst, cancellationToken)).ConfigureAwait(false);
+        return [.. sides.SelectMany(failures => failures)];
+    }
+
     /// <summary>The close gate's primary inventory, in addition to the fleet, soak and stored-residue checks.</summary>
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;

@@ -20,7 +20,7 @@ internal sealed record InstanceMoveGateSide(
     // Supplied by the leader from the acknowledged writes on this side.
     public Func<CancellationToken, Task<InstanceWaitProof?>>? ReadWaitProof { get; init; }
 
-    // A recent probe reading for the start, asked for whatever the group's caches are.
+    // A probe reading for the start or a later step, asked for whatever the group's caches are.
     public Func<ServerGeneration, CancellationToken, Task<InstanceDurabilityReading?>>? ReadStartWait { get; init; }
 
     /// <summary>Makes the side's fenced inventory read wait for a scan begun after now.</summary>
