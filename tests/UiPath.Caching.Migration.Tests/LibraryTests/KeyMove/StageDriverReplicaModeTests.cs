@@ -76,6 +76,48 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         (outcome!.Plan.Alerts?.Any(alert => alert.Code == "replica_unhealthy") ?? false).Should().Be(blocked, string.Join(';', outcome.Plan.Alerts ?? []));
     }
 
+    // A replica that hangs stays in the list of its primary until the replication timeout.
+    [Theory]
+    [InlineData("Src")]
+    [InlineData("Dst")]
+    public async Task A_listed_replica_that_answers_no_WAIT_keeps_the_stage_and_no_pending_state_is_written(string hanging)
+    {
+        await using var run = await RunAsync(fixture);
+        var side = Enum.Parse<RecordSide>(hanging);
+        await run.StartAsync();
+        run.ShowReplicas(1);
+        run.Answers[side] = 0;
+        await run.ReadyForNextStepAsync();
+        var before = (await run.Kit.ReadStateAsync())!;
+        var probe = side == RecordSide.Src ? run.Source : run.Destination;
+        var (waits, controlWaits) = (probe.Waits, run.ControlWaits.Count);
+
+        var outcome = await run.StepAsync();
+
+        outcome!.Plan.Spec!.State.Should().Be(KeyMoveStates.Copying, "only the check stops the step");
+        outcome.Result.Should().BeNull();
+        var after = (await run.Kit.ReadStateAsync())!;
+        (after.Identity, after.State, after.Durable).Should().Be((before.Identity, KeyMoveStates.Preparing, true));
+        run.ControlWaits.Should().HaveCount(controlWaits, "no control write is sent");
+        (probe.Waits - waits).Should().Be(new InstanceDurabilityProbeOptions().Attempts, "the check gives up after a few short waits");
+        InstanceNodeTests.Alerts(run.AlertList, "stage_pending").Select(alert => alert.Detail)
+            .Should().Contain($"instance.replica_evidence:{hanging.ToLowerInvariant()}:no_replica_answers");
+    }
+
+    [Fact]
+    public async Task A_side_that_hides_its_replicas_passes_the_check_when_WAIT_answers()
+    {
+        await using var run = await RunAsync(fixture);
+        await run.StartAsync();
+        run.ShowReplicas(0);
+        await run.ReadyForNextStepAsync();
+
+        var outcome = await run.StepAsync();
+
+        outcome!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await run.Kit.ReadStateAsync())!.Should().Match<StateRecord>(state => state.State == KeyMoveStates.Copying && state.Durable);
+    }
+
     [Fact]
     public async Task A_count_of_zero_does_not_stop_the_control_writes_of_a_confirmed_side_from_waiting()
     {
@@ -681,6 +723,13 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             Kit.Persistence = null;
             Kit.ReplicaRole = null;
             await StartAsync(seed: false);
+        }
+
+        // What both servers answer to ROLE.
+        public void ShowReplicas(int listed)
+        {
+            Kit.ReplicaRole = _ => FakeRoles.Master(listed);
+            Source.Role = Destination.Role = () => FakeRoles.Master(listed);
         }
 
         public void LowerFlag()

@@ -94,34 +94,9 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         return (await ReadStartAsync(group, side, null, cancellationToken).ConfigureAwait(false))?.Proof;
     }
 
-    /// <summary>A recent probe reading of the side, of <paramref name="generation"/> when given, for the group's start; null when this node does not hold the lease.</summary>
-    public async Task<InstanceDurabilityReading?> ReadStartAsync(string group, RecordSide side, ServerGeneration? generation, CancellationToken cancellationToken)
-    {
-        if (!parts.HoldsLease(group))
-        {
-            return null;
-        }
-
-        if (StartProbes(group) is not { } probes)
-        {
-            return new InstanceDurabilityReading(side, parts.Time.GetUtcNow(), false, false, InstanceDurabilityProbe.Closed, null);
-        }
-
-        var now = parts.Time.GetUtcNow();
-        probes.AskedAt = now;
-        if (probes.Last(side) is { } last && now - last.At < parts.StartReadingLife && (generation is null || last.Generation == generation))
-        {
-            return last;
-        }
-
-        var reading = await ProbeAndHandOverAsync(probes.On(side), cancellationToken).ConfigureAwait(false);
-        if (reading.Reason != InstanceDurabilityProbe.Closed)
-        {
-            probes.Keep(side, reading);
-        }
-
-        return reading;
-    }
+    /// <summary>A probe reading of the side, of <paramref name="generation"/> when given: a recent one for the group's start, and a new one once the group moves; null when this node does not hold the lease.</summary>
+    public Task<InstanceDurabilityReading?> ReadStartAsync(string group, RecordSide side, ServerGeneration? generation, CancellationToken cancellationToken) =>
+        ReadAsync(group, side, generation, _groups.TryGetValue(group, out var lead) && lead.Moving ? TimeSpan.Zero : parts.StartReadingLife, cancellationToken);
 
     /// <summary>Moves the pause and probes of every group from the pass this one replaces on a new connection.</summary>
     public void TakeOver(InstanceMovePass previous)
@@ -180,7 +155,36 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
             : null;
     }
 
-    // Only a moving group of a durable cache is probed: outside a move nothing waits for replicas.
+    // A reading younger than the given life is taken again.
+    private async Task<InstanceDurabilityReading?> ReadAsync(string group, RecordSide side, ServerGeneration? generation, TimeSpan life, CancellationToken cancellationToken)
+    {
+        if (!parts.HoldsLease(group))
+        {
+            return null;
+        }
+
+        if (StartProbes(group) is not { } probes)
+        {
+            return new InstanceDurabilityReading(side, parts.Time.GetUtcNow(), false, false, InstanceDurabilityProbe.Closed, null);
+        }
+
+        var now = parts.Time.GetUtcNow();
+        probes.AskedAt = now;
+        if (probes.Last(side) is { } last && now - last.At < life && (generation is null || last.Generation == generation))
+        {
+            return last;
+        }
+
+        var reading = await ProbeAndHandOverAsync(probes.On(side), cancellationToken).ConfigureAwait(false);
+        if (reading.Reason != InstanceDurabilityProbe.Closed)
+        {
+            probes.Keep(side, reading);
+        }
+
+        return reading;
+    }
+
+    // A moving group of a durable cache is probed on every pass, any other one only when it is asked for.
     private async Task<(InstanceDurabilityReading? Src, InstanceDurabilityReading? Dst)> ProbeAsync(Leadership lead, StateRecord state, CancellationToken cancellationToken)
     {
         if (lead.Probes is not { } probes || !InstanceWritePrograms.Moving(state))
@@ -238,7 +242,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
 
         // A kept reading of a server that was replaced says nothing about this one; without a generation the next pass tries again.
         return await GenerationAsync(side, cancellationToken).ConfigureAwait(false) is { } generation
-            ? await ReadStartAsync(group, side, generation, cancellationToken).ConfigureAwait(false)
+            ? await ReadAsync(group, side, generation, parts.StartReadingLife, cancellationToken).ConfigureAwait(false)
             : null;
     }
 
@@ -338,7 +342,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         return new ProbePair(On(RecordSide.Src), On(RecordSide.Dst));
     }
 
-    // A group has one pair: the one its leadership holds, or else the one kept for its start.
+    // A group has one pair: the one its leadership holds, or else the one kept while its start or a later step asks.
     private ProbePair? StartProbes(string group)
     {
         if (_groups.TryGetValue(group, out var lead) && lead.Probes is { } held)
@@ -360,7 +364,7 @@ internal sealed class InstanceMovePass(InstanceMovePassParts parts) : IAsyncDisp
         }
     }
 
-    // A start that is being asked for keeps its connections across the passes that still find the group off.
+    // A step that is being asked for keeps its connections across the passes that do not take it yet.
     private async ValueTask CloseUnaskedStartAsync(string group)
     {
         if (_starts.TryGetValue(group, out var start) && parts.Time.GetUtcNow() - start.AskedAt > parts.StartReadingLife * 2 &&

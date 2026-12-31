@@ -75,6 +75,7 @@ internal sealed partial class StageDriver
             memory.Stage = null;
             memory.TotalsDirection = null;
             memory.LacksEvidence = null;
+            memory.ReplicaWait = null;
         }
     }
 }

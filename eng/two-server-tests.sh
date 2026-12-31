@@ -19,7 +19,7 @@ done
 for c in InstanceMoveBatchReadRedisTests InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
          InstanceMoveClientOperationsTests InstanceMoveClientSourceTests InstanceMoveClientTests InstanceMoveEndToEndTests \
          InstanceMoveEvidenceRedisTests InstanceMoveFillCompactionTests InstanceMoveFillCopiesTests InstanceMoveFillLoadTests InstanceMoveFillTests \
-         InstanceMoveGroupStreamsTests InstanceMoveGroupsTests InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
+         InstanceMoveGroupStreamsTests InstanceMoveGroupsTests InstanceMoveHashClientTests InstanceMoveLostReplicaTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
          InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
          InstanceSetStateTests InstanceStateRebuildTests InstanceWholeMoveTests KeyMoveOtherServerSideTests MoveModePickFleetTests SimpleInstanceMoveTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")

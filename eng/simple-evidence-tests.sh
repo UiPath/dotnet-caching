@@ -11,7 +11,7 @@ for c in KeyMove.ClockSkewAlertTests KeyMove.GroupRollbackTests KeyMove.KeyMoveE
          KeyMove.KeyMoveStageRouteTests KeyMove.KeyMoveStandardLeftoverTests KeyMove.KeyMoveVersionDeleteTests \
          KeyMove.RouterWithoutSourceMoveTests KeyMove.StateRebuildTests KeyMoveHostTests \
          KeyMove.InstanceMoveEndToEndTests KeyMove.InstanceMoveEvidenceRedisTests KeyMove.InstanceMoveFactoryCacheEndToEndTests \
-         KeyMove.InstanceMoveFillLoadTests KeyMove.InstanceMoveRouterRedisTests KeyMove.InstanceMoveSuffixKeyTests KeyMove.InstanceMoveSweepTests \
+         KeyMove.InstanceMoveFillLoadTests KeyMove.InstanceMoveLostReplicaTests KeyMove.InstanceMoveRouterRedisTests KeyMove.InstanceMoveSuffixKeyTests KeyMove.InstanceMoveSweepTests \
          KeyMove.InstanceStateRebuildTests KeyMove.InstanceWholeMoveTests KeyMove.SimpleInstanceMoveTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.$c")
 done
