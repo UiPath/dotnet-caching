@@ -120,7 +120,7 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
         var (forking, landing) = reverse ? (RecordSide.Dst, RecordSide.Src) : (RecordSide.Src, RecordSide.Dst);
         var length = await ForkingCopyAsync(rig, reverse, copy switch { "size" => InstancePromotionOptions.DefaultMaxHashFields + 1, "hold" => 2, _ => 0 });
         var copying = await rig.UseAsync(KeyMoveStates.Copying, reverse);
-        rig.Runtime.Current = copying with { HoldOp = copy == "size" ? "" : "reconcile" };
+        rig.Runtime.Current = copying with { HoldOp = copy == "size" ? "" : StateRecovery.QuarantineHold };
         var outcome = copy != "none" ? WriteOutcome.NotSent : WriteOutcome.Committed;
 
         (await rig.HashClient.SetAsync(Key, Fields(("c", "3")), Merge, Ct)).Outcome.Should().Be(outcome);

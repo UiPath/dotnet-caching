@@ -190,6 +190,29 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         await KeptAsync(kit, logical, "m1");
     }
 
+    [Theory]
+    [InlineData(false, StateFields.HoldOp, "operator", true)]
+    [InlineData(true, StateFields.HoldOp, "operator", false)]
+    [InlineData(true, StateFields.HoldOp, RouterMoveClaim.ConflictReason, true)]
+    [InlineData(true, StateFields.HoldOp, StateRecovery.QuarantineHold, true)]
+    [InlineData(true, StateFields.HoldAuto, "failure:src:failover", true)]
+    public async Task Only_the_way_back_cleans_a_marker_under_an_operators_hold(bool reverse, string field, string hold, bool stops)
+    {
+        await using var kit = await OpenAsync(reverse);
+        var (marking, other) = reverse ? (RecordSide.Src, RecordSide.Dst) : (RecordSide.Dst, RecordSide.Src);
+        var logical = kit.LibraryPrefix + "c1:held";
+        await MarkAsync(kit, marking, other, logical, "m1");
+        await kit.RawDst.HashSetAsync(kit.StateKey, field, hold);
+        var sweeper = Sweeper(kit, _ => kit.ReadStateAsync());
+
+        await PassAsync(sweeper);
+        kit.Time.Advance(OrphanAfter);
+        await PassAsync(sweeper);
+
+        (await Raw(kit, marking).KeyExistsAsync(Marker(kit, marking, logical))).Should().Be(stops);
+        (await Raw(kit, other).KeyExistsAsync(Records(kit, other, logical).Effect.Data)).Should().Be(stops);
+    }
+
     [Fact]
     public async Task A_pass_scans_every_primary_of_the_marking_side_once_with_one_pattern()
     {

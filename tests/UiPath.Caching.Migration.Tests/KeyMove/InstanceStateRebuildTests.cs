@@ -72,7 +72,6 @@ public sealed class InstanceStateRebuildTests(TwoServerFixture fixture)
         (await RebuildAsync(fleet, 0)).Should().Be(KeyMoveRebuildResult.Rebuilt, fleet.Diagnostics());
 
         await RebuiltAsync(fleet, lost);
-        (await fleet.Operations.ResumeAsync(Group, Ct)).Resumed.Should().BeTrue();
         await fleet.AdvanceAsync(KeyMoveStates.Off, "none", steps: 60);
         (await fleet.Cache(1).GetAsync("items:kept", Ct)).Should().Be(new Item("v1"));
     }

@@ -7,7 +7,7 @@ internal sealed partial class MoveScripts
     internal const long ExitPublicationRefused = -13;
 
     // The two exit arguments come last and are removed, so the gate and the mutation that follow see the usual arguments.
-    private const string ExitPublicationCheck = $$"""
+    private const string ExitPublicationCheck = InstanceHold.OperatorHoldStops + $$"""
         -- exit publication
         if #KEYS > 2 then
           local fenced, source_ep = ARGV[#ARGV - 1], ARGV[#ARGV]
@@ -18,7 +18,7 @@ internal sealed partial class MoveScripts
             local from = (ARGV[6] == '{{KeyMoveStates.Done}}' and 'fwd') or (ARGV[6] == '{{KeyMoveStates.Off}}' and 'rev') or ''
             local ep = tonumber(ARGV[3])
             local holds = redis.call('HMGET', KEYS[1], '{{StateFields.HoldOp}}', '{{StateFields.HoldAuto}}')
-            if (holds[1] and holds[1] ~= '') or (holds[2] and holds[2] ~= '') then return -13 end
+            if operator_hold_stops(holds[1], from == 'rev') or (holds[2] and holds[2] ~= '') then return -13 end
             if state[1] ~= '{{KeyMoveStates.Copied}}' or state[2] ~= from or state[6] ~= '1' or state[5] ~= ARGV[4] or
               tonumber(state[4]) ~= ep or tonumber(ARGV[9]) ~= ep + 1 or ctl[1] ~= ARGV[4] or tonumber(ctl[2]) ~= ep or
               ctl[3] ~= '1' or tonumber(ctl[4]) ~= ep + 1 or ctl[5] ~= fenced or tonumber(source_ep) ~= ep then return -13 end

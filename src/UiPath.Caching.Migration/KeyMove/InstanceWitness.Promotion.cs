@@ -117,7 +117,7 @@ internal sealed partial class InstanceWitness
         return bytes;
     }
 
-    private static bool IsHeld(StateRecord state) => state.HoldOp.Length != 0 || state.HoldAuto.Length != 0;
+    private static bool IsHeld(StateRecord state) => InstanceHold.Stops(state);
 
     private static string PromotionToken(string id) => WitnessTokenPrefix(id) + MoveScripts.NewNonce();
 
@@ -168,7 +168,7 @@ internal sealed partial class InstanceWitness
         if (!retires)
         {
             var existsTask = scripts(unit.Target).ExistsAsync(target.Key.Effect.Data);
-            var heldTask = HeldAsync(unit.Group, cancellationToken);
+            var heldTask = HeldAsync(unit.Group, cancellationToken, unit.Reverse);
             await Task.WhenAll(existsTask.WaitAsync(cancellationToken), heldTask).ConfigureAwait(false);
             if (!await existsTask.ConfigureAwait(false))
             {
@@ -180,7 +180,7 @@ internal sealed partial class InstanceWitness
                 return InstancePromotionOutcome.Held;
             }
         }
-        else if (await HeldAsync(unit.Group, cancellationToken).ConfigureAwait(false))
+        else if (await HeldAsync(unit.Group, cancellationToken, unit.Reverse).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.Held;
         }
@@ -442,7 +442,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.MarkerKept;
         }
 
-        if (await HeldAsync(group, cancellationToken).ConfigureAwait(false))
+        if (await HeldAsync(group, cancellationToken, reverse).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.Held;
         }
@@ -478,8 +478,8 @@ internal sealed partial class InstanceWitness
         tokens.Sample.Key.Tokens.Contains(marker);
 
     // A hold placed after this read and before the delete is not seen: the model gates only the start of a unit, and this read narrows the window.
-    private Task<bool> HeldAsync(string group, CancellationToken cancellationToken) =>
-        scripts(RecordSide.Dst).StateHeldAsync(placement.State(group).Key).WaitAsync(cancellationToken);
+    private Task<bool> HeldAsync(string group, CancellationToken cancellationToken, bool reverse = false) =>
+        scripts(RecordSide.Dst).StateHeldAsync(placement.State(group).Key, reverse).WaitAsync(cancellationToken);
 
     // The key a marker cleanup works on; a hash compares by its digest.
     private readonly record struct MarkerUnit(string Group, string Logical, string Id, bool Reverse, int HashFields);

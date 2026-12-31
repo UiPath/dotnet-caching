@@ -268,11 +268,11 @@ internal sealed partial class MoveScripts
         static RedisValue[][] Sets(RedisResult[] parts) => [.. parts.Skip(6).Select(static part => (RedisValue[]?)part ?? [])];
     }
 
-    /// <summary>Whether the state record of the group is held for reconciliation, by an operator or by the library.</summary>
-    internal async Task<bool> StateHeldAsync(RedisKey state)
+    /// <summary>Whether a hold in the state record of the group stops its instance move in the direction.</summary>
+    internal async Task<bool> StateHeldAsync(RedisKey state, bool reverse)
     {
         var holds = await _db.HashGetAsync(state, [StateFields.HoldOp, StateFields.HoldAuto], Master).ConfigureAwait(false);
-        return holds.Any(static hold => !hold.IsNullOrEmpty);
+        return InstanceHold.Stops(holds[0].ToString(), holds[1].ToString(), reverse);
     }
 
     /// <summary>PUB of an instance move: publishes under the control identity, the captured fence and the witness the source VCHK compared, replaces the fence and records a persistent token. The value expires at <c>tcap + life</c>, on this server's clock alone.</summary>

@@ -64,7 +64,7 @@ internal sealed partial class InstanceTransitionSequence
             return refused;
         }
 
-        if (IsHeld(stored))
+        if (InstanceHold.Stops(stored))
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: ExitHeld);
         }
@@ -100,8 +100,6 @@ internal sealed partial class InstanceTransitionSequence
     private static string CallFailed(string what, Exception ex) => $"{what} ({ex.GetType().Name})";
 
     private static bool IsSameDurable(StateRecord stored, StateRecord copied) => stored.Durable && stored.Id == copied.Id && stored.Ep == copied.Ep;
-
-    private static bool IsHeld(StateRecord stored) => stored.Field(StateFields.HoldOp).Length > 0 || stored.Field(StateFields.HoldAuto).Length > 0;
 
     // A reverse exit keeps the source, so the destination keys are swept after Off.
     private static (string, string)[] DestinationSweep(RecordSide kept, string id) => kept == RecordSide.Src ? [(StateFields.DestinationSweepPending, id)] : [];

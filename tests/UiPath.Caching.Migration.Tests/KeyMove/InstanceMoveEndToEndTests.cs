@@ -25,6 +25,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
     private const string NoState = "no state";
     private const string OtherCacheName = "other";
+    private const string OperatorHold = "operator pause";
 
     // Longer than a catch-up reuses a state read, shorter than the ack interval.
     private static readonly TimeSpan BeforeAckTick = new StageDriverOptions().AckInterval / 2;
@@ -572,6 +573,52 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         // The destination is empty again, so a new move starts.
         await fleet.SetFlagAsync(Copying);
         await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        await load.StageAsync("started again at " + KeyMoveStates.Preparing);
+        history.Violations.Should().BeEmpty();
+    }
+
+    // The way back runs to Off under an operator's hold and leaves it in place, so only the next start waits.
+    [Theory]
+    [InlineData(KeyMoveStates.Copying)]
+    [InlineData(KeyMoveStates.Copied)]
+    public async Task The_way_back_ends_while_an_operator_holds_the_group_and_the_next_start_waits(string from)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        var history = new InstanceMoveHistory();
+        var load = new Load(fleet, history);
+        await load.StageAsync(KeyMoveStates.Off);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward.TakeWhile(step => step.Stage != from).Append(Forward.Single(step => step.Stage == from)))
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+            await load.StageAsync(stage);
+        }
+
+        (await fleet.Operations.HoldAsync(InstanceMoveFleet.Group, OperatorHold, Ct)).Should().BeTrue();
+        await fleet.SetFlagAsync(InstanceMoveFleet.Off);
+        for (var step = 0; step < 10 && (await fleet.StateAsync()).Direction != MoverPasses.Reverse; step++)
+        {
+            await StepsAsync(fleet, 1);
+        }
+
+        await fleet.AdvanceAsync(KeyMoveStates.Copying, MoverPasses.Reverse);
+        await load.StageAsync("back at " + KeyMoveStates.Copying);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied, MoverPasses.Reverse);
+        await load.StageAsync("back at " + KeyMoveStates.Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse);
+        await load.StageAsync("back at " + KeyMoveStates.Off);
+        (await fleet.DestinationDataKeysAsync()).Should().BeEmpty("the way back moved every data key off the destination");
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await StepsAsync(fleet, 10);
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off, "the next start waits for the operator");
+        (await fleet.Operations.GetStatusAsync(InstanceMoveFleet.Group, Ct))!.OperatorHold.Should().Be(OperatorHold);
+
+        (await fleet.Operations.ReleaseHoldAsync(InstanceMoveFleet.Group, Ct)).Resumed.Should().BeTrue();
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
         await load.StageAsync("started again at " + KeyMoveStates.Preparing);
         history.Violations.Should().BeEmpty();

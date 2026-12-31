@@ -142,7 +142,7 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Stopped(StateStop);
         }
 
-        if (state.HoldOp.Length != 0 || state.HoldAuto.Length != 0)
+        if (InstanceHold.Stops(state))
         {
             return InstanceMoverStep.Waiting(HeldWait);
         }
@@ -246,7 +246,7 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Moving;
         }
 
-        if (now.HoldOp.Length != 0 || now.HoldAuto.Length != 0)
+        if (InstanceHold.Stops(now))
         {
             return InstanceMoverStep.Waiting(HeldWait);
         }
