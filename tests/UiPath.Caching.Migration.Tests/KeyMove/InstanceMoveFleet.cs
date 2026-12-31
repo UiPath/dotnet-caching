@@ -170,6 +170,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Assert.Fail($"Timed out until {what}: {last?.Message}");
     }
 
+    /// <summary>Turns the append-only file of a server that has one off or on. While it is off, the server keeps through <see cref="LoseUnsavedWritesAsync"/> what it had before, and it starts again with the file on.</summary>
+    public static async Task AppendOnlyAsync(string endpoint, bool on)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ConfigSetAsync("appendonly", on ? "yes" : "no");
+    }
+
     /// <summary>How many WAIT commands the server has run.</summary>
     public static async Task<long> WaitCallsAsync(string endpoint)
     {
@@ -640,6 +647,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         for (var i = 0; i < steps && stuck is null; i++)
         {
             Clock.Advance(_options.StepPause ?? StepPause);
+            await DrainWhileCopyingAsync(await StateAsync());
             Clock.BeforeNextRead(Look);
             Leading.Value = true;
             try
@@ -783,12 +791,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             var pause = _options.StepPause ?? StepPause;
             Clock.Advance(state.Durable ? pause : _options.PendingPause ?? pause);
-            // A pass stands for the drain only once every node acknowledged the state, which the driver records.
-            if (state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id)
-            {
-                await StepMoverAsync(InstanceMoverStepKind.Drained);
-            }
-
+            await DrainWhileCopyingAsync(state);
             await StepAsync();
             state = await StateAsync();
         }
@@ -1277,6 +1280,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             _stepTimers.Writer.TryWrite(due);
         }
     }
+
+    // A pass stands for the drain only once every node acknowledged the state, which the driver records.
+    private Task DrainWhileCopyingAsync(StateRecord state) =>
+        state is { Durable: true, State: KeyMoveStates.Copying } && state.AllAck == state.Id ? StepMoverAsync(InstanceMoverStepKind.Drained) : Task.CompletedTask;
 
     private async Task ReadFlagsAsync()
     {

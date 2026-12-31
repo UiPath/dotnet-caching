@@ -9,11 +9,12 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceWholeMoveMarkTests() : InstanceWholeMoveTests(TwoServerFixture.ByMark())
 {
-    private const int StepsAfterReplica = 60;
+    private const int StepsWithoutReplica = 60;
+    private const int RoundsAfterReplica = 3;
     private const int Keys = 4;
 
-    // Nine minutes. The hold lasts five of them and the move tries again after it; each try waits in real time for a replica, so the rest is one step.
-    private static readonly TimeSpan[] WithoutReplica = [.. Enumerable.Repeat(TimeSpan.FromSeconds(10), 33), TimeSpan.FromSeconds(210)];
+    // Ten seconds each. The hold lasts five minutes.
+    private const int RoundsWithoutReplica = 33;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -26,7 +27,7 @@ public sealed class InstanceWholeMoveMarkTests() : InstanceWholeMoveTests(TwoSer
     [InlineData(false, KeyMoveStates.Copying)]
     [InlineData(true, KeyMoveStates.Copied)]
     [InlineData(false, KeyMoveStates.Copied)]
-    public async Task A_failover_that_loses_writes_and_leaves_no_replica_holds_the_move_as_one_failure_and_it_goes_on_once_a_replica_answers(bool source, string stage)
+    public async Task A_failover_that_loses_writes_and_leaves_no_replica_holds_the_move_as_one_failure_and_it_goes_on_with_the_primary_only(bool source, string stage)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas != "0", "Only a server with a replica can lose one.");
         var settings = new Dictionary<string, string> { ["KeyMove:Pause:FailureLimit"] = "2" };
@@ -42,7 +43,6 @@ public sealed class InstanceWholeMoveMarkTests() : InstanceWholeMoveTests(TwoSer
             await fleet.AdvanceAsync(next);
         }
 
-        var before = await fleet.StateAsync();
         await WriteKeysAsync(fleet, keys, "saved");
         var endpoint = source ? TwoServerFixture.Src! : TwoServerFixture.Dst!;
         var replica = await InstanceMoveFleet.ReplicaOfAsync(endpoint);
@@ -70,24 +70,27 @@ public sealed class InstanceWholeMoveMarkTests() : InstanceWholeMoveTests(TwoSer
                 await InstanceMoveFleet.FailOverToAsync(endpoint, replica);
                 await fleet.ReconnectAsync();
                 await fleet.SetFlagAsync(targetFlag);
-                foreach (var pause in WithoutReplica)
-                {
-                    await ReadLostAsync(fleet, keys, $"after {holds.Count} steps", wrong);
-                    fleet.Clock.Advance(pause);
-                    await fleet.StepAsync();
-                    holds.Add((await fleet.StateAsync()).HoldAuto);
-                }
-
-                var held = await fleet.StateAsync();
-                (held.Id == before.Id || !held.Durable).Should().BeTrue("no stage is durable without a replica: " + fleet.Diagnostics());
+                await RoundsAsync(RoundsWithoutReplica);
+                await fleet.AdvanceAsync(target, steps: StepsWithoutReplica);
+                (await fleet.ReplicaModeAsync(source ? RecordSide.Src : RecordSide.Dst)).Should().Be("unconfirmed");
             }
             finally
             {
                 await attach();
             }
 
-            await fleet.AdvanceAsync(target, steps: StepsAfterReplica);
+            await RoundsAsync(RoundsAfterReplica);
             await ReadLostAsync(fleet, keys, "after the replica is back", wrong);
+        }
+
+        async Task RoundsAsync(int rounds)
+        {
+            for (var round = 0; round < rounds; round++)
+            {
+                await ReadLostAsync(fleet, keys, $"after {holds.Count} steps", wrong);
+                await StepsAsync(fleet, 1);
+                holds.Add((await fleet.StateAsync()).HoldAuto);
+            }
         }
     }
 }

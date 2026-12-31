@@ -227,6 +227,44 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         load.Failed.Should().BeEmpty("a write that meets a stage change waits for the state, but these did not: {0}{1}{2}", reasons, Environment.NewLine, fleet.Diagnostics());
     }
 
+    // The stage was already pending when the replica went, so every node waits with its writes until the leader goes on with the primary only.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task No_write_answers_false_when_a_replica_goes_after_the_check_of_a_stage(bool source)
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas != "0", "Only a server with a replica can lose it.");
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { HashCache = true, PendingPause = PendingPause });
+        await using var time = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst! + InstanceMoveFleet.PatientClock);
+        await using var load = new WriteLoad(fleet, time.GetDatabase());
+        Func<Task>? attach = null;
+        try
+        {
+            await fleet.WithRunningClockAsync(load.WhileAsync(async () =>
+            {
+                await ForwardAsync(fleet, last: 3);
+                await fleet.SetFlagAsync(4);
+                await fleet.CutCommitAsync(
+                    KeyMoveStates.Copied,
+                    () => attach = InstanceMoveFleet.DetachReplicaAsync(source ? TwoServerFixture.Src! : TwoServerFixture.Dst!).GetAwaiter().GetResult(),
+                    PendingSteps,
+                    InstanceMoveFleet.CommitCut.Pending);
+                await fleet.AdvanceAsync(KeyMoveStates.Copied, steps: PendingSteps);
+                await fleet.SetFlagAsync(Done);
+                await fleet.AdvanceAsync(KeyMoveStates.Done, steps: PendingSteps);
+            }));
+        }
+        finally
+        {
+            await (attach?.Invoke() ?? Task.CompletedTask);
+        }
+
+        output.WriteLine($"{load.Calls} calls, {load.Failed.Count} answered false, the longest call {load.Longest.Time.TotalMilliseconds:F0} ms, a {load.Longest.Name}");
+        load.Failed.Should().BeEmpty(fleet.Diagnostics());
+        (await fleet.ReplicaModeAsync(source ? RecordSide.Src : RecordSide.Dst)).Should().Be("unconfirmed");
+        fleet.Alerts.Should().ContainSingle(alert => alert.Code == "replica_unconfirmed", fleet.Diagnostics());
+    }
+
     private static async Task ForwardAsync(InstanceMoveFleet fleet, int last)
     {
         await fleet.SetFlagAsync(InstanceMoveEndToEndTests.Forward[0].Flag);

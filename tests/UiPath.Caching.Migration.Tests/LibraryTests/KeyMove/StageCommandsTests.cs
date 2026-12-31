@@ -398,6 +398,43 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         state.Field(StateFields.ColdStart).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("S1", "fwd", true, false, 59, false)]
+    [InlineData("S1", "fwd", true, false, 60, true)]
+    [InlineData("S1", "fwd", false, false, 4, false)]
+    [InlineData("S1", "fwd", false, false, 5, true)]
+    [InlineData("S2", "fwd", true, false, 5, false)]
+    [InlineData("S2", "fwd", true, true, 5, true)]
+    [InlineData("S1", "rev", true, false, 5, false)]
+    [InlineData("S1", "rev", true, true, 5, true)]
+    [InlineData("S3", "fwd", true, true, 5, false)]
+    public async Task The_leader_lowers_a_side_after_a_minute_or_after_five_seconds_while_writes_are_closed(string stage, string direction, bool durable, bool noOrigin, int seconds, bool lowered)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c", noOrigin: noOrigin, acceptRefill: noOrigin));
+        await run.Kit.Db.HashSetAsync(run.Kit.StateKey, [new(StateFields.State, stage), new(StateFields.Direction, direction), new(StateFields.Durable, durable ? "1" : "0")]);
+
+        (await run.GoOnAsync(TimeSpan.FromSeconds(seconds))).Should().Be(lowered);
+
+        (await run.ModeAsync()).Should().Be(lowered ? "unconfirmed" : "confirmed");
+        (await run.ModeAsync(RecordSide.Src)).Should().Be("confirmed");
+        run.Alerts.Select(alert => alert.Code).Should().Equal(lowered ? ["replica_unconfirmed"] : []);
+    }
+
+    [Theory]
+    [InlineData("durable")]
+    [InlineData("at_most_once")]
+    [InlineData("no_origin")]
+    [InlineData("not_leader")]
+    public async Task The_leader_leaves_a_side_that_the_command_would_refuse_and_tells_nothing_more(string why)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("c", atMostOnce: why == "at_most_once", noOrigin: why == "no_origin", durable: why == "durable"));
+
+        (await run.GoOnAsync(TimeSpan.FromHours(1), leads: why != "not_leader")).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().BeEmpty("the wait itself is told");
+    }
+
     [Fact]
     public async Task Hold_sets_the_operator_class_and_Resume_clears_both_classes()
     {
@@ -518,7 +555,25 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
         public async Task SetMarkerAsync() => await Kit.Db.HashSetAsync(Kit.StateKey, StateFields.CommitBegun, (await Kit.Store.ReadAsync(Group, CancellationToken.None))!.Id);
 
-        public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice")
+        public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice") =>
+            Commands().AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
+
+        public Task<bool> GoOnAsync(TimeSpan unanswered, bool leads = true) =>
+            Commands().GoOnWithPrimaryOnlyAsync(RecordSide.Dst, unanswered, _ => leads, CancellationToken.None);
+
+        public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
+
+        public Task<bool> PlantModeAsync(string mode, RecordSide side = RecordSide.Dst) => Kit.Db.StringSetAsync(ModeKey(side), mode);
+
+        public async Task<string?> ModeAsync(RecordSide side = RecordSide.Dst) => await Kit.Db.StringGetAsync(ModeKey(side));
+
+        public async ValueTask DisposeAsync()
+        {
+            await Kit.Db.KeyDeleteAsync([ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
+            await Kit.DisposeAsync();
+        }
+
+        private StageCommands Commands()
         {
             string[] groups = OtherGroup is null ? [Group] : [OtherGroup, Group];
 
@@ -532,20 +587,7 @@ public class StageCommandsTests(RedisContainerFixture fixture)
 
             var parts = new ReplicaCommandParts(
                 new RedisReplicaModes(Kit.Db, Kit.Names, _app, Kit.Scripts), ReadClaimAsync, groups, registered, Alerts.Add);
-            var commands = new StageCommands(Kit.Store, HookedScripts(), Kit.Names, replicas: parts);
-            return commands.AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
-        }
-
-        public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
-
-        public Task<bool> PlantModeAsync(string mode, RecordSide side = RecordSide.Dst) => Kit.Db.StringSetAsync(ModeKey(side), mode);
-
-        public async Task<string?> ModeAsync(RecordSide side = RecordSide.Dst) => await Kit.Db.StringGetAsync(ModeKey(side));
-
-        public async ValueTask DisposeAsync()
-        {
-            await Kit.Db.KeyDeleteAsync([ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
-            await Kit.DisposeAsync();
+            return new StageCommands(Kit.Store, HookedScripts(), Kit.Names, replicas: parts);
         }
 
         private MoveScripts HookedScripts()

@@ -18,8 +18,7 @@ internal sealed partial class InstanceTransitionSequence(
     IReadOnlyList<GroupRegistration>? registrations = null,
     Func<string, CancellationToken, Task<long?>>? readFencedEpochFloor = null,
     Func<string, LeaderLease?>? nodeLease = null,
-    GroupGate? groups = null,
-    ReplicaRules? replicas = null) : ITransitionSequence, IStagedExitSequence
+    GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
 {
     internal const string ForceInitRefusedAlert = "force_init_refused";
     internal const string EnableRefusedAlert = "enable_refused";

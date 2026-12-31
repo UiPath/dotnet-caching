@@ -299,9 +299,8 @@ public sealed partial class InstanceExitPublicationTests
         (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
         (await witness.ReleaseExitSettleAsync(kit.Group, ExitSettleRecord.Of((await kit.ReadStateAsync())!)!, lease.Fence!)).Should().Be(MoveScripts.Written);
-        // One replica more than the destination has, on either pair.
-        var options = kit.Options with { ExpectedReplicasPerMaster = int.Parse(TwoServerFixture.Replicas, CultureInfo.InvariantCulture) + 1 };
-        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, null, replicas: TwoServerKit.UnconfirmedModes());
+        await using var conns = kit.WithLostDstPrimary();
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time, null);
 
         var result = await sequence.ResumeAsync(kit.Group, lease, Ct);
 

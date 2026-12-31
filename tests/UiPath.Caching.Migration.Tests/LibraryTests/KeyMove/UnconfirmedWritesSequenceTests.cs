@@ -3,7 +3,7 @@ using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.StageDriverRepl
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-/// <summary>A move held because a confirmed side stopped answering, and the two ways out of it.</summary>
+/// <summary>A move held because a confirmed side stopped answering, and the ways out of it.</summary>
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
 public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
@@ -20,6 +20,47 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
         (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
         InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle().Which.Detail.Should().StartWith("dst: operator alice ");
+    }
+
+    [Theory]
+    [InlineData("Src")]
+    [InlineData("Dst")]
+    public async Task The_leader_lets_a_held_move_go_on_with_the_primary_only(string lost)
+    {
+        await using var run = await RunAsync(fixture);
+        var side = Enum.Parse<RecordSide>(lost);
+        await HoldAsync(run, side);
+        run.ProbeAnswers.Clear();
+
+        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+
+        (await run.ModeAsync(side)).Should().Be("unconfirmed");
+        InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle().Which.Detail
+            .Should().StartWith($"{lost.ToLowerInvariant()}: no replica answered for ").And.EndWith("a failover can lose its last writes");
+        var waits = run.ControlWaits.Count(waited => waited == side);
+
+        await run.StepAsync();
+
+        run.ControlWaits.Count(waited => waited == side).Should().Be(waits, "a lowered side is not waited for");
+        InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task With_open_writes_the_side_is_lowered_after_a_longer_wait_and_an_answer_ends_it()
+    {
+        await using var run = await RunAsync(fixture);
+        await run.StartAsync();
+
+        // Each step takes 31 s. The replica answers again before the minute is over, and is lost once more.
+        foreach (var (answer, mode) in new[] { (0L, "confirmed"), (0L, "confirmed"), (1L, "confirmed"), (0L, "confirmed"), (0L, "confirmed"), (0L, "unconfirmed") })
+        {
+            run.Answers[RecordSide.Dst] = answer;
+            await run.StepAsync();
+            (await run.ModeAsync(RecordSide.Dst)).Should().Be(mode);
+        }
+
+        (await run.ModeAsync(RecordSide.Src)).Should().Be("confirmed");
+        InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle().Which.Detail.Should().StartWith("dst: no replica answered for 62 s");
     }
 
     [Theory]
@@ -83,13 +124,13 @@ public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
         (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
     }
 
-    // The start completes with both sides confirmed, the destination then stops answering right after the check before the next stage, and the nodes get ready for the next step, which makes it a transition.
-    private static async Task HoldAsync(Run run)
+    // The start completes with both sides confirmed, one side then stops answering right after the check before the next stage, and the nodes get ready for the next step, which makes it a transition.
+    private static async Task HoldAsync(Run run, RecordSide side = RecordSide.Dst)
     {
         await run.StartAsync();
         (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
-        run.ProbeAnswers[RecordSide.Dst] = _ => 1;
-        run.Answers[RecordSide.Dst] = 0;
+        run.ProbeAnswers[side] = _ => 1;
+        run.Answers[side] = 0;
         await run.ReadyForNextStepAsync();
 
         (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);

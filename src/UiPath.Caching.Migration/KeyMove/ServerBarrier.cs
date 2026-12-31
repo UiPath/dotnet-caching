@@ -63,6 +63,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>Told of each WAIT that no replica answered; a run goes on without one when it says so. Null keeps the rule of the run to its end.</summary>
+    public ReplicaAbsence? Absence { get; init; }
+
     /// <summary>The rule a run started now would follow.</summary>
     public Task<ReplicaRule> RuleAsync() => rule();
 
@@ -379,6 +382,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
         var attempt = 0;
         var waitFailed = true;
+        var began = clock.GetTimestamp();
         while (true)
         {
             var result = await AttemptAsync(read, writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false);
@@ -389,8 +393,19 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 {
                     Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
                 }
+                else if (outcome == BarrierOutcome.Confirmed)
+                {
+                    Absence?.Answered(began);
+                }
 
                 return outcome;
+            }
+
+            if (LastWaitFailed && read != ReplicaRule.Unconfirmed && Absence is { } absence && await absence.UnansweredAsync(began, CancellationToken.None).ConfigureAwait(false))
+            {
+                // Not one of the attempts: the write is sent once more, with no WAIT.
+                read = ReplicaRule.Unconfirmed;
+                continue;
             }
 
             if (attempt >= Retries)

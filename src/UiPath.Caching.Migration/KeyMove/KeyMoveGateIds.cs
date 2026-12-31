@@ -55,7 +55,6 @@ internal static class KeyMoveGateIds
     public const string DstUnreachable = "dst_unreachable";
     public const string DstPreflightTimeout = "dst_preflight_timeout";
     public const string DstNotMaster = "dst_not_master";
-    public const string DstReplicaUnhealthy = "dst_replica_unhealthy";
     public const string SrcUnreachable = "src_unreachable";
     public const string SrcProbeUnsupported = "src_probe_unsupported";
     public const string SrcAdmissionPending = "src_admission_pending";

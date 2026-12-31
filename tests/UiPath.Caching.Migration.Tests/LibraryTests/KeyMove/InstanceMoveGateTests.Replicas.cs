@@ -36,44 +36,34 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
-    [InlineData("copy", false, null, null, true, null)]
-    [InlineData("copy", false, null, null, false, "src:replica_unhealthy")]
-    [InlineData("copy", false, ReplicaMode.Confirmed, null, false, null)]
-    [InlineData("copy", false, ReplicaMode.Unconfirmed, null, true, "src:replica_unhealthy")]
-    [InlineData("copy", true, null, null, false, "dst:replica_unhealthy")]
-    [InlineData("close", false, null, null, true, null)]
-    [InlineData("close", false, null, null, false, "src:replica_unhealthy")]
-    [InlineData("close", false, ReplicaMode.Unconfirmed, null, true, "src:replica_unhealthy")]
-    [InlineData("close", true, null, null, false, "dst:replica_unhealthy")]
-    [InlineData("resume", false, null, null, true, null)]
-    [InlineData("resume", false, null, null, false, "src:replica_unhealthy")]
-    [InlineData("resume", false, ReplicaMode.Unconfirmed, null, true, "src:replica_unhealthy")]
-    [InlineData("resume", false, null, "Confirmed", false, null)]
-    [InlineData("resume", false, null, "Unconfirmed", true, "src:replica_unhealthy")]
+    [InlineData("copy", false, 1, 0)]
+    [InlineData("copy", true, 1, 0)]
+    [InlineData("copy", false, 2, 1)]
+    [InlineData("copy", false, 1, null)]
+    [InlineData("close", false, 1, 0)]
+    [InlineData("close", true, 2, 1)]
+    [InlineData("close", false, 0, 1)]
+    [InlineData("resume", false, 1, 0)]
+    [InlineData("resume", false, 2, 1)]
     [Trait("Category", "Integration")]
-    public async Task A_hidden_list_passes_by_the_approved_or_stored_mode_and_without_one_only_when_the_writes_wait(
-        string step, bool destination, object? stored, string? approved, bool probed, string? refusal)
+    public async Task Past_the_start_the_replica_count_stops_no_step(string step, bool destination, int expected, int? listed)
     {
         await using var fixture = new RedisContainerFixture();
         await fixture.InitializeAsync();
-        await using var replicas = await ReplicaSide.OpenAsync(fixture, 1, 0);
+        await using var replicas = await ReplicaSide.OpenAsync(fixture, expected, listed);
         var judged = destination ? RecordSide.Dst : RecordSide.Src;
         var modes = Substitute.For<IReplicaModes>();
-        modes.ReadAsync(judged, Arg.Any<CancellationToken>()).Returns((ReplicaMode?)stored);
-
-        // The other side answers the opposite, so a check that asks about it gets the row wrong.
-        var rules = new ReplicaRules(modes, side => side == judged ? probed : !probed);
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(ReplicaMode.Unconfirmed);
+        var rules = new ReplicaRules(modes, _ => false);
 
         var failures = step switch
         {
-            "copy" => await CopyAsync(replicas.Wire(Ready(), confirmed: true, judged) with { ReplicaModes = rules }),
+            "copy" => await CopyAsync(replicas.Wire(Ready(), confirmed: false, judged) with { ReplicaModes = rules }),
             "close" => await CloseAsync(replicas, rules, judged),
-            _ => await ResumeAsync(replicas, rules, approved),
+            _ => await ResumeAsync(replicas, rules),
         };
 
-        IEnumerable<string> wanted = refusal is null ? [] : [refusal];
-        failures.Where(failure => failure.Gate == KeyMoveGateIds.StartServerPreflight).Select(failure => failure.Reason)
-            .Should().Equal(wanted);
+        failures.Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartServerPreflight);
     }
 
     private static async Task<IReadOnlyList<GateFailure>> CloseAsync(ReplicaSide replicas, ReplicaRules rules, RecordSide judged)
@@ -90,9 +80,9 @@ public sealed partial class InstanceMoveGateTests
         return (await InstanceMoveGates.BeforeCloseAsync(input, options, target, Ct)).Failures;
     }
 
-    private static async Task<IReadOnlyList<GateFailure>> ResumeAsync(ReplicaSide replicas, ReplicaRules rules, string? approved)
+    private static async Task<IReadOnlyList<GateFailure>> ResumeAsync(ReplicaSide replicas, ReplicaRules rules)
     {
-        var (input, pending) = PendingStart(durable: false, approved is null ? null : $"{{id}}:{approved}:Confirmed", marker: false);
+        var (input, pending) = PendingStart(durable: false, "{id}:Unconfirmed:Confirmed", marker: false);
         input = replicas.Wire(input, confirmed: true) with { ReplicaModes = rules };
 
         return (await InstanceMoveGates.WithRecovery(new SequenceOptions(), input, PlannerKit.Defaults).RecheckInstanceGate!(Group, pending, Ct)).Failures;

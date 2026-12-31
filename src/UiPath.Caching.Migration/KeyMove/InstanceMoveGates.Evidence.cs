@@ -272,12 +272,6 @@ internal static partial class InstanceMoveGates
         return StoredModeAsync(input, side, cancellationToken);
     }
 
-    // The approved mode decides the replicas of a resumed start, and without one what the writes of this node wait for.
-    private static async ValueTask<bool> ResumedConfirmsAsync(InstanceMoveGateInput input, StateRecord pending, RecordSide side, CancellationToken cancellationToken) =>
-        pending.UncommittedApprovedModes is null
-            ? await WritesWaitAsync(input, side, cancellationToken).ConfigureAwait(false)
-            : await ApprovedModeAsync(input, pending, side, cancellationToken).ConfigureAwait(false) != ReplicaMode.Unconfirmed;
-
     private static async ValueTask<bool> WritesWaitAsync(InstanceMoveGateInput input, RecordSide side, CancellationToken cancellationToken) =>
         input.ReplicaModes is not { } rules || await rules.WaitsAsync(side, cancellationToken).ConfigureAwait(false);
 
@@ -388,9 +382,9 @@ internal static partial class InstanceMoveGates
         return reading.Generation is null ? InstanceDurabilityProbe.GenerationChanged : null;
     }
 
-    // Both sides at once, as the replica readings: a recheck reads them while the writes of the group wait.
+    // Both sides at once, as the replica readings: a recheck reads them while the writes of the group wait. Only a fresh start judges the replica counts, by whether each side confirms.
     private static async Task<(StartSideReading Src, StartSideReading Dst)> ReadStartSidesAsync(
-        InstanceMoveGateInput input, Func<CancellationToken, ValueTask<bool>> srcConfirms, Func<CancellationToken, ValueTask<bool>> dstConfirms, List<GateFailure> failures, CancellationToken cancellationToken)
+        InstanceMoveGateInput input, Func<ValueTask<bool>>? srcConfirms, Func<ValueTask<bool>>? dstConfirms, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         List<GateFailure> srcFailures = [];
         List<GateFailure> dstFailures = [];
@@ -403,7 +397,7 @@ internal static partial class InstanceMoveGates
     }
 
     private static async Task<StartSideReading> ReadStartSideAsync(
-        InstanceMoveGateSide side, RecordSide role, IReadOnlyList<InstanceMoveCacheRequirements> caches, Func<CancellationToken, ValueTask<bool>> confirms, List<GateFailure> failures, CancellationToken cancellationToken)
+        InstanceMoveGateSide side, RecordSide role, IReadOnlyList<InstanceMoveCacheRequirements> caches, Func<ValueTask<bool>>? confirms, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var preflight = await ReadPreflightAsync(side, role, confirms, failures, cancellationToken).ConfigureAwait(false);
         var proof = caches.Any(cache => cache.Durable) && side.ReadWaitProof is { } read

@@ -9,7 +9,6 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
 {
-    private const string Token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Alert = "replica_unconfirmed";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -44,23 +43,24 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData("unconfirmed", 1L, true)]
-    [InlineData(null, 1L, false)]
-    [InlineData(null, 0L, true)]
-    public async Task A_later_step_judges_a_hidden_list_of_the_destination_by_the_stored_mode_and_without_one_by_the_probe(string? stored, long answer, bool blocked)
+    [InlineData("unconfirmed", 1L, 1)]
+    [InlineData("confirmed", 1L, 2)]
+    [InlineData(null, 1L, 1)]
+    [InlineData(null, 0L, 1)]
+    public async Task A_later_step_goes_on_when_the_destination_lists_fewer_replicas_than_its_count(string? stored, long answer, int count)
     {
         Assert.SkipUnless(TwoServerFixture.Replicas == "0", "The destination must list no replica.");
-        await using var run = await RunAsync(fixture, new TwoServerKit.KitOptions(DstExpectedReplicas: 1));
+        await using var run = await RunAsync(fixture, new TwoServerKit.KitOptions(DstExpectedReplicas: count));
         run.Answers[RecordSide.Dst] = answer;
-        var listed = 1;
+        var listed = count;
         run.Kit.ReplicaRole = _ => FakeRoles.Master(Volatile.Read(ref listed));
         run.Destination.Probe = _ => new MasterProbe(Volatile.Read(ref listed), "noeviction");
-        run.Destination.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = 1 })], layout.Unsettled, layout.ReplicaEndpoints);
+        run.Destination.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = count })], layout.Unsettled, layout.ReplicaEndpoints);
         await run.StartAsync();
         (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
 
-        // The destination lists its replica at the start and hides it from the next step on.
-        Volatile.Write(ref listed, 0);
+        // The destination lists all its replicas at the start, and one fewer from the next step on.
+        Volatile.Write(ref listed, count - 1);
         if (stored is null)
         {
             await run.DeleteModeAsync(RecordSide.Dst);
@@ -73,7 +73,8 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         await run.ReadyForNextStepAsync();
         var outcome = await run.StepAsync(TimeSpan.FromMinutes(1));
 
-        (outcome!.Plan.Alerts?.Any(alert => alert.Code == "replica_unhealthy") ?? false).Should().Be(blocked, string.Join(';', outcome.Plan.Alerts ?? []));
+        outcome!.Plan.Kind.Should().Be(StepKind.Transit, string.Join(';', outcome.Plan.Alerts ?? []));
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be(stored ?? (answer > 0 ? "confirmed" : null));
     }
 
     // A replica that hangs stays in the list of its primary until the replication timeout.
@@ -99,7 +100,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
         var after = (await run.Kit.ReadStateAsync())!;
         (after.Identity, after.State, after.Durable).Should().Be((before.Identity, KeyMoveStates.Preparing, true));
         run.ControlWaits.Should().HaveCount(controlWaits, "no control write is sent");
-        (probe.Waits - waits).Should().Be(new InstanceDurabilityProbeOptions().Attempts, "the check gives up after a few short waits");
+        (probe.Waits - waits).Should().Be(3 * new InstanceDurabilityProbeOptions().Attempts, "the watch of the two passes of the step and the check of the stage each give up after a few short waits");
         InstanceNodeTests.Alerts(run.AlertList, "stage_pending").Select(alert => alert.Detail)
             .Should().Contain($"instance.replica_evidence:{hanging.ToLowerInvariant()}:no_replica_answers");
     }
@@ -311,254 +312,23 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_late_swap_that_raises_a_side_holds_the_start_until_the_flag_is_lowered()
+    public async Task A_late_swap_that_raises_a_side_with_no_replica_is_undone_by_the_leader()
     {
         await using var run = await RunAsync(fixture);
         run.Answers[RecordSide.Dst] = 0;
         run.AfterSwap = side => run.LateSwapAsync(side, ReplicaMode.Confirmed);
 
         await run.StartAsync();
-        await run.StepsAsync();
 
         run.LateSwaps.Should().Be(1);
         (await run.Kit.ReadStateAsync())!.Durable.Should().BeFalse("no replica of the side answers");
         (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
 
         run.AfterSwap = null;
-        run.LowerFlag();
         await run.StepsAsync();
 
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        (await run.ModeAsync(RecordSide.Dst)).Should().BeNull();
-
-        // A new start judges again.
-        await run.RaiseFlagAsync();
-        await run.StepAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed", string.Join(" | ", run.AlertList.Select(alert => alert.Code + " " + alert.Detail).Distinct()));
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
-    }
-
-    [Fact]
-    public async Task The_start_alerts_for_each_unconfirmed_side_once()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = 0;
-
-        await run.StartAsync();
-        await run.StepAsync();
-
-        InstanceNodeTests.Alerts(run.AlertList, Alert).Should().ContainSingle()
-            .Which.Detail.Should().Be("dst: no replica confirmed a write or the server refuses WAIT, a failover can lose the last writes of the move; to confirm, allow WAIT for the user before a new start");
-    }
-
-    [Fact]
-    public async Task A_start_with_a_cache_that_accepts_a_refill_alerts_once_and_moves()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Refill = true;
-        run.Answers[RecordSide.Dst] = 0;
-
-        await run.StartAsync();
-        await run.StepAsync();
-
-        InstanceNodeTests.Alerts(run.AlertList, "refill_accepted").Should().ContainSingle().Which.Detail.Should().Be("c1");
-        (await run.Kit.ReadStateAsync())!.State.Should().NotBe(KeyMoveStates.Off);
-    }
-
-    [Fact]
-    public async Task A_start_that_stops_at_the_claim_tells_of_no_accepted_refill()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Refill = true;
-        // The claim first writes its admission baseline, so a text there that is no baseline refuses it after its check passed.
-        await run.Kit.RawDst.StringSetAsync(run.Kit.Placement.Names(RecordSide.Dst).Baseline(TwoServerKit.App, "dst"), "not a baseline");
-
-        await run.StartAsync();
-        await run.StepAsync();
-
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        run.Refusals.Should().BeEmpty("the check before the claim passed");
-        InstanceNodeTests.Alerts(run.AlertList, "start_blocked").Should().Contain(alert => alert.Detail.StartsWith("start.claim_available:", StringComparison.Ordinal));
-        InstanceNodeTests.Alerts(run.AlertList, "refill_accepted").Should().BeEmpty();
-    }
-
-    [Theory]
-    [InlineData("pend")]
-    [InlineData("open")]
-    public async Task A_start_does_not_lower_a_confirmed_side_while_another_group_moves(string status)
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = 0;
-        await run.StoreAsync(RecordSide.Dst, "confirmed");
-        await run.Kit.RawDst.HashSetAsync(run.Kit.Placement.Claim(RecordSide.Dst).Key, "imd:other", $"{status}|{Token}|inst|");
-
-        await run.StartAsync();
-
-        run.Refusals.Should().ContainSingle().Which.Should().Contain("instance.replica_evidence:dst:was_confirmed");
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
-        run.Swaps.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task A_start_lowers_a_confirmed_side_when_no_other_group_moves()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = 0;
-        await run.StoreAsync(RecordSide.Dst, "confirmed");
-
-        await run.StartAsync();
-
+        (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
         (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
-    }
-
-    [Fact]
-    public async Task A_start_raises_an_unconfirmed_side_that_confirms_again()
-    {
-        await using var run = await RunAsync(fixture);
-        await run.StoreAsync(RecordSide.Dst, "unconfirmed");
-
-        await run.StartAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
-        InstanceNodeTests.Alerts(run.AlertList, Alert).Should().BeEmpty();
-    }
-
-    [Theory]
-    [InlineData("something else", 1L, "confirmed")]
-    [InlineData("something else", 0L, "unconfirmed")]
-    [InlineData("", 1L, "confirmed")]
-    public async Task A_stored_text_that_is_no_mode_is_replaced_by_the_start(string text, long answer, string mode)
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = answer;
-        await run.StoreAsync(RecordSide.Dst, text);
-
-        await run.StartAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be(mode);
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
-    }
-
-    [Theory]
-    [InlineData(false, "changed")]
-    [InlineData(true, "RedisTimeoutException")]
-    public async Task A_mode_that_could_not_be_stored_stops_the_step(bool fails, string error)
-    {
-        await using var run = await RunAsync(fixture);
-        run.RefuseSwaps = !fails;
-        run.FailSwaps = fails;
-
-        await run.StartAsync();
-
-        var reason = "instance.replica_evidence:src:not_stored:" + error;
-        run.Blocks.Should().Equal(reason);
-        var state = (await run.Kit.ReadStateAsync())!;
-        state.State.Should().Be(KeyMoveStates.Off);
-        state.Field(StateFields.Blocked).Should().Be("start_blocked:" + reason);
-        (await run.AllowedKeysStoredAsync()).Should().BeFalse();
-        (await run.Kit.RawDst.HashExistsAsync(run.Kit.Placement.Claim(RecordSide.Dst).Key, "imd:" + run.Kit.Group)).Should().BeFalse("the start gave back its pend");
-
-        run.RefuseSwaps = run.FailSwaps = false;
-        await run.StepAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Preparing);
-    }
-
-    [Fact]
-    public async Task A_mode_that_changed_after_the_gate_read_it_is_not_overwritten()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = 0;
-        var reads = 0;
-        string? changed = null;
-        run.AfterGateRead = async side =>
-        {
-            // Another leader stores the other mode behind the gate's read.
-            if (side == RecordSide.Dst && ++reads == 1)
-            {
-                changed = await run.ModeAsync(side) == "confirmed" ? "unconfirmed" : "confirmed";
-                await run.StoreAsync(side, changed);
-            }
-        };
-
-        await run.StartAsync();
-
-        changed.Should().NotBeNull();
-        run.RefusedSwaps.Should().Equal([(RecordSide.Dst, changed)]);
-        run.Blocks.Should().Equal("instance.replica_evidence:dst:not_stored:changed");
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        (await run.AllowedKeysStoredAsync()).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task A_leader_that_lost_its_lease_after_the_gate_stores_no_mode()
-    {
-        await using var run = await RunAsync(fixture);
-        run.Answers[RecordSide.Dst] = 0;
-
-        // A first start that stops at the store, so the node exists before the step that loses its lease.
-        run.RefuseSwaps = true;
-        await run.StartAsync();
-        run.RefuseSwaps = false;
-        var reads = 0;
-        run.AfterGateRead = async side =>
-        {
-            if (side == RecordSide.Dst && ++reads == 1)
-            {
-                await run.ReleaseLeaseAsync();
-            }
-        };
-
-        await run.StepAsync();
-
-        reads.Should().BePositive();
-        run.Refusals.Should().BeEmpty("the gate accepted before the lease was gone");
-        run.Swaps.Should().BeEmpty();
-        (await run.ModeAsync(RecordSide.Dst)).Should().BeNull();
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        (await run.AllowedKeysStoredAsync()).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task A_leader_that_loses_its_lease_between_the_two_modes_stores_no_more()
-    {
-        await using var run = await RunAsync(fixture);
-
-        // A first start that stops at the store, so the node exists before the step that loses its lease.
-        run.RefuseSwaps = true;
-        await run.StartAsync();
-        run.RefuseSwaps = false;
-        var controlWaits = 0;
-        run.AfterSwap = async side =>
-        {
-            if (side == RecordSide.Src)
-            {
-                await run.ReleaseLeaseAsync();
-                controlWaits = run.ControlWaits.Count;
-            }
-        };
-
-        await run.StepAsync();
-
-        (await run.ModeAsync(RecordSide.Src)).Should().Be("confirmed");
-        (await run.ModeAsync(RecordSide.Dst)).Should().BeNull();
-        run.ControlWaits.Should().HaveCount(controlWaits, "no control write goes out after the lease is gone");
-        (await run.Kit.ReadStateAsync())!.State.Should().Be(KeyMoveStates.Off);
-        (await run.AllowedKeysStoredAsync()).Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task One_unanswered_wait_at_the_start_leaves_the_side_confirmed()
-    {
-        await using var run = await RunAsync(fixture);
-        run.ProbeAnswers[RecordSide.Dst] = number => number == 1 ? 0 : 1;
-
-        await run.StartAsync();
-
-        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
-        run.Destination.Waits.Should().BeGreaterThan(1);
     }
 
     [Fact]
