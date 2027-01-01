@@ -954,7 +954,7 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         using var subscription = Sut.Subscribe(_observer);
         joined.SetResult();
         await successfulRead.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
-        await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(_redisStreamsTopicOptions.PollInterval));
+        await _clock.WhenTimerAsync(() => _clock.HasTimerDueBetween(_redisStreamsTopicOptions.PollInterval * 0.8, _redisStreamsTopicOptions.PollInterval));
         _clock.Advance(_redisStreamsTopicOptions.PollInterval);
         await thirdRead.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
 

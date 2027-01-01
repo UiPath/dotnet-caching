@@ -33,7 +33,7 @@ public class RedisStreamsTopicOptions
 
     public string FieldName { get; set; } = "event";
 
-    /// <summary>Poll cadence, 250 ms unless set; setting it, even to 250 ms, also makes it the cadence while the doorbell is live unless <see cref="NotifiedPollInterval"/> is set.</summary>
+    /// <summary>Poll cadence, 250 ms unless set; setting it, even to 250 ms, also makes it the cadence while the doorbell is live unless <see cref="NotifiedPollInterval"/> is set. Every poll wait, also the longer ones while the doorbell is live, lasts a random 80 to 100% of its interval, so that the readers of many nodes do not all read at once.</summary>
     public TimeSpan PollInterval
     {
         get => _pollInterval ?? DefaultPollInterval;

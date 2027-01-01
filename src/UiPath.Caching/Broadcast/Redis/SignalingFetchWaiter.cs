@@ -6,7 +6,8 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     private const int MissesToShorten = 2;
     // Notified intervals without an unannounced entry before a delivering doorbell lengthens the waits again.
     private const int QuietIntervalsToRecover = 12;
-    // The random part of a hold. A burst of reads spreads over a second within a few reads, for about a tenth more of them.
+    // The random part of a poll wait and of a hold. A burst of reads spreads over the interval within a few reads, for about a
+    // tenth more of them.
     private const double SpreadShare = 0.2;
 
     private readonly SemaphoreSlim _semaphore = new(0, 1);
@@ -68,12 +69,13 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         // Only a wait that began with the doorbell live counts: one that began before could not have been woken by it.
         var live = _notifyLive && notifiedPollInterval is not null;
         var interval = live && !_shortened ? _liveWait : pollInterval;
-        var woken = await WaitCoreAsync(interval, cancellationToken).ConfigureAwait(false);
+        // One share for the wait and the hold, so a doorbell does not bring a read later than no doorbell would.
+        var share = NextShare();
+        var woken = await WaitCoreAsync(WholeMilliseconds(interval * share), cancellationToken).ConfigureAwait(false);
         _timedOut = live && !woken;
         if (woken && minReadInterval is { } least && _readStarted is { } started)
         {
-            // Never past the wait in force, so a doorbell does not bring a read later than no doorbell would.
-            await HoldAsync(started, Spread(least < interval ? least : interval), cancellationToken).ConfigureAwait(false);
+            await HoldAsync(started, (least < interval ? least : interval) * share, cancellationToken).ConfigureAwait(false);
         }
 
         if (!_timedOut)
@@ -208,6 +210,9 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         _semaphore.Dispose();
     }
 
+    /// <summary>Rounded up: the semaphore drops the rest, so a short wait would end at once and the last part of a hold would spin.</summary>
+    private static TimeSpan WholeMilliseconds(TimeSpan time) => TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds));
+
     private void Wake()
     {
         // A pending wake-up is the common case under churn; returning here avoids a thrown SemaphoreFullException per signal.
@@ -229,8 +234,8 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         }
     }
 
-    /// <summary>A random 80 to 100% of <paramref name="least"/>: readers that one event started together, such as a reconnect of every node, drift apart again.</summary>
-    private TimeSpan Spread(TimeSpan least) => spread is null ? least : least * (1 - (SpreadShare * spread.NextDouble()));
+    /// <summary>A random 80 to 100%: readers that one event started together, such as a reconnect of every node, drift apart again.</summary>
+    private double NextShare() => spread is null ? 1 : 1 - (SpreadShare * spread.NextDouble());
 
     /// <summary>Waits until <paramref name="least"/> has passed since <paramref name="started"/>; only a signal that is no doorbell ends it sooner.</summary>
     private async Task HoldAsync(long started, TimeSpan least, CancellationToken cancellationToken)
@@ -240,8 +245,7 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         {
             while (!_disposed && Volatile.Read(ref _prompt) == 0 && least - _clock.GetElapsedTime(started) is var left && left > TimeSpan.Zero)
             {
-                // Whole milliseconds, rounded up: the semaphore drops the rest, and the last part would spin.
-                await WaitCoreAsync(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), cancellationToken).ConfigureAwait(false);
+                await WaitCoreAsync(WholeMilliseconds(left), cancellationToken).ConfigureAwait(false);
             }
         }
         finally
