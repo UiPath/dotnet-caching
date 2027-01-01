@@ -11,7 +11,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **A write that waits for a stage change runs once more when the new state turns durable at the end of its wait.** It was refused at that moment, although nothing had been sent.
 - **A field write of a hash during an instance move no longer brings back an older value of another field.** It could happen when the server that holds the hash failed over between the first check of a field write, or of a field delete, and its change: the write was committed, and a later read returned a field value from before the last writes, which the failover had lost. The first check no longer takes the records that show such a loss, so that read is now a miss.
 - **A short stall of the process no longer fails a step of a move.** The leader matched a pattern with a limit of one second of real time, and the step failed when the process stalled during that match.
-||||||| parent of 8cdd4a19 (fix(router): end a drain only when no background work is left)
 - **A stop of the router waits for a retry that an ending task has just started.** The stop could miss it and go on while it still ran.
 
 ## [4.0.0] - 2027-01-01

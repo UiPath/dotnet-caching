@@ -96,6 +96,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ManualTimeProvider Clock { get; }
 
+    /// <summary>Runs each jump of the clock between two steps of a durable state, so a test can let its writes end first: a write gives up after as much time as one jump takes. Null jumps at once.</summary>
+    public Func<Action, Task>? Jumps { get; set; }
+
     /// <summary>The group the calls of the fleet move and read; the other one keeps its stage and flag.</summary>
     public string Moving { get; set; } = Group;
 
@@ -669,8 +672,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         for (var i = 0; i < steps && stuck is null; i++)
         {
-            Clock.Advance(_options.StepPause ?? StepPause);
-            await DrainWhileCopyingAsync(await StateAsync());
+            var state = await StateAsync();
+            await JumpAsync(state, _options.StepPause ?? StepPause);
+            await DrainWhileCopyingAsync(state);
             Clock.BeforeNextRead(Look);
             if (at == CommitCut.Pending)
             {
@@ -819,7 +823,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         for (var i = 0; i < steps && !At(state, target, direction); i++)
         {
             var pause = _options.StepPause ?? StepPause;
-            Clock.Advance(state.Durable ? pause : _options.PendingPause ?? pause);
+            await JumpAsync(state, state.Durable ? pause : _options.PendingPause ?? pause);
             await DrainWhileCopyingAsync(state);
             await StepAsync();
             state = await StateAsync();
@@ -1245,6 +1249,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     private static Task<string?> RunIdAsync(string endpoint) => InfoAsync(endpoint, "server", "run_id");
+
+    // A write may wait for the end of a pending state, and then it ends only after the next steps.
+    private Task JumpAsync(StateRecord state, TimeSpan by)
+    {
+        if (state.Durable && Jumps is { } jumps)
+        {
+            return jumps(() => Clock.Advance(by));
+        }
+
+        Clock.Advance(by);
+        return Task.CompletedTask;
+    }
 
     private async Task<IReadOnlyList<string>> DataKeysAsync(string endpoint, string connectorPrefix)
     {
