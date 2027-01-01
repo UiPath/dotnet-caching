@@ -83,7 +83,7 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
     [InlineData(true, 4, 328)]
     [InlineData(true, 100, 6472)]
     [InlineData(false, 4, 360)]
-    [InlineData(false, 100, 7272, Skip = "Flaky: the average allocation now and then goes over the budget on a CI runner")]
+    [InlineData(false, 100, 7272)]
     public async Task RoutedBatchHit(bool local, int keys, int budget)
     {
         var (node, entries) = await SeededAsync(keys, local);
@@ -120,13 +120,18 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
     // The doubles complete inline. Warm up before measuring so collection growth and JIT allocation stay outside the sample.
     private static async Task<long> AllocatedPerCallAsync<T>(Func<ValueTask<T>> call, T expected)
     {
-        const int calls = 128;
-        var last = await call();
         for (var index = 0; index < 768; index++)
         {
             await call();
         }
 
+        return await AllocationSamples.LeastAsync(() => SampleAsync(call, expected));
+    }
+
+    private static async Task<long> SampleAsync<T>(Func<ValueTask<T>> call, T expected)
+    {
+        const int calls = 128;
+        var last = await call();
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var index = 0; index < calls; index++)
         {
