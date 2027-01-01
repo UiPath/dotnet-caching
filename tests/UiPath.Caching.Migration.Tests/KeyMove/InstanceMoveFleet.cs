@@ -342,6 +342,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             await UntilAsync(async () => await connection.GetDatabase().PingAsync() >= TimeSpan.Zero, "the connection answers");
         }
+
+        // A node reads the generations over connections of its own, and one that is still down holds the move in real time while the test clock runs.
+        foreach (var node in _nodes)
+        {
+            var owned = node.KeyMove!.InstanceParts!.Connections;
+            IGenerationSource generations = new GenerationReader(side => owned.Barrier(side).Multiplexer);
+            await UntilAsync(async () => await generations.ReadPairAsync(Ct) is not null, "the node reads the generation of both sides");
+        }
     }
 
     /// <summary>Raises the mark of each side until <paramref name="work"/> ends, as the ticker of a running node does: the marks go by the clock of the servers, which this fleet does not move.</summary>
