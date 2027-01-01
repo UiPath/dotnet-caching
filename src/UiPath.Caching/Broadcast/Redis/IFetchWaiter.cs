@@ -8,6 +8,9 @@ internal interface IFetchWaiter : IDisposable
     /// <summary>Whether the doorbell is live and not known to miss entries.</summary>
     bool DoorbellLive { get; }
 
+    /// <summary>Whether the last wait for the poll interval ran out: the read after it is a poll, which no signal caused.</summary>
+    bool PollRanOut { get; }
+
     /// <summary>Tells the waiter that a read of new entries is about to start; the least time between two reads counts from here.</summary>
     void ReadStarting();
 

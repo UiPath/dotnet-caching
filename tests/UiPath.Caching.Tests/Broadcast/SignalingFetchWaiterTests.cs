@@ -736,8 +736,64 @@ public class SignalingFetchWaiterTests
         await wait.WaitAsync(TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData(false, 0.0, 100)]
+    [InlineData(false, 0.5, 90)]
+    [InlineData(false, 1.0, 80)]
+    [InlineData(true, 0.0, 1000)]
+    [InlineData(true, 0.5, 900)]
+    [InlineData(true, 1.0, 800)]
+    public async Task A_poll_wait_lasts_a_random_part_of_the_last_fifth_of_its_interval(bool live, double drawn, int expected)
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, minReadInterval: null, live, new Drawn(drawn));
+
+        var wait = sut.WaitAsync(CancellationToken.None);
+
+        clock.NextTimerDueIn.Should().Be(expected.Milliseconds());
+        clock.Advance(expected.Milliseconds());
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(1.0, 1.0)]
+    [InlineData(1.2, 1.2)]
+    [InlineData(2.5, 2.5)]
+    [InlineData(9.0, 9.0)]
+    [InlineData(10.0, 9.0)]
+    public async Task A_short_poll_wait_rounds_up_and_never_past_its_interval(double interval, double expected)
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(TimeSpan.FromMilliseconds(interval), timeProvider: clock, spread: new Drawn(0.5));
+
+        var wait = sut.WaitAsync(CancellationToken.None);
+
+        clock.NextTimerDueIn.Should().Be(TimeSpan.FromMilliseconds(expected));
+        clock.Advance(TimeSpan.FromMilliseconds(expected));
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
     [Fact]
-    public async Task Readers_that_start_together_and_are_always_rung_drift_apart()
+    public async Task A_doorbell_brings_a_read_no_later_than_the_poll_wait_it_ends()
+    {
+        var clock = NewClock();
+        using var sut = NewSpaced(clock, 1.Seconds(), spread: new Drawn(1.0, 0.0));
+        sut.ReadStarting();
+        var wait = sut.WaitAsync(CancellationToken.None);
+        clock.Advance(700.Milliseconds());
+
+        sut.Ring();
+
+        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(100.Milliseconds()));
+        clock.NextTimerDueIn.Should().Be(100.Milliseconds());
+        clock.Advance(100.Milliseconds());
+        await wait.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Readers_that_start_together_drift_apart(bool rung)
     {
         const int Readers = 200;
         var reads = new int[10];
@@ -755,7 +811,11 @@ public class SignalingFetchWaiterTests
                 }
 
                 sut.ReadStarting();
-                sut.Ring();
+                if (rung)
+                {
+                    sut.Ring();
+                }
+
                 var wait = sut.WaitAsync(CancellationToken.None);
                 clock.TryAdvanceToNextTimer().Should().BeTrue();
                 await wait.WaitAsync(TestContext.Current.CancellationToken);
@@ -991,11 +1051,5 @@ public class SignalingFetchWaiterTests
     {
         wait.IsCompleted.Should().BeFalse();
         return Task.CompletedTask;
-    }
-
-    /// <summary>Draws the same number every time.</summary>
-    private sealed class Drawn(double value) : Random
-    {
-        public override double NextDouble() => value;
     }
 }

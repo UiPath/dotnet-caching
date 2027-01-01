@@ -30,6 +30,8 @@ internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
 
     public bool DoorbellLive => _inner.DoorbellLive;
 
+    public bool PollRanOut => _inner.PollRanOut;
+
     /// <summary>Whether the reader is in a wait that nothing has ended.</summary>
     public bool Idle
     {
