@@ -155,6 +155,8 @@ docker run -d --name "$container" --network host redis:7 sh -c '
       set --
       case "$offset" in
         1) set -- --replicaof 127.0.0.1 "$base" ;;
+        # The pair of a move between two servers: a WAIT that no replica answers ends at the next timer tick.
+        2 | 3) set -- --hz 100 ;;
         5) set -- --replicaof 127.0.0.1 "$((base + 4))" ;;
       esac
       "$server" --port "$((base + offset))" --dir "/tmp/$((base + offset))" \

@@ -149,8 +149,9 @@ up_replica() {
 
 up_pair() {
   base=${base:-17120}
-  start "$base" "$@"
-  start $((base + 1)) "$@"
+  # A WAIT that no replica answers ends at the server's next timer tick, and by default there are only 10 a second.
+  start "$base" --hz 100 "$@"
+  start $((base + 1)) --hz 100 "$@"
   wait_ping "$base"
   wait_ping $((base + 1))
 

@@ -111,34 +111,60 @@ public class AwaitedWritesTests
     [InlineData(true)]
     public async Task A_first_background_write_that_is_not_refused_finds_every_awaited_write_in_the_order(bool batch)
     {
+        const int Rounds = 40;
+        const int Pairs = 500;
         var missed = 0;
-        var writes = Create();
-        BackgroundWrites.Turn turn = default;
-        var reserved = false;
+        var writes = NewPairs();
+        var turns = new BackgroundWrites.Turn[Pairs];
+        var reserved = new bool[Pairs];
+        var reached = new[] { -1, -1 };
 
         // Between two rounds, on one thread: beside a background write that was not refused, no write of the key is in flight outside the order.
         using var barrier = new Barrier(2, _ =>
         {
-            missed += reserved && !writes.TryReserve("k") ? 1 : 0;
-            turn.Dispose();
-            (writes, turn, reserved) = (Create(), default, false);
+            for (var i = 0; i < Pairs; i++)
+            {
+                missed += reserved[i] && !writes[i].TryReserve("k") ? 1 : 0;
+                turns[i].Dispose();
+            }
+
+            Array.Clear(turns);
+            Array.Clear(reserved);
+            Array.Fill(reached, -1);
+            writes = NewPairs();
         });
 
         await Task.WhenAll(
-            Task.Run(() => Race(() => turn = batch ? writes.Enter(["k", "l"]) : writes.Enter("k")), Ct),
-            Task.Run(() => Race(() => reserved = writes.TryReserve("k")), Ct));
+            Task.Run(() => Race(0, i => turns[i] = batch ? writes[i].Enter(["k", "l"]) : writes[i].Enter("k")), Ct),
+            Task.Run(() => Race(1, i => reserved[i] = writes[i].TryReserve("k")), Ct));
 
         missed.Should().Be(0);
 
-        void Race(Action step)
+        static BackgroundWrites[] NewPairs() => [.. Enumerable.Range(0, Pairs).Select(_ => Create())];
+
+        void Race(int self, Action<int> step)
         {
-            for (var i = 0; i < 20_000; i++)
+            for (var round = 0; round < Rounds; round++)
             {
                 barrier.SignalAndWait(Ct);
-                step();
+                for (var i = 0; i < Pairs; i++)
+                {
+                    MeetAt(self, i);
+                    step(i);
+                }
             }
 
             barrier.SignalAndWait(Ct);
+        }
+
+        // The two threads start each pair together, but neither waits for one that lost its core.
+        void MeetAt(int self, int pair)
+        {
+            Volatile.Write(ref reached[self], pair);
+            for (var spins = 0; spins < 1_000 && Volatile.Read(ref reached[1 - self]) < pair; spins++)
+            {
+                Thread.SpinWait(1);
+            }
         }
     }
 

@@ -139,7 +139,7 @@ jobs:
           for c in MoveScriptsClusterTests KeyedPartialClusterTests GenerationClusterTests GroupDataOpsClusterTests \
                    StateClusterTests StateBarrierProofTests ClaimStoreTests ClearSweepTests KeyMoveSweepTests \
                    MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests \
-                   InstanceDurabilityProbeTests ClusterEntryAddressClusterTests InstanceWitnessTests; do
+                   InstanceDurabilityProbeTests ClusterEntryAddressClusterTests; do
             library="$library -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
           done
           ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests
@@ -158,7 +158,10 @@ jobs:
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveStandardLeftoverTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.MoverReverseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests \
-            -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests
+          # On their own: one of them counts the MGET commands that the whole cluster ran.
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
+            -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.InstanceWitnessTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.InstanceMoveBatchReadRedisTests
 
       - name: Stop the Redis kits
