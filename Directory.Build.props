@@ -3,6 +3,8 @@
   <PropertyGroup>
     <LangVersion>15.0</LangVersion>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- A CI job that tests one framework sets OnlyTargetFramework, so nothing builds for the other one. -->
+    <TargetFrameworks Condition="'$(OnlyTargetFramework)' != ''">$(OnlyTargetFramework)</TargetFrameworks>
   </PropertyGroup>
   <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
@@ -32,6 +34,8 @@
     <PackageOutputPath>$(MSBuildThisFileDirectory)Release</PackageOutputPath>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <NoWarn>$(NoWarn);NU5105;NU1507;CS1591;CS1573;AD0001;NU1900;</NoWarn>
+    <!-- A package that only the other framework needs is no finding when that framework is left out. -->
+    <NoWarn Condition="'$(OnlyTargetFramework)' != ''">$(NoWarn);NU1510</NoWarn>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

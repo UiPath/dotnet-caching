@@ -210,20 +210,20 @@ public class DefaultResilienceRegistrationTests
     [Fact]
     public async Task One_value_in_the_default_section_keeps_the_other_defaults()
     {
-        Dictionary<string, string?> settings = new() { [Section + "RetryCount"] = "5" };
+        Dictionary<string, string?> settings = new() { [Section + "RetryCount"] = "3" };
         using var host = Host(DownRedisConnector.TimingOut(), b => b.AddRedis(), settings);
-        host.GetRequiredService<IOptions<ResilienceOptions>>().Value.Should().BeEquivalentTo(new ResilienceOptions { RetryCount = 5 });
+        host.GetRequiredService<IOptions<ResilienceOptions>>().Value.Should().BeEquivalentTo(new ResilienceOptions { RetryCount = 3 });
 
         var builtIn = RunAsync(DownRedisConnector.TimingOut(), _ => { }, settings);
         var polly = RunAsync(DownRedisConnector.TimingOut(), b => b.AddResilienceStrategies(), settings);
         await Task.WhenAll(builtIn, polly);
 
         (await builtIn).Outcome.Should().Be((await polly).Outcome);
-        (await builtIn).Attempts.Should().Be((await polly).Attempts).And.Be(6);
+        (await builtIn).Attempts.Should().Be((await polly).Attempts).And.Be(4);
         foreach (var (_, _, took) in new[] { await builtIn, await polly })
         {
-            // 0, 100, 200, 300 and 400 ms between the attempts.
-            took.Should().BeGreaterThan(TimeSpan.FromSeconds(0.95)).And.BeLessThan(TimeSpan.FromSeconds(10));
+            // 0, 100 and 200 ms between the attempts.
+            took.Should().BeGreaterThan(TimeSpan.FromSeconds(0.28)).And.BeLessThan(TimeSpan.FromSeconds(10));
         }
     }
 

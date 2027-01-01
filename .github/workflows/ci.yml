@@ -342,7 +342,8 @@ jobs:
     runs-on: uipath-ubuntu-latest
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      TestTargetFrameworks: net10.0
+      # The library has no code of one framework alone, so the analysis of net10.0 covers it.
+      OnlyTargetFramework: net10.0
     services:
       redis:
         image: public.ecr.aws/docker/library/redis:7
@@ -412,29 +413,13 @@ jobs:
           name: test-results-ubuntu-latest
           path: TestResults
 
-      - name: Pack
-        run: dotnet pack UiPath.Caching.slnx -c Release --no-build -o packages
-
-      # The pin rides on a private NuGet pack target, so a newer SDK could drop it without an error.
-      - name: Check the Migration package pins its library packages
-        run: |
-          nuspec=$(unzip -p packages/UiPath.Caching.Migration.[0-9]*.nupkg '*.nuspec')
-          for id in UiPath.Caching UiPath.Caching.Queue; do
-            pinned=$(grep -cE "<dependency id=\"$id\" version=\"\[[^],]+\]\"" <<<"$nuspec" || true)
-            all=$(grep -c "<dependency id=\"$id\" " <<<"$nuspec" || true)
-            if [ "$all" -eq 0 ] || [ "$pinned" -ne "$all" ]; then
-              echo "::error::UiPath.Caching.Migration must depend on exactly one version of $id ($pinned of $all dependencies pinned)"
-              exit 1
-            fi
-          done
-
   # net11.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
   build-linux-net11:
     name: build-linux (.NET 11)
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
     env:
-      TestTargetFrameworks: net11.0
+      OnlyTargetFramework: net11.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -448,15 +433,14 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Restore
-        run: dotnet restore UiPath.Caching.slnx
-
+      # The samples are net10.0 only, so this job builds the test projects and what they reference.
       - name: Build
-        run: dotnet build UiPath.Caching.slnx -c Release --no-restore
+        run: dotnet build eng/linux-tests.slnf -c Release
 
+      # build-windows runs the analyzer tests on this framework.
       - name: Test
         timeout-minutes: 27
-        run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage
+        run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage --skip UiPath.Caching.Analyzers.Tests
 
       - name: Upload test results
         if: always()
@@ -518,6 +502,30 @@ jobs:
         with:
           name: test-results-windows-latest
           path: TestResults
+
+      - name: Pack
+        run: dotnet pack UiPath.Caching.slnx -c Release --no-build -o packages
+
+      # The pin rides on a private NuGet pack target, so a newer SDK could drop it without an error.
+      - name: Check the Migration package pins its library packages
+        shell: pwsh
+        run: |
+          $package = Get-Item packages/UiPath.Caching.Migration.[0-9]*.nupkg
+          $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $entry = $zip.Entries | Where-Object FullName -Like '*.nuspec'
+            $reader = [IO.StreamReader]::new($entry.Open())
+            $nuspec = [xml]$reader.ReadToEnd()
+          }
+          finally { $zip.Dispose() }
+          foreach ($id in 'UiPath.Caching', 'UiPath.Caching.Queue') {
+            $all = @($nuspec.package.metadata.dependencies.group.dependency | Where-Object id -EQ $id)
+            $pinned = @($all | Where-Object version -Match '^\[[^,\]]+\]$')
+            if ($all.Count -eq 0 -or $pinned.Count -ne $all.Count) {
+              Write-Output "::error::UiPath.Caching.Migration must depend on exactly one version of $id ($($pinned.Count) of $($all.Count) dependencies pinned)"
+              exit 1
+            }
+          }
 
   # FOSSA runs as its own parallel job (on push only) so it doesn't delay the build.
   fossa:

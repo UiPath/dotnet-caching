@@ -781,10 +781,12 @@ public class SignalingFetchWaiterTests
         sut.ReadStarting();
         var wait = sut.WaitAsync(CancellationToken.None);
         clock.Advance(700.Milliseconds());
+        // The poll wait also ends in 100 ms, so only the count tells the timer of the hold from its own.
+        var timers = clock.TimersCreated;
 
         sut.Ring();
 
-        await clock.WhenTimerAsync(() => clock.HasTimerDueIn(100.Milliseconds()));
+        await clock.WhenTimersCreatedAsync(timers);
         clock.NextTimerDueIn.Should().Be(100.Milliseconds());
         clock.Advance(100.Milliseconds());
         await wait.WaitAsync(TestContext.Current.CancellationToken);

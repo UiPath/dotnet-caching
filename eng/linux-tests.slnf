@@ -1,0 +1,10 @@
+{
+  "solution": {
+    "path": "../UiPath.Caching.slnx",
+    "projects": [
+      "tests/UiPath.Caching.Migration.Tests/UiPath.Caching.Migration.Tests.csproj",
+      "tests/UiPath.Caching.PluginContract.Tests/UiPath.Caching.PluginContract.Tests.csproj",
+      "tests/UiPath.Caching.Tests/UiPath.Caching.Tests.csproj"
+    ]
+  }
+}

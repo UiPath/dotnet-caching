@@ -37,7 +37,7 @@ public sealed class RouterHostTests
         var settings = new Dictionary<string, string?>
         {
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
-            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",
+            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,connectTimeout=100,syncTimeout=100",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
             ["Caching:BroadcastEnabled"] = "false",
@@ -218,7 +218,7 @@ public sealed class RouterHostTests
             ["Caching:KeyNamespace"] = app,
             ["Caching:SourceUri"] = "urn:identity-test-host",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
-            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",
+            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,connectTimeout=100,syncTimeout=100",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
         };

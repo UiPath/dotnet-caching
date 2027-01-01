@@ -280,6 +280,8 @@ public sealed class ModeTests : RouterTestBase
         var node = NewNode(pendingWindow: TimeSpan.FromSeconds(30), sourceTimeout: TimeSpan.FromSeconds(5));
         node.LibraryBackend.WriteOutcome = WriteOutcome.Unknown;
         await node.Cache.SetAsync("k", new Item("new"), default, Ct);
+        // The pending window runs on its own task: its timer has to exist before the clock moves.
+        await node.Time.WaitForDelayAsync(TimeSpan.FromSeconds(30), Ct);
         await node.Router.EnterBypassAsync(Ct);
         Clock.Advance(TimeSpan.FromSeconds(1));
 
@@ -288,7 +290,6 @@ public sealed class ModeTests : RouterTestBase
         Clock.Advance(TimeSpan.FromSeconds(5));
 
         leave.IsCompleted.Should().BeFalse("the write can still land, so the leave outlasts the source timeout");
-        await node.Time.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(30), leave, Ct);
         Clock.Advance(TimeSpan.FromSeconds(24));
         await leave.WaitAsync(Ct);
 

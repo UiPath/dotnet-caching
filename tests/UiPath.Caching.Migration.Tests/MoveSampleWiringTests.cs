@@ -10,7 +10,7 @@ namespace UiPath.Caching.Migration.Tests;
 // The sample's move wiring with no Redis: off by default, and each step registers its own move with the prefixes, flags and envelope it needs.
 public class MoveSampleWiringTests
 {
-    private const string Unreachable = "127.0.0.1:1,abortConnect=false,connectTimeout=100";
+    private const string Unreachable = "127.0.0.1:1,abortConnect=false,connectTimeout=100,syncTimeout=100";
     private static readonly TimeSpan ClockBound = TimeSpan.FromMilliseconds(1500);
 
     [Fact]

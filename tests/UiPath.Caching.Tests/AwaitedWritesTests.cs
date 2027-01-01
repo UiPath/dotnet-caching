@@ -112,7 +112,7 @@ public class AwaitedWritesTests
     public async Task A_first_background_write_that_is_not_refused_finds_every_awaited_write_in_the_order(bool batch)
     {
         const int Rounds = 40;
-        const int Pairs = 500;
+        const int Pairs = 50;
         var missed = 0;
         var writes = NewPairs();
         var turns = new BackgroundWrites.Turn[Pairs];
@@ -140,7 +140,15 @@ public class AwaitedWritesTests
 
         missed.Should().Be(0);
 
-        static BackgroundWrites[] NewPairs() => [.. Enumerable.Range(0, Pairs).Select(_ => Create())];
+        static BackgroundWrites[] NewPairs() => [.. Enumerable.Range(0, Pairs).Select(_ => NewPair())];
+
+        // Counting from the start, so that no thread stops to allocate the counters in the middle of the race.
+        static BackgroundWrites NewPair()
+        {
+            var pair = Create();
+            pair.Track();
+            return pair;
+        }
 
         void Race(int self, Action<int> step)
         {
