@@ -726,7 +726,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         await SpinAsync(() => node.Cache.StoredFills.Undoing == 0);
     }
 
-    [Fact(Skip = "RouterCore.DrainAsync can end before the retry that an ended task has started")]
+    [Fact]
     public async Task An_undo_that_could_not_be_published_is_told_again_as_an_undo()
     {
         var (node, peer) = LatePair();
