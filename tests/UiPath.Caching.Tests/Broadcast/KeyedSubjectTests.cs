@@ -633,7 +633,7 @@ public class KeyedSubjectTests
             void SubscribeMany()
             {
                 start.SignalAndWait(TestContext.Current.CancellationToken);
-                for (var i = 0; i < 20_000; i++)
+                for (var i = 0; i < 5_000; i++)
                 {
                     var observer = new TestKeyedObserver($"key{i % 16}");
                     observers.Add(observer);

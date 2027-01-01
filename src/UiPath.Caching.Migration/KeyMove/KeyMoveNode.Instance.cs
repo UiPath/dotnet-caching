@@ -108,6 +108,7 @@ internal sealed partial class KeyMoveNode
             Waits = rules.WaitsAsync,
             ReadingTaken = parts.ReadingTaken,
             StartReadingLife = Setup.Driver.AdvertFresh / 2,
+            ProbeOptions = Setup.ReplicaProbeWait is { } wait ? new() { Wait = wait } : new(),
         });
         return new ModeWiring(
             store,

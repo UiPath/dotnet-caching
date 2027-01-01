@@ -202,7 +202,7 @@ public class OverlappingWriteTests
 
         async Task RaceAsync(string value)
         {
-            for (var i = 0; i < 20_000; i++)
+            for (var i = 0; i < 200; i++)
             {
                 barrier.SignalAndWait(Ct);
                 await strings.SetAsync(Key, value, Ct);

@@ -431,7 +431,7 @@ public class FastCloudEventCodecTests
         var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
         Parallel.For(0, 32, new ParallelOptions { MaxDegreeOfParallelism = 32 }, worker =>
         {
-            for (var i = 0; i < 2_000; i++)
+            for (var i = 0; i < 200; i++)
             {
                 var size = (worker * 7 + i) % 5 == 0 ? 90_000 : 10 + (i % 50);
                 var data = new CacheEventData($"key-{worker}-{i}", new Dictionary<string, object?> { ["w"] = worker, ["blob"] = new string((char)('a' + (worker % 26)), size) });

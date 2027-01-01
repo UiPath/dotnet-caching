@@ -45,7 +45,6 @@ internal static partial class SideProbe
     private const string TwoKeyScript = "return redis.call('EXISTS', KEYS[1], KEYS[2])";
     private const int WaitAttempts = 5;
     private const long WaitMilliseconds = 3000;
-    private const long UnlistedWaitMilliseconds = 500;
     private const long ProbeExpiryMilliseconds = 60001;
     private const int DefaultScanCount = 1000;
     private const int FirstProbeSlot = 0;
@@ -53,6 +52,7 @@ internal static partial class SideProbe
     private const int SecondProbeTries = 16;
     private const int CandidateRanges = 3;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultUnlistedWait = TimeSpan.FromMilliseconds(500);
 
     private enum ReplicaAnswer
     {
@@ -62,10 +62,10 @@ internal static partial class SideProbe
     }
 
     /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
-    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, IDatabase? unlistedWaitOn, TimeProvider timeProvider, CancellationToken cancellationToken)
+    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, UnlistedWait? unlistedWait, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         var options = await SideConnections.ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
-        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, timeProvider: timeProvider, peerOptions: options, connectorPrefix: connectorPrefix, unlistedWaitOn: unlistedWaitOn, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, timeProvider: timeProvider, peerOptions: options, connectorPrefix: connectorPrefix, unlistedWait: unlistedWait, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public static Task<SideCapabilities> ProbeAsync(
@@ -91,7 +91,7 @@ internal static partial class SideProbe
         IDatabase? competingDatabase = null,
         ConfigurationOptions? peerOptions = null,
         string connectorPrefix = "",
-        IDatabase? unlistedWaitOn = null,
+        UnlistedWait? unlistedWait = null,
         CancellationToken cancellationToken = default)
     {
         var clock = timeProvider ?? TimeProvider.System;
@@ -104,7 +104,7 @@ internal static partial class SideProbe
         foreach (var (endpoint, key) in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            masters.Add(await MasterAsync(database, peer, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, unlistedWaitOn, cancellationToken).ConfigureAwait(false));
+            masters.Add(await MasterAsync(database, peer, database.Multiplexer.GetServer(endpoint), key, denied, uncleaned, unlistedWait, cancellationToken).ConfigureAwait(false));
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
@@ -227,7 +227,7 @@ internal static partial class SideProbe
 
     private static bool IsFound(List<(EndPoint EndPoint, string Key)> found, EndPoint endpoint) => found.Exists(f => Equals(f.EndPoint, endpoint));
 
-    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, ProbePeer peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, IDatabase? unlistedWaitOn, CancellationToken cancellationToken)
+    private static async Task<MasterCapabilities> MasterAsync(IDatabase database, ProbePeer peer, IServer server, string key, List<string> denied, List<EndPoint> uncleaned, UnlistedWait? unlistedWait, CancellationToken cancellationToken)
     {
         RedisKey first = $"{key}:a";
         RedisKey second = $"{key}:b";
@@ -242,15 +242,14 @@ internal static partial class SideProbe
                 : (false, false, false, false);
             var replicas = await ReplicasAsync(server, denied).ConfigureAwait(false);
             // Only the start of a host gives a connection to ask on.
-            var atStart = unlistedWaitOn is not null;
             var wait = ReplicaAnswer.NotAsked;
-            if (safe && unlistedWaitOn is not null && replicas is null or 0)
+            if (safe && unlistedWait is { } unlisted && replicas is null or 0)
             {
-                wait = await UnlistedWaitAsync(unlistedWaitOn, server.EndPoint, first, canDelete, denied, uncleaned, cancellationToken).ConfigureAwait(false);
+                wait = await UnlistedWaitAsync(unlisted, server.EndPoint, first, canDelete, denied, uncleaned, cancellationToken).ConfigureAwait(false);
             }
             else if (safe && replicas != 0)
             {
-                wait = await WaitAsync(database, server, first, replicas, atStart, denied, cancellationToken).ConfigureAwait(false);
+                wait = await WaitAsync(database, server, first, (WaitAttempts, WaitMilliseconds), unlistedWait is not null, denied, cancellationToken).ConfigureAwait(false);
             }
 
             var eviction = await EvictionPolicyAsync(server).ConfigureAwait(false);
@@ -628,23 +627,24 @@ internal static partial class SideProbe
     }
 
     // The write and its WAIT stay off the connection the application uses. The key is deleted where it was written, as that database has its own prefix.
-    private static async Task<ReplicaAnswer> UnlistedWaitAsync(IDatabase dedicated, EndPoint endpoint, RedisKey key, bool canDelete, List<string> denied, List<EndPoint> uncleaned, CancellationToken cancellationToken)
+    private static async Task<ReplicaAnswer> UnlistedWaitAsync(UnlistedWait unlisted, EndPoint endpoint, RedisKey key, bool canDelete, List<string> denied, List<EndPoint> uncleaned, CancellationToken cancellationToken)
     {
         try
         {
-            return await WaitAsync(dedicated, dedicated.Multiplexer.GetServer(endpoint), key, replicas: 0, atStart: true, denied, cancellationToken).ConfigureAwait(false);
+            // A primary that lists no replica most often has none, and one that hides its count cannot say: the start asks each once, briefly.
+            var timeout = (long)(unlisted.Timeout ?? DefaultUnlistedWait).TotalMilliseconds;
+            return await WaitAsync(unlisted.On, unlisted.On.Multiplexer.GetServer(endpoint), key, (1, timeout), atStart: true, denied, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            await CleanAsync(dedicated, endpoint, [key], canDelete, uncleaned).ConfigureAwait(false);
+            await CleanAsync(unlisted.On, endpoint, [key], canDelete, uncleaned).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Up to five writes, each with a bounded WAIT; one short one when the count is 0.</summary>
-    private static async Task<ReplicaAnswer> WaitAsync(IDatabase database, IServer server, RedisKey key, int? replicas, bool atStart, List<string> denied, CancellationToken cancellationToken)
+    /// <summary>A few writes, each with a bounded WAIT.</summary>
+    private static async Task<ReplicaAnswer> WaitAsync(IDatabase database, IServer server, RedisKey key, (int Attempts, long Milliseconds) bounds, bool atStart, List<string> denied, CancellationToken cancellationToken)
     {
-        // A primary that lists no replica most often has none, and one that hides its count cannot say: the start asks each once, briefly.
-        var (attempts, milliseconds) = replicas == 0 ? (1, UnlistedWaitMilliseconds) : (WaitAttempts, WaitMilliseconds);
+        var (attempts, milliseconds) = bounds;
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();

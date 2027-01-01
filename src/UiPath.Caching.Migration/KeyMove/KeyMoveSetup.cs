@@ -79,6 +79,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>Reads a server's clock for the skew check in place of its topology's, in tests.</summary>
     internal Func<System.Net.EndPoint, CancellationToken, Task<ClockReading?>>? ClockRead { get; init; }
 
+    /// <summary>The WAIT timeout of the replica probes, in tests whose servers have no replica: such a WAIT lasts its full timeout on the server's clock. Null for the defaults.</summary>
+    internal TimeSpan? ReplicaProbeWait { get; init; }
+
     internal Action<Task>? SnapshotPollScheduled { get; init; }
 
     internal Action<Task>? StagePollScheduled { get; init; }

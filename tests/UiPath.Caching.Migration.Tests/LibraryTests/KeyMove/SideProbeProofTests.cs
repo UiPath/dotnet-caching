@@ -210,7 +210,7 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
         var primary = new FakePrimary(A, Role: roleRefused ? Noperm("role") : null, Wait: reply);
         var (application, dedicated) = (new FakeSide(primary), new FakeSide(primary));
 
-        var caps = await SideProbe.ProbeAsync(application.Database, "side:", "side:*", scanBudget: null, unlistedWaitOn: dedicated.Database, cancellationToken: TestContext.Current.CancellationToken);
+        var caps = await SideProbe.ProbeAsync(application.Database, "side:", "side:*", scanBudget: null, unlistedWait: new UnlistedWait(dedicated.Database), cancellationToken: TestContext.Current.CancellationToken);
 
         using var scope = new AssertionScope();
         caps.Wait.Should().Be(confirmed);
@@ -223,8 +223,18 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
         dedicated.Deletions.Should().ContainSingle().Which.Should().Equal(written);
     }
 
+    [Fact]
+    public async Task A_wait_for_a_primary_that_shows_no_replica_takes_the_timeout_it_is_given()
+    {
+        var side = new FakeSide(new FakePrimary(A, Wait: 0));
+
+        await SideProbe.ProbeAsync(side.Database, "side:", "side:*", scanBudget: null, unlistedWait: new UnlistedWait(side.Database, TimeSpan.FromMilliseconds(1)), cancellationToken: TestContext.Current.CancellationToken);
+
+        side.WaitTimeouts.Should().Equal(1);
+    }
+
     private static Task<SideCapabilities> ProbeInstanceSideAsync(FakeSide side) =>
-        SideProbe.ProbeAsync(side.Database, "side:", "side:*", scanBudget: null, unlistedWaitOn: side.Database, cancellationToken: TestContext.Current.CancellationToken);
+        SideProbe.ProbeAsync(side.Database, "side:", "side:*", scanBudget: null, unlistedWait: new UnlistedWait(side.Database), cancellationToken: TestContext.Current.CancellationToken);
 
     private static RedisServerException Noperm(string command) => new(RedisErrorKind.None, CommandFlags.None, $"NOPERM User u has no permissions to run the '{command}' command");
 }

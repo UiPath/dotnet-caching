@@ -1181,6 +1181,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
                 kit.LibraryPrefix)
             {
                 RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
+                ReplicaProbeWait = TwoServerFixture.ReplicaProbeWait,
                 State = (options ?? (state => state))(kit.Options with { ExpectedReplicasPerMaster = 0 }),
                 Caches = caches ?? [],
                 Driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1) },

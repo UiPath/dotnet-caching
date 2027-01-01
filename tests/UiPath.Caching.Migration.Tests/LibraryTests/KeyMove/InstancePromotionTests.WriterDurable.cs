@@ -310,7 +310,7 @@ public sealed partial class InstancePromotionTests
     {
         var (src, dst) = (srcServer.On(kit.RawSrc), dstServer.On(kit.RawDst));
         Task<SideCapabilities> ProbeAsync(IDatabase database) =>
-            SideProbe.ProbeAsync(database, kit.LibraryPrefix, kit.LibraryPrefix + "*", scanBudget: null, unlistedWaitOn: database, cancellationToken: Ct);
+            SideProbe.ProbeAsync(database, kit.LibraryPrefix, kit.LibraryPrefix + "*", scanBudget: null, unlistedWait: new UnlistedWait(database), cancellationToken: Ct);
         var placement = new MovePlacement(kit.Views, TwoServerKit.App, kit.LibraryPrefix, await ProbeAsync(src), await ProbeAsync(dst), dstCluster: false);
         var wait = placement.DurableWait(
             new InstanceDurableWaitOptions { Retries = 0 }, kit.Time, side => new MoveScripts(side == RecordSide.Src ? src : dst, true, kit.DstCapabilities.Version), kit.Views.Changes);

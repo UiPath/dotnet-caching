@@ -67,6 +67,9 @@ public sealed class RouterBuilder
     /// <summary>The options of the mover hosts the router runs; null for the defaults.</summary>
     internal MoverOptions? MoverOptions { get; set; }
 
+    /// <summary>Test seam: the WAIT timeout of the key move's replica probes; null for the defaults.</summary>
+    internal TimeSpan? ReplicaProbeWait { get; set; }
+
     /// <summary>The schedule point of the mover's promotions, which tests hold steps at; null for none.</summary>
     internal ISchedulePoint? MoverSchedule { get; set; }
 

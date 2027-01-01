@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
@@ -12,6 +13,7 @@ namespace UiPath.Caching.Tests.Redis;
 public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : IDisposable
 {
     private static readonly string RunTag = Guid.NewGuid().ToString("N")[..8];
+    private static readonly int[] PoolBuckets = [16_384, 32_768, 65_536];
     private static readonly TimeSpan Life = TimeSpan.FromMinutes(5);
 
     private readonly string _app = $"bc{Guid.NewGuid():N}"[..10];
@@ -161,10 +163,10 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
         var text = new string([.. Enumerable.Range(0, 70_000).Select(_ => (char)random.Next('a', 'z' + 1))]);
         var exact = 0;
         var reused = new List<int>();
-        for (var length = 8_000; length <= 66_000; length += 1)
+        foreach (var length in PoolBuckets.SelectMany(bucket => LengthsAround(bucket, length => Encode(length).Length, text.Length)))
         {
-            var bytes = cache.Encode(new Doc(text[..Math.Min(length, text.Length)] + new string('y', Math.Max(0, length - text.Length)), 1, []), null);
-            if (bytes.Length < 16_384 || (bytes.Length & (bytes.Length - 1)) != 0)
+            var bytes = Encode(length);
+            if (!BitOperations.IsPow2(bytes.Length))
             {
                 continue;
             }
@@ -182,6 +184,26 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
         }
 
         return (exact, reused);
+
+        byte[] Encode(int length) => cache.Encode(new Doc(text[..length], 1, []), null);
+    }
+
+    // The encoded size grows with the text, so only texts about as long as the first one that reaches a bucket can fill it exactly.
+    private static IEnumerable<int> LengthsAround(int bucket, Func<int, int> encodedLength, int longest)
+    {
+        var (below, reached) = (0, longest);
+        if (encodedLength(reached) < bucket)
+        {
+            return [];
+        }
+
+        while (reached - below > 1)
+        {
+            var middle = (below + reached) / 2;
+            (below, reached) = encodedLength(middle) < bucket ? (middle, reached) : (below, middle);
+        }
+
+        return Enumerable.Range(reached - 200, 400).Where(length => length <= longest);
     }
 
     private static byte ExpectedMarker(bool messagePack, bool large)

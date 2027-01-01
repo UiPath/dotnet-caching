@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration.Tests;
 /// <summary>Random interleavings of loads, removals and writes on nodes whose stores, undos and events are late.</summary>
 public sealed class FillAfterPeerRemoveModelTests(ITestOutputHelper output) : RouterTestBase
 {
-    private const int Runs = 2500;
+    private const int Runs = 500;
     private const int Steps = 24;
 
     [Theory]

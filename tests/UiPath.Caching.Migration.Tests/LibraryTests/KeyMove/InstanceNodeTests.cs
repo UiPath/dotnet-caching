@@ -1500,6 +1500,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 kit.LibraryPrefix)
             {
                 RouterClaimKey = kit.Placement.Claim(RecordSide.Dst).Key.ToString(),
+                ReplicaProbeWait = TwoServerFixture.ReplicaProbeWait,
                 // The test servers run without replicas, as the kit's own writers are told.
                 State = kit.Options with { ExpectedReplicasPerMaster = replicated && !PlainPair ? 1 : 0, LeaseRenewInterval = LeaseRenew, ClockSkewBound = clockSkew ?? kit.Options.ClockSkewBound },
                 Caches = caches ?? (durable ? [new KeyMoveCache("c1", kit.Group, false, false, false, null, "*", key => key, key => key, "*", key => key, key => key) { Durable = true }] : []),

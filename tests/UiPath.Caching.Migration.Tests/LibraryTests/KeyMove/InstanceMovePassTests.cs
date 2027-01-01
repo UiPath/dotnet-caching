@@ -692,6 +692,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
             time ?? kit.Time)
         {
             StartReadingLife = AdvertFresh / 2,
+            ProbeOptions = ProbeOptions(),
             Modes = modes,
             Alert = alert,
             ReadingTaken = readingTaken,
@@ -726,7 +727,12 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
             _ => false,
             _ => true,
             _ => new InstanceMovePauseSettings(),
-            kit.Time));
+            kit.Time)
+        {
+            ProbeOptions = ProbeOptions(),
+        });
+
+    private static InstanceDurabilityProbeOptions ProbeOptions() => TwoServerFixture.ReplicaProbeWait is { } wait ? new() { Wait = wait } : new();
 
     // One generation for every side, which every proof of a write matches.
     private sealed class OneGeneration(ServerGeneration generation) : IGenerationSource

@@ -478,7 +478,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
             configuration,
             router =>
             {
-                router.UseLibraryWhen(_ => true).UseNodeIdentity("imev" + _id);
+                TwoServerFixture.WithReplicaProbeWait(router).UseLibraryWhen(_ => true).UseNodeIdentity("imev" + _id);
                 foreach (var (name, group) in caches)
                 {
                     router.Add(new RouterCacheRegistration<Item>
