@@ -68,13 +68,16 @@ internal sealed class ReplyHoldingProxy : IAsyncDisposable
                 var redis = new TcpClient();
                 await redis.ConnectAsync(_redis.Host, _redis.Port, _stop.Token);
                 client.NoDelay = redis.NoDelay = true;
+
+                // Taken before a cut can close the two: it then ends their pumps, and not this loop.
+                var (near, far) = (client.GetStream(), redis.GetStream());
                 lock (_gate)
                 {
                     _open.AddRange([client, redis]);
                 }
 
-                _ = PumpAsync(client.GetStream(), redis.GetStream(), replies: false);
-                _ = PumpAsync(redis.GetStream(), client.GetStream(), replies: true);
+                _ = PumpAsync(near, far, replies: false);
+                _ = PumpAsync(far, near, replies: true);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException
