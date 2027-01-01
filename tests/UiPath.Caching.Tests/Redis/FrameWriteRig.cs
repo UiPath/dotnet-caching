@@ -89,7 +89,9 @@ internal sealed class FrameWriteRig : IAsyncDisposable
     {
         Assert.SkipUnless(_fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         _admin ??= await ConnectionMultiplexer.ConnectAsync(_fixture.ConnectionString + ",allowAdmin=true");
-        var connectionString = _fixture.ConnectionString;
+
+        // The pipelines of a node have no timeout. The client's own, five seconds of real time by default, would turn a slow reply into a miss.
+        var connectionString = _fixture.ConnectionString + ",asyncTimeout=30000";
         if (user is not null)
         {
             Assert.SkipUnless(_fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
