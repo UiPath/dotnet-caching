@@ -356,15 +356,19 @@ public sealed class KeyMoveHashPromotionOutcomeTests(RedisFixture fixture)
     [Fact]
     public async Task A_publish_made_after_the_life_of_the_source_is_refused_and_counted()
     {
-        await using var kit = await StagedAsync(seed: false);
+        var life = TimeSpan.FromHours(1);
+        var late = new LatePublish(life);
+        await using var kit = await StagedAsync(seed: false, interceptDb: late.Over);
         using var meter = new MeterCollector(kit.Kit.Cid);
-        await kit.SetAsync(kit.L("k"), Original, TimeSpan.FromMilliseconds(1500));
-        kit.Kit.Schedule.Hook = async (step, _) =>
+        await kit.SetAsync(kit.L("k"), Original, life);
+        kit.Kit.Schedule.Hook = (step, _) =>
         {
             if (step == SchedulePointStep.Publish)
             {
-                await Task.Delay(1550, Ct);
+                late.Arm();
             }
+
+            return Task.CompletedTask;
         };
 
         var read = await kit.Client.ReadAsync("k", null, Ct);

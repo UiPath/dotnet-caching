@@ -314,25 +314,20 @@ public sealed class KeyMoveReadTests(RedisFixture fixture)
     [Fact]
     public async Task A_publish_past_the_conservative_deadline_serves_from_L_and_deletes_nothing()
     {
-        await using var kit = await KeyMoveKit.CreateAsync(fixture);
+        var life = TimeSpan.FromHours(1);
+        var late = new LatePublish(life);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, interceptDb: late.Over);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
-        var life = TimeSpan.FromSeconds(2);
-        var written = false;
-        kit.Schedule.Hook = async (step, _) =>
+        await kit.Db.StringSetAsync(kit.L("k"), "v0", life);
+        kit.Schedule.Hook = (step, _) =>
         {
-            // The value is written right before the read's first command, so its whole life is left for the capture, however slow the host was until then.
-            if (!written)
-            {
-                written = true;
-                await kit.Db.StringSetAsync(kit.L("k"), "v0", life);
-            }
-
-            // The publish waits out the life the capture saw, which is past the conservative deadline.
             if (step == SchedulePointStep.Publish)
             {
-                await Task.Delay(life + TimeSpan.FromMilliseconds(50), Ct);
+                late.Arm();
             }
+
+            return Task.CompletedTask;
         };
 
         var read = await kit.Client.ReadAsync("k", Ct);
@@ -340,6 +335,7 @@ public sealed class KeyMoveReadTests(RedisFixture fixture)
         read.Value!.Name.Should().Be("v0");
         read.Uncached.Should().BeTrue();
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
     }
 
     [Fact]
