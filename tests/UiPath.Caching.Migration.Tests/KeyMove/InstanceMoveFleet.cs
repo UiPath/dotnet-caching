@@ -567,9 +567,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             node.KeyMove.StepAcknowledgement(group);
         }
 
-        foreach (var node in _nodes)
+        // The acknowledgement of a cold start recycles the node's connection in the background, and a write over the closed one fails.
+        for (var node = 0; node < _nodes.Count; node++)
         {
-            (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+            await ReconnectTaskOf(node);
+            (await _nodes[node].Advertiser!.WriteAsync(Ct)).Should().BeTrue();
         }
     }
 
@@ -968,7 +970,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         for (var node = 0; node < _nodes.Count; node++)
         {
-            var reconnect = ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
+            var reconnect = ReconnectTaskOf(node);
             reconnect.Should().NotBeSameAs(Task.CompletedTask, "the node's acknowledgement recycles its connection");
             await reconnect;
             await RewireAsync(_nodes[node].KeyMove!);
@@ -1298,6 +1300,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     // A pass stands for the drain only once every node acknowledged the state, which the driver records.
+    private Task ReconnectTaskOf(int node) => ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
+
     private Task DrainWhileCopyingAsync(StateRecord state) =>
         state is { Durable: true, State: KeyMoveStates.Copying, HoldAuto: "" } && state.AllAck == state.Id ? StepMoverAsync(InstanceMoverStepKind.Drained) : Task.CompletedTask;
 
