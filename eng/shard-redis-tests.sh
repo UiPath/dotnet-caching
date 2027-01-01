@@ -9,13 +9,16 @@ dry_run=false
 coverage=true
 tfms=(net10.0 net11.0)
 skipped=()
+left_out=""
 while (($#)); do
   case "$1" in
     --dry-run) dry_run=true ;;
     --no-coverage) coverage=false ;;
     --tfm) tfms=("$2"); shift ;;
     --skip) skipped+=("$2"); shift ;;
-    *) echo "Usage: $0 [--dry-run] [--no-coverage] [--tfm <tfm>] [--skip <test project>]" >&2; exit 2 ;;
+    # Names of classes, separated by spaces, that another job runs.
+    --skip-classes) left_out=$2; shift ;;
+    *) echo "Usage: $0 [--dry-run] [--no-coverage] [--tfm <tfm>] [--skip <test project>] [--skip-classes <names>]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -64,6 +67,10 @@ var assembly = context.LoadFromAssemblyPath(assemblyPath);
 var classes = JsonSerializer.Deserialize<string[]>(File.ReadAllText(args[1]))!;
 if (classes.Length == 0 || classes.Distinct().Count() != classes.Length)
     throw new Exception("Discovery returned no classes or duplicate classes.");
+var leftOut = args[6].Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+var without = classes.Where(type => leftOut.Contains(type[(type.LastIndexOf('.') + 1)..])).ToArray();
+classes = [.. classes.Except(without)];
+foreach (var type in without) Console.WriteLine($"{args[5]}: left out {type}");
 var integration = classes.Order(StringComparer.Ordinal).ToArray();
 var count = Math.Min(int.Parse(args[3]), integration.Length);
 var groups = Enumerable.Range(0, count + 1).Select(_ => new List<string>()).ToArray();
@@ -130,7 +137,7 @@ for project in tests/*/*.csproj; do
     "$app" -list classes/json -noColor > "$plan/listing.txt"
     head -n 1 "$plan/listing.txt" > "$plan/discovered.json"
     dotnet "$scratch/helper/Discover.dll" "${app%.exe}.dll" "$plan/discovered.json" \
-      "$plan" "$shards" "$seconds" "$label"
+      "$plan" "$shards" "$seconds" "$label" "$left_out"
     for classes in "$plan/"*.classes; do
       name="$label/$(basename "$classes" .classes)"
       port=0
