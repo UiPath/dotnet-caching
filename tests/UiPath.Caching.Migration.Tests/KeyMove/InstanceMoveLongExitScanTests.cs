@@ -58,7 +58,7 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
         private readonly int _ticks;
         private readonly TestSignal _waiting = new();
         private InstanceMoveFleet? _fleet;
-        private long _waitsSince;
+        private ITimer? _wait;
         private bool _armed;
 
         private Run(int ticks) => _ticks = ticks;
@@ -121,18 +121,15 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
 
         public ValueTask DisposeAsync() => Fleet.DisposeAsync();
 
-        // The step waits a tick for the scan, looks at the nodes, and waits again. So a wait that began after the last move of the clock shows that its look has ended, and a flag changes only between two looks.
-        private Task LookedAsync()
-        {
-            var now = Fleet.Clock.GetTimestamp();
-            return _waiting.UntilAsync(() => Volatile.Read(ref _waitsSince) == now, "the step waits for the scan again", TestContext.Current.CancellationToken);
-        }
+        // The step waits a tick for the scan, looks at the nodes, and waits again. So a wait that is still armed shows that the look before it has ended, and a flag changes only between two looks.
+        private Task WaitsAsync() =>
+            _waiting.UntilAsync(() => Volatile.Read(ref _wait) is { } wait && Fleet.Clock.DueIn(wait) is not null, "the step waits for the scan", TestContext.Current.CancellationToken);
 
-        private void OnTimer(TimeSpan due)
+        private void OnTimer(ITimer timer, TimeSpan due)
         {
             if (Stepping.Value && due == Tick)
             {
-                Volatile.Write(ref _waitsSince, Fleet.Clock.GetTimestamp());
+                Volatile.Write(ref _wait, timer);
                 _waiting.Pulse();
             }
         }
@@ -151,11 +148,12 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
             if (await Fleet.StateAsync() is { State: KeyMoveStates.Copied, Durable: true })
             {
                 Scans++;
+                await WaitsAsync();
                 for (var tick = 1; tick <= _ticks; tick++)
                 {
                     await During(tick);
                     await Fleet.PassAsync(Tick);
-                    await LookedAsync();
+                    await WaitsAsync();
                 }
 
                 Reads(names[0].ToString());

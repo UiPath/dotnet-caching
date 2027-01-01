@@ -32,8 +32,8 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
 
     public event Action? TimersChanged;
 
-    /// <summary>Raised in the flow that creates a timer, with its due time.</summary>
-    public event Action<TimeSpan>? TimerCreated;
+    /// <summary>Raised in the flow that creates a timer, with the timer and its due time.</summary>
+    public event Action<ITimer, TimeSpan>? TimerCreated;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -162,7 +162,7 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
         TimersChanged?.Invoke();
         _scheduled.Writer.TryWrite(dueTime);
         timerCreated?.Invoke(dueTime);
-        TimerCreated?.Invoke(dueTime);
+        TimerCreated?.Invoke(timer, dueTime);
         Armed();
         return timer;
     }
@@ -404,6 +404,7 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
             lock (owner._gate)
             {
                 owner._timers.Remove(this);
+                Due = TimeSpan.MaxValue;
                 owner.Changed();
             }
 
