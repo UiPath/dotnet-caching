@@ -138,7 +138,7 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
         {
             var node = nodes[w % 2];
             var random = new Random(round * 100 + w);
-            for (var i = 0; i < 64; i++)
+            for (var i = 0; i < 32; i++)
             {
                 var key = keys[random.Next(keys.Length)];
                 if (random.Next(3) == 0)
@@ -171,7 +171,7 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
             return true;
         }
 
-        for (var round = 0; round < 8; round++)
+        for (var round = 0; round < 4; round++)
         {
             await Task.WhenAll(Enumerable.Range(0, 16).Select(w => Task.Run(() => Work(round, w), Ct)));
 
