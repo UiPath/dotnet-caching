@@ -59,9 +59,10 @@ start() {
   local port=$1
   shift
   # The path is looked up inside the container, so no shell on the host can rewrite it.
+  # A server waits 5 seconds by default before it copies its data to a replica that comes back.
   # shellcheck disable=SC2016 # expanded by the shell in the container
   docker run -d --name "$(prefix "$base")-$port" --network host --restart always --entrypoint sh "$image" \
-    -c 'exec "$(command -v "$0")" "$@"' "$server" --port "$port" --save "" --appendonly no --enable-debug-command yes "$@" >/dev/null
+    -c 'exec "$(command -v "$0")" "$@"' "$server" --port "$port" --save "" --appendonly no --enable-debug-command yes --repl-diskless-sync-delay 0 "$@" >/dev/null
 }
 
 wait_ping() {
