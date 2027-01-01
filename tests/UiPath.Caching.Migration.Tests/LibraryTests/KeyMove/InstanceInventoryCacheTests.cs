@@ -324,10 +324,10 @@ public sealed class InstanceInventoryCacheTests
     {
         var cache = new InstanceInventoryCache(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         var generation = new ServerGeneration("run", "replication");
-        var owner = new MasterLayout(new DnsEndPoint("primary", 6379), [new SlotRange(0, HashSlot.Count - 1)], 0);
+        var owner = new MasterLayout(new IPEndPoint(IPAddress.Loopback, 6379), [new SlotRange(0, HashSlot.Count - 1)], 0);
         await cache.ReadAsync(generation, new ClusterLayout([owner]), null, new(false), _ => Task.FromResult(Inventory(1)), Ct);
 
-        var joined = new ClusterLayout([owner, new MasterLayout(new DnsEndPoint("joined", 6379), [], 0)]);
+        var joined = new ClusterLayout([owner, new MasterLayout(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 6379), [], 0)]);
         var result = await cache.ReadAsync(generation, joined, null, new(false), _ => Task.FromResult(Inventory(2)), Ct);
 
         result.Inventory.Movable.Should().Be(2);
