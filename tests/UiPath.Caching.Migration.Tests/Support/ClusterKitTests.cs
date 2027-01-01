@@ -166,6 +166,35 @@ public sealed class ClusterKitTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_failover_that_redis_gave_up_is_asked_for_again()
+    {
+        var asks = 0;
+        var time = new SignalingTimeProvider(DateTimeOffset.UnixEpoch);
+        var interval = TimeSpan.FromMilliseconds(200);
+        var token = TestContext.Current.CancellationToken;
+
+        var failover = ClusterKit.AskUntilAsync(
+            () =>
+            {
+                asks++;
+                return Task.CompletedTask;
+            },
+            () => Task.FromResult(asks == 2),
+            time);
+
+        await time.WaitForTimerWhileRunningAsync(interval, failover, token);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await time.WaitForTimerWhileRunningAsync(interval, failover, token);
+        asks.Should().Be(1, "Redis may still be at work on the first one");
+        time.Advance(TimeSpan.FromSeconds(2));
+        await time.WaitForTimerWhileRunningAsync(interval, failover, token);
+        asks.Should().Be(2);
+        time.Advance(interval);
+
+        await failover.WaitAsync(TimeSpan.FromSeconds(10), token);
+    }
+
+    [Fact]
     public async Task A_settle_timeout_disposes_the_cluster_connection()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
