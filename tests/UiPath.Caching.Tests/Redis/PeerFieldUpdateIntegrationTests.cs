@@ -447,18 +447,20 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
         (await writer.Redis.GetAsync<string>(key, Ct)).Count.Should().Be(setOption == HashCacheSetOption.KeyReplace ? 10 : 11);
     }
 
-    [Fact(Skip = "Flaky: on a loaded runner the first read of the 2,000 fields can find none")]
+    [Fact]
     public async Task A_hash_read_by_pages_carries_no_version_so_the_peer_drops_its_copy_on_the_next_write()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.ServerVersion >= new Version(7, 0), "Only the read script pages a large hash.");
         var writer = Node("a", peerFieldUpdates: true, fieldBatch: 50, readScripts: true);
         var peer = Node("b", peerFieldUpdates: true, fieldBatch: 50, readScripts: true);
+        await WarmAsync(writer, peer);
         var key = Unique();
-        var many = Enumerable.Range(0, 2000).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
-        await writer.Hashes.SetAsync<string>(key, many, TimeSpan.FromMinutes(10), Ct);
-        (await peer.Redis.GetAsync<string>(key, Ct)).Should().HaveCount(2000, "the first read learns that the hash is large");
-        (await peer.Hashes.GetAsync<string>(key, Ct)).Should().HaveCount(2000);
+        var many = Enumerable.Range(0, 600).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+        (await writer.Hashes.SetAsync<string>(key, many, TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
+        await peer.Signals.DeliveredAsync(key, 1, Ct);
+        (await peer.Redis.GetAsync<string>(key, Ct)).Should().HaveCount(600, "the first read learns that the hash is large");
+        (await peer.Hashes.GetAsync<string>(key, Ct)).Should().HaveCount(600);
         peer.Profiler.Reset();
 
         await writer.Hashes.SetAsync<string>(key, Fields(("extra", "1")), new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(10), SetOption: HashCacheSetOption.HashReplace), Ct);
@@ -593,6 +595,7 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
                         o.DefaultCachePolicy = new CachePolicy { Serializer = new SerializerPolicy { Write = "fast" } };
                     }
                 })
+            .WithoutResilience()
             .ObserveRedisSignals(signals)
             .BuildServiceProvider();
         _nodes.Add(provider);
