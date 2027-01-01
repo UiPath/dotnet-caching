@@ -8,12 +8,14 @@ shard_minutes=25
 dry_run=false
 coverage=true
 tfms=(net10.0 net11.0)
+skipped=()
 while (($#)); do
   case "$1" in
     --dry-run) dry_run=true ;;
     --no-coverage) coverage=false ;;
     --tfm) tfms=("$2"); shift ;;
-    *) echo "Usage: $0 [--dry-run] [--no-coverage] [--tfm <tfm>]" >&2; exit 2 ;;
+    --skip) skipped+=("$2"); shift ;;
+    *) echo "Usage: $0 [--dry-run] [--no-coverage] [--tfm <tfm>] [--skip <test project>]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -66,15 +68,15 @@ var integration = classes.Order(StringComparer.Ordinal).ToArray();
 var count = Math.Min(int.Parse(args[3]), integration.Length);
 var groups = Enumerable.Range(0, count + 1).Select(_ => new List<string>()).ToArray();
 groups[0].AddRange(classes.Except(integration).Order(StringComparer.Ordinal));
-// Seconds of the slowest classes in CI run 52869320347, the mean of both frameworks. Those of the two-server collection run one after another, so they are dealt first and no shard gets most of them.
+// Seconds of the slowest classes in CI run 53143728780, the mean of both frameworks. Those of the two-server collection run one after another, so they are dealt first and no shard gets most of them.
 (string Name, int Seconds)[][] slow =
 [
-    [("InstanceMoveStoppedLeaderTests", 302), ("InstanceMoveEndToEndTests", 272), ("InstanceMoveSuffixKeyTests", 177), ("InstanceMoveGroupsTests", 165), ("InstancePromotionTests", 164),
-        ("InstanceStateRebuildTests", 161), ("InstanceMoveRouterRedisTests", 127), ("InstanceMoveWriteWaitRedisTests", 110), ("InstanceNodeTests", 74), ("InstanceExitPublicationTests", 69),
-        ("InstanceWholeMoveTests", 56), ("InstanceWitnessTests", 46), ("InstanceWholeMoveMarkTests", 44), ("FormatMoveEnableTests", 43), ("InstanceMoveFillLoadTests", 41),
-        ("InstanceMoveEvidenceRedisTests", 38), ("InstanceMoveGroupStreamsTests", 38), ("StageDriverReplicaModeTests", 34), ("MoveModePickFleetTests", 31)],
-    [("KeyMoveHashInterleavingTests", 230), ("StateRebuildTests", 144), ("InterleavingHarnessTests", 142), ("FillAfterPeerRemoveModelTests", 116), ("KeyMoveLifecycleTests", 39),
-        ("KeyMoveStartupTests", 36), ("KeyMoveStageRouteTests", 33)],
+    [("InstanceMoveEndToEndTests", 193), ("InstanceMoveStoppedLeaderTests", 147), ("InstancePromotionTests", 120), ("InstanceMoveGroupsTests", 100), ("InstanceWitnessTests", 99),
+        ("InstanceMoveSuffixKeyTests", 80), ("InstanceStateRebuildTests", 78), ("InstanceMoveRouterRedisTests", 74), ("InstanceMoveFillCompactionTests", 60), ("InstanceExitPublicationTests", 58),
+        ("InstanceMoveWriteWaitRedisTests", 57), ("InstanceMoveFillCopiesTests", 51), ("InstanceMoveLongExitScanTests", 47), ("FormatMoveEnableTests", 38), ("InstanceMoveFillLoadTests", 35),
+        ("InstanceWholeMoveTests", 34), ("InstanceWholeMoveMarkTests", 33)],
+    [("KeyMoveHashInterleavingTests", 189), ("StateRebuildTests", 113), ("InterleavingHarnessTests", 85), ("KeyMoveLifecycleTests", 39), ("KeyMoveCodecTests", 33),
+        ("ForeignSourceMoveTests", 31), ("GroupRollbackTests", 30)],
 ];
 var seconds = new int[count + 1];
 foreach (var (name, weight) in slow.SelectMany(list => list.OrderByDescending(item => item.Seconds)))
@@ -111,6 +113,7 @@ dotnet build "$scratch/Discover.csproj" -o "$scratch/helper" --verbosity quiet \
 apps=() plans=() ports=() names=() projects=() frameworks=()
 for project in tests/*/*.csproj; do
   module=$(basename "$project" .csproj)
+  [[ " ${skipped[*]-} " != *" $module "* ]] || { echo "Skipped: $module"; continue; }
   case "$module" in
     # Summed shard wall time of main run 49386727752 (net10.0), with the key move classes' measured share moved to Migration.
     UiPath.Caching.Tests) shards=3; seconds=836 ;;
