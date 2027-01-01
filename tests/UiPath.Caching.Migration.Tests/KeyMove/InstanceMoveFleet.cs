@@ -575,11 +575,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             node.KeyMove.StepAcknowledgement(group);
         }
 
-        // The acknowledgement of a cold start recycles the node's connection in the background, and a write over the closed one fails.
-        for (var node = 0; node < _nodes.Count; node++)
+        foreach (var node in _nodes)
         {
-            await ReconnectTaskOf(node);
-            (await _nodes[node].Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+            await WriteEntryAsync(node);
         }
     }
 
@@ -978,7 +976,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         for (var node = 0; node < _nodes.Count; node++)
         {
-            var reconnect = ReconnectTaskOf(node);
+            var reconnect = ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
             reconnect.Should().NotBeSameAs(Task.CompletedTask, "the node's acknowledgement recycles its connection");
             await reconnect;
             await RewireAsync(_nodes[node].KeyMove!);
@@ -1206,6 +1204,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
     };
 
+    // A node tries a failed write of its entry again, as on a server that answers late or while the acknowledgement of a cold start replaces the node's connection.
+    private static Task WriteEntryAsync(Router node) => UntilAsync(() => node.Advertiser!.WriteAsync(Ct), "the node writes its entry");
+
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
     private static async Task RewireAsync(KeyMoveNode node)
@@ -1308,8 +1309,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     // A pass stands for the drain only once every node acknowledged the state, which the driver records.
-    private Task ReconnectTaskOf(int node) => ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
-
     private Task DrainWhileCopyingAsync(StateRecord state) =>
         state is { Durable: true, State: KeyMoveStates.Copying, HoldAuto: "" } && state.AllAck == state.Id ? StepMoverAsync(InstanceMoverStepKind.Drained) : Task.CompletedTask;
 
@@ -1663,7 +1662,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             await Router.KeyMove!.Monitor.StepAsync(Group, Ct);
             Router.KeyMove.StepAcknowledgement(Group);
-            (await Router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+            await WriteEntryAsync(Router);
         }
 
         public async ValueTask DisposeAsync()
