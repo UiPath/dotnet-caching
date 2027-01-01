@@ -2992,6 +2992,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public bool DoorbellLive => false;
 
+        public bool PollRanOut => false;
+
         public TimeSpan[] Timeouts => [.. _timeouts];
 
         public int PlainWaits => Volatile.Read(ref _plainWaits);
@@ -3047,6 +3049,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public bool DoorbellLive => false;
 
+        public bool PollRanOut => false;
+
         public int Waits => Volatile.Read(ref _waits);
 
         public int Mismatches => Volatile.Read(ref _mismatches);
@@ -3100,6 +3104,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         public bool ObservesReads => inner.ObservesReads;
 
         public bool DoorbellLive => inner.DoorbellLive;
+
+        public bool PollRanOut => inner.PollRanOut;
 
         public void ReadStarting() => inner.ReadStarting();
 

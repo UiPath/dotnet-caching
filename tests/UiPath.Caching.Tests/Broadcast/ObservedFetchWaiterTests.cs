@@ -123,6 +123,8 @@ public sealed class ObservedFetchWaiterTests
 
         public bool DoorbellLive => false;
 
+        public bool PollRanOut => false;
+
         public void ReadStarting()
         {
         }

@@ -46,6 +46,8 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
 
     public bool DoorbellLive => _notifyLive && !_shortened;
 
+    public bool PollRanOut => _timedOut;
+
     /// <summary>Whether the doorbell is live, so a wait lasts the notified interval.</summary>
     internal bool NotifyLive => _notifyLive;
 
