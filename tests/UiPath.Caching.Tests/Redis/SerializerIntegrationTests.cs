@@ -327,7 +327,9 @@ public class SerializerIntegrationTests(RedisContainerFixture fixture)
             services.AddSingleton<ICachingTelemetryProvider>(telemetry);
         }
 
+        // With the default request timeout a read that the server answers late is a miss, and these tests check values.
         return services
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {
