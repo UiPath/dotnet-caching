@@ -122,6 +122,8 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
         Acknowledged(merge, [WriteOutcome.Committed]).Any(o => Same(Apply(o, Original), Original)).Should().BeFalse("the merge changed a, and the original still has 1");
         Acknowledged(merge, [WriteOutcome.Committed]).Any(o => Same(Apply(o, Original), new Dictionary<string, string>(Original) { ["a"] = "m" })).Should().BeTrue();
         Acknowledged(merge, [WriteOutcome.NotSent]).Any(o => Same(Apply(o, Original), Original)).Should().BeTrue("a merge that was not sent changes nothing");
+        Acknowledged(merge, [WriteOutcome.Unknown]).Select(o => Apply(o, Original)!["a"]).Should().BeEquivalentTo(["1", "m"], "a merge with an unknown end is in the hash or not");
+        Acknowledged(both, [WriteOutcome.Committed, WriteOutcome.Unknown]).Any(o => Same(Apply(o, Original), Original)).Should().BeFalse("the merge was acknowledged, whatever became of the replace");
         Acknowledged(both, [WriteOutcome.Committed, WriteOutcome.Committed]).Any(o => Same(Apply(o, Original), new Dictionary<string, string> { ["x"] = "r" })).Should().BeTrue("the replace after the merge supersedes it");
         Acknowledged(both, [WriteOutcome.Committed, WriteOutcome.Committed]).Any(o => Same(Apply(o, Original), new Dictionary<string, string> { ["d"] = "m" })).Should().BeFalse();
         Acknowledged(both, [WriteOutcome.Committed, WriteOutcome.Committed]).Any(o => Same(Apply(o, Original), withMerge)).Should().BeFalse("a replace acknowledged after the merge leaves no trace of the original");
@@ -192,7 +194,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
     private static List<Dictionary<string, string>?> Reachable(Scenario scenario)
     {
         var states = new List<Dictionary<string, string>?>();
-        foreach (var order in Orders([.. Enumerable.Range(0, scenario.Operations.Length)], subsets: true))
+        foreach (var order in Orders([.. Enumerable.Range(0, scenario.Operations.Length)]))
         {
             states.Add(Apply(order.Select(i => scenario.Operations[i]), Original));
             states.Add(Apply(order.Select(i => scenario.Operations[i]), null));
@@ -201,30 +203,23 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
         return states;
     }
 
-    // The operations that answered committed in every order, and the ones that were never sent not at all; a read changes nothing.
+    // The operations that answered committed in every order, the ones with an unknown end both applied and not, and the ones that were never sent not at all; a read changes nothing.
     private static IEnumerable<IEnumerable<Operation>> Acknowledged(Scenario scenario, WriteOutcome?[] outcomes)
     {
-        var applied = Enumerable.Range(0, scenario.Operations.Length).Where(i => outcomes[i] == WriteOutcome.Committed && scenario.Operations[i].Changes).ToList();
-        return Orders(applied, subsets: false).Select(order => order.Select(i => scenario.Operations[i]));
+        var writes = Enumerable.Range(0, scenario.Operations.Length).Where(i => scenario.Operations[i].Changes).ToLookup(i => outcomes[i]);
+        return Orders([.. writes[WriteOutcome.Committed], .. writes[WriteOutcome.Unknown]])
+            .Where(order => writes[WriteOutcome.Committed].All(order.Contains))
+            .Select(order => order.Select(i => scenario.Operations[i]));
     }
 
-    private static IEnumerable<List<int>> Orders(List<int> items, bool subsets)
+    // Every order of every subset of the items, the empty one included.
+    private static IEnumerable<List<int>> Orders(List<int> items)
     {
-        if (items.Count == 0)
-        {
-            yield return [];
-            yield break;
-        }
-
-        if (subsets)
-        {
-            yield return [];
-        }
-
+        yield return [];
         foreach (var item in items)
         {
             var rest = items.Where(i => i != item).ToList();
-            foreach (var tail in Orders(rest, subsets))
+            foreach (var tail in Orders(rest))
             {
                 yield return [item, .. tail];
             }
