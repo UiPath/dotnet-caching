@@ -403,17 +403,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         if (_observedPasses.GetValueOrDefault(Moving) != state.Id)
         {
             await AdvanceMoverPollAsync(Clock);
-            var units = (await Node.ScanUnits!.ListAsync(Ct)).Count;
-            for (var i = 0; i < units; i++)
-            {
-                await MoverClock.NextTimerAsync(delay => delay == MoverPassPause, Ct);
-            }
-
             _observedPasses[Moving] = state.Id;
         }
 
-        var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
-        (await passes.FinishedAfterAckAsync(Moving, direction, Ct)).Should().BeTrue();
+        await PassUntilCleanAsync(direction);
     }
 
     /// <summary>Lets the movers of a host with two groups pass until <paramref name="group"/> had a pass with nothing to retry. Each group has its own mover, and one step of the clock wakes them all.</summary>
@@ -434,15 +427,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     {
         _observedPasses[Moving] = (await StateAsync()).Id;
         await AdvanceMoverPollAsync(Clock);
-        var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
-        var waits = 0;
-        while (!await passes.FinishedAfterAckAsync(Moving, direction, Ct))
-        {
-            (waits++).Should().BeLessThan(200, $"a mover pass must finish with nothing to retry, {Diagnostics()}");
-
-            // A pass that comes too early waits for what is left of its pace, which is no whole pause.
-            MoverClock.Advance(await MoverClock.NextTimerAsync(Ct));
-        }
+        await PassUntilCleanAsync(direction);
     }
 
     public async Task ExpectAlertAsync(string code, string? gate = null, string? detail = null)
@@ -918,6 +903,20 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             key => standard + key + "}",
             key => key.EndsWith('}') ? Parse(key[..^1], standard) : null,
             Kind: kind);
+    }
+
+    // The timer of a pass says nothing about its move: one of the pass before a new state id can still be unread. Only the record of the pass does.
+    private async Task PassUntilCleanAsync(string direction)
+    {
+        var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
+        var waits = 0;
+        while (!await passes.FinishedAfterAckAsync(Moving, direction, Ct))
+        {
+            (waits++).Should().BeLessThan(200, $"a mover pass must finish with nothing to retry, {Diagnostics()}");
+
+            // A pass that comes too early waits for what is left of its pace, which is no whole pause.
+            MoverClock.Advance(await MoverClock.NextTimerAsync(Ct));
+        }
     }
 
     private async Task<StepOutcome?> StepOnceAsync()
