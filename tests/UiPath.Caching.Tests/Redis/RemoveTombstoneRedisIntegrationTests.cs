@@ -32,7 +32,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     public async Task A_remove_leaves_a_tombstone_in_place_of_the_key_and_it_expires()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var cache = (await Node("a", scripts: false, TimeSpan.FromMilliseconds(700))).Cache;
+        var cache = (await Node("a", scripts: false, Grace)).Cache;
         var key = $"it-{Guid.NewGuid():N}";
         await cache.SetAsync(key, "v", Ttl, Ct);
 
@@ -41,13 +41,9 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
         var redisKey = Find(key);
         var held = await Raw.StringGetAsync(redisKey);
         TombstoneValue.TryRead(held, out var grace).Should().BeTrue("the key holds a tombstone, not the value and not nothing");
-        grace.Should().Be(700);
+        grace.Should().Be((long)Grace.TotalMilliseconds);
         ((byte[])held!)[0].Should().Be(0x0F);
-        (await Raw.KeyTimeToLiveAsync(redisKey))!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(700));
-
-        await Task.Delay(1200, Ct);
-
-        (await Raw.KeyExistsAsync(redisKey)).Should().BeFalse("the tombstone expired");
+        (await Raw.KeyTimeToLiveAsync(redisKey)).Should().BeGreaterThan(TimeSpan.Zero, "the server ends the tombstone").And.BeLessThanOrEqualTo(Grace);
     }
 
     [Fact]

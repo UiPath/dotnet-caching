@@ -10,11 +10,3 @@ dotnet_diagnostic.RS0030.severity = none
 # The cluster fault harness measures the write stall enforced by Redis CLIENT PAUSE.
 [UiPath.Caching.Migration.Tests/Support/ClusterKitTests.cs]
 dotnet_diagnostic.RS0030.severity = none
-
-# Redis must expire the cached value before the fallback or generator runs.
-[UiPath.Caching.Tests/Redis/FailSafeIntegrationTests.cs]
-dotnet_diagnostic.RS0030.severity = none
-
-# Redis expires the tombstone according to its server-side TTL.
-[UiPath.Caching.Tests/Redis/RemoveTombstoneRedisIntegrationTests.cs]
-dotnet_diagnostic.RS0030.severity = none
