@@ -27,7 +27,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var kit = rk.Kit;
         var moved = await rk.MoveToS1Async();
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var node = Node(kit, alerts);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
@@ -116,7 +116,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var old = InterceptingProxy.Wrap(kit.Views.SourcePrefixed, (_, _) => replaced ? throw new ObjectDisposedException("the replaced connection") : InterceptingProxy.Proceed);
         var source = old;
         var views = MoveViews.Create(() => source, () => kit.Views.Destination, kit.Views.SourcePrefix, kit.Views.Changes);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var node = Node(kit, alerts, views);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
@@ -254,7 +254,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var kit = rk.Kit;
         var moved = await rk.MoveToS1Async();
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var versioned = new KeyMoveCache("c1", kit.Group, false, false, false, null, "l:c1:*", k => "l:c1:" + k, k => k, "n:c1:*", k => "n:c1:" + k, k => k) { Version = "v1" };
         var node = Node(kit, alerts, caches: [versioned]);
         using var connector = Connector(kit);
@@ -905,7 +905,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
         var state = (await kit.ReadStateAsync())!;
         IReadOnlyList<NodeAdvert> fleet = [PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group)];
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var probed = await SnapshotAsync(kit, Ct);
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
         using var stepped = new SemaphoreSlim(0);
@@ -945,7 +945,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
         var state = (await kit.ReadStateAsync())!;
         IReadOnlyList<NodeAdvert> fleet = [PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group)];
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var probed = await SnapshotAsync(kit, Ct);
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
         using var stepped = new SemaphoreSlim(0);
@@ -1000,7 +1000,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task An_instance_leader_with_no_dry_run_runs_its_own_over_the_source_and_then_starts()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var (node, connector) = await StartReadyAsync(kit, alerts, stepped, movers: true);
         using var _ = connector;
@@ -1060,7 +1060,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             };
         }
 
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, alerts, stepped: stepped, driver: driver);
         using var connector = Connector(kit);
@@ -1136,7 +1136,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         IReadOnlyList<NodeAdvert> Fleet() => failing
             ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the node list is down")
             : blip ? [Acting("n1", big + 7), Acting("n3", big + 7)] : [Acting("n1", big + 7)];
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, alerts, stepped: stepped, driver: driver);
         using var connector = Connector(kit);
@@ -1195,7 +1195,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task A_force_init_without_a_node_list_is_refused_and_names_the_reason()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var node = Node(kit, alerts, stepped: stepped);
         using var connector = Connector(kit);
@@ -1218,7 +1218,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task An_instance_leader_after_a_closed_router_move_passes_the_start_and_X1_takes_its_claim()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var (node, connector) = await StartReadyAsync(kit, alerts, stepped);
         using var _ = connector;
@@ -1268,7 +1268,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task An_instance_leader_whose_gate_refuses_after_the_pend_drops_that_pend_on_both_instances()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
 
         using var stepped = new SemaphoreSlim(0);
 
@@ -1293,7 +1293,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task A_durable_group_whose_start_was_refused_starts_once_the_cause_is_gone()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         var evicting = true;
         var (node, connector) = await StartReadyAsync(kit, alerts, stepped, durable: true, topology: side =>
@@ -1323,7 +1323,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         const string refused = "unsupported_cache_fleet:c1";
         const string alert = "older_node_refuses_writes";
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         List<NodeAdvert> fleet = [];
         // A durable hash with an origin: its writes on an earlier build skip the wait, so it holds the step and is not told of as refused.
@@ -1388,7 +1388,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task The_copy_gate_of_a_durable_group_does_not_count_the_probe_key_its_passes_write()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         using var stepped = new SemaphoreSlim(0);
         List<NodeAdvert> fleet = [];
         var (node, connector) = await StartReadyAsync(kit, alerts, stepped, durable: true, advertised: fleet);
@@ -1432,7 +1432,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
         var state = (await kit.ReadStateAsync())!;
         IReadOnlyList<NodeAdvert> fleet = [PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group)];
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var probed = await SnapshotAsync(kit, Ct);
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
         using var stepped = new SemaphoreSlim(0);
@@ -1464,7 +1464,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await rk.MoveToS1Async();
         var state = (await kit.ReadStateAsync())!;
         IReadOnlyList<NodeAdvert> fleet = [PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group)];
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var probed = await SnapshotAsync(kit, Ct);
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
         using var stepped = new SemaphoreSlim(0);
@@ -1489,7 +1489,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
-    internal static KeyMoveNode Node(TwoServerKit kit, List<KeyMoveAlert> alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null, InstanceMovePauseSettings? pause = null, bool movers = false, bool replicated = false, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, Action<InstanceDurabilityReading>? readingTaken = null) =>
+    internal static KeyMoveNode Node(TwoServerKit kit, AlertLog alerts, MoveViews? views = null, InstanceRollWatch? rolls = null, IMigrationStageSource? stages = null, bool durable = false, IReadOnlyList<KeyMoveCache>? caches = null, SemaphoreSlim? stepped = null, InstanceGateParts? gates = null, FakeGroupFacts? facts = null, StageDriverOptions? driver = null, TimeSpan? clockSkew = null, InstanceMovePauseSettings? pause = null, bool movers = false, bool replicated = false, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, Action<InstanceDurabilityReading>? readingTaken = null) =>
         new(
             new KeyMoveSetup(
                 [new GroupRegistration(kit.Group, true, true, ["c1"], InstanceMove: true)],
@@ -1509,10 +1509,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 PauseSettings = pause is null ? null : () => pause,
                 Alert = alert =>
                 {
-                    lock (alerts)
-                    {
-                        alerts.Add(alert);
-                    }
+                    alerts.Add(alert);
 
                     // A loop step that failed ends with this alert and no step.
                     if (alert.Code == "step_failed")
@@ -1552,7 +1549,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
     // The row reads the one pass it steps itself: the loop's own first step ran without the lease, and the long interval keeps the loop from stepping again.
     // With movers the node runs its own dry run on the first step, so no stamp is seeded.
-    internal static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, bool movers = false, bool durable = false, List<NodeAdvert>? advertised = null, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, bool refill = false, bool seed = true, InstanceMoveGateSettings? settings = null, bool durableHash = false)
+    internal static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, AlertLog alerts, SemaphoreSlim stepped, bool movers = false, bool durable = false, List<NodeAdvert>? advertised = null, Func<RecordSide, IStateTopology>? topology = null, Func<IReplicaModes, IReplicaModes>? modes = null, bool refill = false, bool seed = true, InstanceMoveGateSettings? settings = null, bool durableHash = false)
     {
         var replicated = durable || durableHash;
         if (seed)
@@ -1602,13 +1599,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return (node, connector);
     }
 
-    internal static List<KeyMoveAlert> Alerts(List<KeyMoveAlert> alerts, string code)
-    {
-        lock (alerts)
-        {
-            return [.. alerts.Where(alert => alert.Code == code)];
-        }
-    }
+    internal static List<KeyMoveAlert> Alerts(AlertLog alerts, string code) => [.. alerts.Where(alert => alert.Code == code)];
 
     // A move started by its first transition carries a move id, which the pause stores its generations under.
     internal static InstanceGateParts Gates(TwoServerKit kit, IAdvertSource sourceAdverts, CapabilitySnapshot probed, TimeSpan? bound) => new(

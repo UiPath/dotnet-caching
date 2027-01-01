@@ -622,7 +622,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             new Router(new RouterCore(Kit.Time, TestSettings.Of(_ => true), NullLogger.Instance), Array.Empty<Func<RouterCore, (string Name, Type Type, object Cache)>>()) { KeyMove = _node },
             null!);
 
-        public List<KeyMoveAlert> AlertList { get; } = [];
+        public AlertLog AlertList { get; } = [];
 
         public List<Swap> Swaps { get; } = [];
 

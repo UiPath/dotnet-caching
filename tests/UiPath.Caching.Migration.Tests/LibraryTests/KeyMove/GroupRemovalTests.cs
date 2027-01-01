@@ -234,7 +234,7 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
         var state = await Walk(kit, ("S1", "fwd", 0), ("S3", "fwd", 1), ("S4", "fwd", 1), ("S5", "fwd", 1));
         await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.Swept, state.Id)], []);
-        var alerts = new List<KeyMoveAlert>();
+        var alerts = new AlertLog();
         var node = new KeyMoveNode(Setup(kit.Group, [new GroupRegistration(kit.Group, true, true, ["q"])], [SetCache(kit.Group, k => "n:q:" + k)]) with { Alert = alerts.Add }, kit.Time);
         var connector = Substitute.For<IRedisConnector>();
         connector.Database.Returns(kit.Mux.GetDatabase());
