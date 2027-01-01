@@ -460,9 +460,9 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     /// <summary>Whether the check takes the group's position from the server: after a reconnect, a full batch, and on the first read once the time between two such checks has passed.</summary>
     private bool CheckDue() => _checkForGap || !_caughtUp || _checkedAt is not { } at || _clock.GetElapsedTime(at) >= CheckInterval();
 
-    /// <summary>The PollInterval, or while the doorbell is live the idle interval: XINFO GROUPS answers a row per node, and between two of them each read is checked against the position it knows.</summary>
+    /// <summary>The shortest poll wait, so that every poll is checked, or while the doorbell is live the idle interval: XINFO GROUPS answers a row per node, and between two of them each read is checked against the position it knows.</summary>
     private TimeSpan CheckInterval() =>
-        _waiter.DoorbellLive && _context.PositionCheckInterval is { } live && live > _context.PollInterval ? live : _context.PollInterval;
+        _waiter.DoorbellLive && _context.PositionCheckInterval is { } live && live > _context.PollInterval ? live : _context.PollInterval * SignalingFetchWaiter.LeastShare;
 
     private async Task<bool> ProcessException(Exception ex)
     {

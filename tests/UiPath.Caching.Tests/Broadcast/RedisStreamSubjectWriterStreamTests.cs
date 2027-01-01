@@ -781,13 +781,40 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         var (_, _, reader) = await StartLiveAsync("7.0.0", checkMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null);
         var asked = _stream.Calls(Op.Groups);
 
-        _clock.Advance(LivePoll - TimeSpan.FromMilliseconds(1));
+        _clock.Advance((LivePoll * 0.8) - TimeSpan.FromMilliseconds(1));
         await reader.ReadAsync();
         _stream.Calls(Op.Groups).Should().Be(asked);
 
         _clock.Advance(TimeSpan.FromMilliseconds(1));
         await reader.ReadAsync();
         _stream.Calls(Op.Groups).Should().Be(asked + 1);
+    }
+
+    [Theory]
+    [InlineData("6.2.0")]
+    [InlineData("7.0.0")]
+    public async Task Without_a_doorbell_every_poll_takes_the_group_position_from_the_server_also_after_the_shortest_wait(string version)
+    {
+        _redis.Version.Returns(Version.Parse(version));
+        _stream.HasCounts = version.StartsWith('7');
+        var reader = new ObservedFetchWaiter(new SignalingFetchWaiter(LivePoll, timeProvider: _clock, spread: new Drawn(1.0)));
+        _disposables.Add(reader);
+        _disposables.Add(Create(reader, LivePoll));
+        await reader.ReadAsync();
+        (await WaitUntil(() => _stream.HasGroup)).Should().BeTrue();
+        Add("a");
+        await reader.ReadAsync();
+        await reader.ReadAsync();
+        var asked = _stream.Calls(Op.Groups);
+
+        for (var poll = 1; poll <= 3; poll++)
+        {
+            await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(LivePoll * 0.8));
+            var reads = reader.Reads;
+            _clock.Advance(LivePoll * 0.8);
+            await _clock.WhenTimerAsync(() => reader.Reads > reads && _clock.HasTimerDueIn(LivePoll * 0.8));
+            _stream.Calls(Op.Groups).Should().Be(asked + poll, "a poll that does not ask can move the group past a loss");
+        }
     }
 
     private static Task Reached(Held held) => held.Reached.WaitAsync(TestContext.Current.CancellationToken);

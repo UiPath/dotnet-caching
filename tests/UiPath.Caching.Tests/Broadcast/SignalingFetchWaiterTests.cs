@@ -755,16 +755,21 @@ public class SignalingFetchWaiterTests
         await wait.WaitAsync(TestContext.Current.CancellationToken);
     }
 
-    [Fact]
-    public async Task A_short_poll_wait_never_rounds_down_to_no_wait()
+    [Theory]
+    [InlineData(1.0, 1.0)]
+    [InlineData(1.2, 1.2)]
+    [InlineData(2.5, 2.5)]
+    [InlineData(9.0, 9.0)]
+    [InlineData(10.0, 9.0)]
+    public async Task A_short_poll_wait_rounds_up_and_never_past_its_interval(double interval, double expected)
     {
         var clock = NewClock();
-        using var sut = new SignalingFetchWaiter(1.Milliseconds(), timeProvider: clock, spread: new Drawn(1.0));
+        using var sut = new SignalingFetchWaiter(TimeSpan.FromMilliseconds(interval), timeProvider: clock, spread: new Drawn(0.5));
 
         var wait = sut.WaitAsync(CancellationToken.None);
 
-        clock.NextTimerDueIn.Should().Be(1.Milliseconds());
-        clock.Advance(1.Milliseconds());
+        clock.NextTimerDueIn.Should().Be(TimeSpan.FromMilliseconds(expected));
+        clock.Advance(TimeSpan.FromMilliseconds(expected));
         await wait.WaitAsync(TestContext.Current.CancellationToken);
     }
 
@@ -1045,13 +1050,5 @@ public class SignalingFetchWaiterTests
     {
         wait.IsCompleted.Should().BeFalse();
         return Task.CompletedTask;
-    }
-
-    /// <summary>Draws the given numbers in turn, and the last one from then on.</summary>
-    private sealed class Drawn(params double[] values) : Random
-    {
-        private int _next;
-
-        public override double NextDouble() => values[Math.Min(_next++, values.Length - 1)];
     }
 }
