@@ -785,6 +785,7 @@ public class SignalingFetchWaiterTests
         sut.Ring();
 
         await clock.WhenTimerAsync(() => clock.HasTimerDueIn(100.Milliseconds()));
+        clock.NextTimerDueIn.Should().Be(100.Milliseconds());
         clock.Advance(100.Milliseconds());
         await wait.WaitAsync(TestContext.Current.CancellationToken);
     }
