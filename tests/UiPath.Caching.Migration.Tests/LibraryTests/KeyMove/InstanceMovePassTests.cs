@@ -338,7 +338,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         var modes = kit.ModesOn(kit.RawDst);
         var topology = Replicated(kit);
         topology.Wait = (_, _) => 0;
-        List<KeyMoveAlert> alerts = [];
+        AlertLog alerts = [];
         await using var pass = DurablePass(kit, topology, durable: durable, modes: modes, alert: alerts.Add);
 
         await pass.RunAsync(kit.Group, state, fence, Ct);
@@ -381,7 +381,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         var fence = await FenceAsync(kit);
         var topology = Replicated(kit);
         topology.BeforeWait = (_, _) => Task.FromException(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost"));
-        List<KeyMoveAlert> alerts = [];
+        AlertLog alerts = [];
         await using var pass = DurablePass(kit, topology, durable: durable, modes: kit.ModesOn(kit.RawDst), alert: alerts.Add);
 
         await pass.RunAsync(kit.Group, state, fence, Ct);
@@ -404,7 +404,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
         var modes = kit.ModesOn(kit.RawDst);
         var topology = Replicated(kit);
         topology.Wait = (_, _) => 0;
-        List<KeyMoveAlert> alerts = [];
+        AlertLog alerts = [];
         await using var pass = DurablePass(kit, topology, modes: modes, alert: alerts.Add);
 
         await pass.RunAsync(kit.Group, state, fence, Ct);
@@ -488,7 +488,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
                 }
             },
         };
-        List<KeyMoveAlert> alerts = [];
+        AlertLog alerts = [];
         await using var pass = DurablePass(kit, Replicated(kit), modes: modes, alert: alerts.Add);
 
         await pass.RunAsync(kit.Group, state, fence, Ct);
@@ -517,7 +517,7 @@ public sealed class InstanceMovePassTests(TwoServerFixture fixture)
                 }
             },
         };
-        List<KeyMoveAlert> alerts = [];
+        AlertLog alerts = [];
         await using var pass = DurablePass(kit, Replicated(kit), modes: modes, alert: alerts.Add);
         async Task PassAsync() => await pass.RunAsync(kit.Group, (await kit.ReadStateAsync())!, fence, Ct);
 

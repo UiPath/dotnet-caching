@@ -342,6 +342,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             await UntilAsync(async () => await connection.GetDatabase().PingAsync() >= TimeSpan.Zero, "the connection answers");
         }
+
+        // A node reads the generations over connections of its own, and one that is still down holds the move in real time while the test clock runs.
+        foreach (var node in _nodes)
+        {
+            var owned = node.KeyMove!.InstanceParts!.Connections;
+            IGenerationSource generations = new GenerationReader(side => owned.Barrier(side).Multiplexer);
+            await UntilAsync(async () => await generations.ReadPairAsync(Ct) is not null, "the node reads the generation of both sides");
+        }
     }
 
     /// <summary>Raises the mark of each side until <paramref name="work"/> ends, as the ticker of a running node does: the marks go by the clock of the servers, which this fleet does not move.</summary>
@@ -569,7 +577,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         foreach (var node in _nodes)
         {
-            (await node.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+            await WriteEntryAsync(node);
         }
     }
 
@@ -1196,6 +1204,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
     };
 
+    // A node tries a failed write of its entry again, as on a server that answers late or while the acknowledgement of a cold start replaces the node's connection.
+    private static Task WriteEntryAsync(Router node) => UntilAsync(() => node.Advertiser!.WriteAsync(Ct), "the node writes its entry");
+
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
     private static async Task RewireAsync(KeyMoveNode node)
@@ -1651,7 +1662,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             await Router.KeyMove!.Monitor.StepAsync(Group, Ct);
             Router.KeyMove.StepAcknowledgement(Group);
-            (await Router.Advertiser!.WriteAsync(Ct)).Should().BeTrue();
+            await WriteEntryAsync(Router);
         }
 
         public async ValueTask DisposeAsync()

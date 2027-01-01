@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -38,8 +39,14 @@ public sealed class NodeListReasonTests
     [InlineData("start.allowed_key:src:cache_pattern:orders:stable=1s/2s", "start.allowed_key:src:cache_pattern:orders:stable=1s/2s")]
     [InlineData("start.allowed_key:dst:cache_pattern:k:stable=1s/2s,start.node_list:view_changed:dst:stable=1s/12s", "start.allowed_key:dst:cache_pattern:k:stable=1s/2s,start.node_list:view_changed:dst")]
     [InlineData("start.standard_empty:standard_keys:7/10,start.node_list:view_changed:stable=1s/12s", "start.standard_empty:standard_keys:7/10,start.node_list:view_changed")]
+    [InlineData("start.node_list:view_changed:src:stable=1s/12s,start.node_list:view_changed:dst:stable=2s/12s", "start.node_list:view_changed:src,start.node_list:view_changed:dst")]
     public void The_elapsed_time_is_left_out_of_what_a_wait_is_known_by(string detail, string expected) =>
         StartGates.WithoutTiming(detail).Should().Be(expected);
+
+    // A time limit runs on real time, so a process that stalls in a match would fail the step of the leader.
+    [Fact]
+    public void The_match_of_a_timed_reason_has_no_time_limit() =>
+        StartGates.StableTiming.MatchTimeout.Should().Be(Regex.InfiniteMatchTimeout);
 
     [Theory]
     [InlineData("start.node_list:view_changed:stable=1s/12s", true)]

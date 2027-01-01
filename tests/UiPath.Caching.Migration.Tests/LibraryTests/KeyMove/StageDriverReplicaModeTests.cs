@@ -622,7 +622,7 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             new Router(new RouterCore(Kit.Time, TestSettings.Of(_ => true), NullLogger.Instance), Array.Empty<Func<RouterCore, (string Name, Type Type, object Cache)>>()) { KeyMove = _node },
             null!);
 
-        public List<KeyMoveAlert> AlertList { get; } = [];
+        public AlertLog AlertList { get; } = [];
 
         public List<Swap> Swaps { get; } = [];
 
@@ -685,18 +685,17 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             Kit.WaitAcknowledgments = Acknowledge;
         }
 
-        // The clock moves once per step: a renewal the lease loop sent on an earlier move can answer after this one's, and date the lease back past its lifetime.
-        // A step that renews moves it in parts of half a lifetime, and still holds the lease with such a renewal. Any other step takes a lease that ran out.
+        // A step that renews moves the clock in parts of half a lifetime, so the lease never runs out. Any other step takes a lease that ran out.
         public async Task<StepOutcome?> StepAsync(TimeSpan later = default, bool renew = false)
         {
             var pause = later + InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(1);
             for (var part = new KeyMoveStateOptions().LeaseTtl / 2; renew && pause > part; pause -= part)
             {
-                Kit.Time.Advance(part);
+                await AdvanceAsync(part);
                 (await _node!.HoldLeaseAsync(Kit.Group)).Should().BeTrue();
             }
 
-            Kit.Time.Advance(pause);
+            await AdvanceAsync(pause);
             (await _node!.HoldLeaseAsync(Kit.Group)).Should().BeTrue();
             return await _node.StepSettledAsync(Kit.Group, Ct);
         }
@@ -814,6 +813,16 @@ public sealed class StageDriverReplicaModeTests(TwoServerFixture fixture)
             _connector?.Dispose();
             _stepped.Dispose();
             await Kit.DisposeAsync();
+        }
+
+        // A renewal of the lease loop that answers after a later move of the clock dates the lease back past its lifetime, so each one has ended before the clock moves again.
+        private async Task AdvanceAsync(TimeSpan by)
+        {
+            Kit.Time.Advance(by);
+            if (by >= InstanceNodeTests.LeaseRenew)
+            {
+                await InstanceNodeTests.LeaseLoopWaitsAsync(Kit.Time);
+            }
         }
 
         private long Acknowledge(RecordSide side, int asked)
