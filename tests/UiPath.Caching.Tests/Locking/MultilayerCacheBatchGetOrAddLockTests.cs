@@ -48,44 +48,39 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
         set;
     }
 
-    [Fact(Skip = "Flaky: a late second batch can call the generator again")]
+    [Fact]
     public async Task Concurrent_identical_batches_invoke_the_generator_once()
     {
+        const int Callers = 16;
         var token = testContextAccessor.Current.CancellationToken;
         KeyValuePair<CacheKey, long>[] entries = [new((CacheKey)"a", 1L), new((CacheKey)"b", 2L)];
         var generatorCalls = 0;
-        var concurrent = 0;
-        var maxConcurrent = 0;
-        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var allMissed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // A cache that is still attaching its topic keeps no local copy, and a batch that takes its keys after the first one ended then generates again.
+        await Sut.GetOrAddAsync<string, long>([new((CacheKey)"warm", 0L)], (_, _) => Task.FromResult<KeyValuePair<long, string?>[]>([new(0L, "v")]), (CachePolicy?)null, token);
+        _innerCache.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
+            .Returns(c =>
+            {
+                KeyValuePair<CacheKey, ICacheEntry<string?>>[] answer = [.. c.Arg<CacheKey[]>()!.Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, Entry(k)))];
+                if (Interlocked.Increment(ref reads) == Callers) { allMissed.TrySetResult(); }
+                return answer;
+            });
 
         async Task<KeyValuePair<long, string?>[]> Generator(long[] requested, CancellationToken ct)
         {
-            var inside = Interlocked.Increment(ref concurrent);
-            int observed;
-            do { observed = Volatile.Read(ref maxConcurrent); if (inside <= observed)
-                {
-                    break;
-                }
-            }
-            while (Interlocked.CompareExchange(ref maxConcurrent, inside, observed) != observed);
-            firstEntered.TrySetResult();
-            await release.Task.WaitAsync(ct);
             Interlocked.Increment(ref generatorCalls);
-            Interlocked.Decrement(ref concurrent);
+
+            // Every batch has missed before this one stores, so the others join the run or find what it stored.
+            await allMissed.Task.WaitAsync(ct);
             return [.. requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id))];
         }
 
-        var tasks = Enumerable.Range(0, 16)
-            .Select(_ => Task.Run(async () => await Sut.GetOrAddAsync<string, long>(entries, Generator, (CachePolicy?)null, token)))
-            .ToArray();
+        var results = await Task.WhenAll(Enumerable.Range(0, Callers)
+            .Select(_ => Task.Run(async () => await Sut.GetOrAddAsync<string, long>(entries, Generator, (CachePolicy?)null, token), token)));
 
-        await firstEntered.Task.WaitAsync(token);
-        release.TrySetResult();
-        var results = await Task.WhenAll(tasks);
-
-        maxConcurrent.Should().Be(1, "the composite lock must serialize generator invocations for the same miss set");
-        generatorCalls.Should().Be(1, "the post-lock re-probe must find the first caller's values");
+        generatorCalls.Should().Be(1, "a batch joins the run in flight, or finds the first caller's values once that has ended");
         results.Should().AllSatisfy(r => r.Select(p => p.Value).Should().Equal(V1AndV2));
     }
 
