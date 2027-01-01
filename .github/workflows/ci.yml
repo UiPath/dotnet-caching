@@ -508,17 +508,24 @@ jobs:
 
       # The pin rides on a private NuGet pack target, so a newer SDK could drop it without an error.
       - name: Check the Migration package pins its library packages
-        shell: bash
+        shell: pwsh
         run: |
-          nuspec=$(unzip -p packages/UiPath.Caching.Migration.[0-9]*.nupkg '*.nuspec')
-          for id in UiPath.Caching UiPath.Caching.Queue; do
-            pinned=$(grep -cE "<dependency id=\"$id\" version=\"\[[^],]+\]\"" <<<"$nuspec" || true)
-            all=$(grep -c "<dependency id=\"$id\" " <<<"$nuspec" || true)
-            if [ "$all" -eq 0 ] || [ "$pinned" -ne "$all" ]; then
-              echo "::error::UiPath.Caching.Migration must depend on exactly one version of $id ($pinned of $all dependencies pinned)"
+          $package = Get-Item packages/UiPath.Caching.Migration.[0-9]*.nupkg
+          $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $entry = $zip.Entries | Where-Object FullName -Like '*.nuspec'
+            $reader = [IO.StreamReader]::new($entry.Open())
+            $nuspec = [xml]$reader.ReadToEnd()
+          }
+          finally { $zip.Dispose() }
+          foreach ($id in 'UiPath.Caching', 'UiPath.Caching.Queue') {
+            $all = @($nuspec.package.metadata.dependencies.group.dependency | Where-Object id -EQ $id)
+            $pinned = @($all | Where-Object version -Match '^\[[^,\]]+\]$')
+            if ($all.Count -eq 0 -or $pinned.Count -ne $all.Count) {
+              Write-Output "::error::UiPath.Caching.Migration must depend on exactly one version of $id ($($pinned.Count) of $($all.Count) dependencies pinned)"
               exit 1
-            fi
-          done
+            }
+          }
 
   # FOSSA runs as its own parallel job (on push only) so it doesn't delay the build.
   fossa:
