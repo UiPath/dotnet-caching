@@ -213,7 +213,7 @@ public sealed class KeyMoveStartupTests
         {
             ["Caching:KeyNamespace"] = "kmstart",
             ["Caching:DefaultCache"] = UsesMemoryDefault(app) ? KnownCacheProviderNames.InMemory : KnownCacheProviderNames.Redis,
-            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
+            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false,connectTimeout=100,syncTimeout=100",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
             ["RouterCaching:KeyNamespace"] = "kmstartrouter",
