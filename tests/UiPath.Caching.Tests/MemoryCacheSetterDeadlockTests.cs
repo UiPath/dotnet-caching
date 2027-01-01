@@ -3,6 +3,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
@@ -37,8 +38,8 @@ public class MemoryCacheSetterDeadlockTests
         _cache.TryGetValue(Key, out _).Should().BeTrue("the refresh keeps the value under its new expiry");
     }
 
-    [Fact(Skip = "Flaky: checks the token before the eviction callback has run")]
-    public void A_refresh_event_before_the_setter_registers_leaves_no_entry()
+    [Fact]
+    public async Task A_refresh_event_before_the_setter_registers_leaves_no_entry()
     {
         var topic = new InlineTopic();
         var tokens = new RefreshedOnCreateTokenFactory(topic);
@@ -49,7 +50,10 @@ public class MemoryCacheSetterDeadlockTests
 
         tokens.Created.Should().Be(2, "the late refresh rebuilds the entry, or the test proves nothing");
         _cache.TryGetValue(Key, out _).Should().BeFalse("the write that rebuilt it commits after, with a token already changed, and removes it");
-        topic.Live.Should().Be(0, "neither token stays subscribed");
+
+        // The memory cache releases the token of an entry that left from a callback on the thread pool.
+        var released = () => topic.Left.UntilAsync(() => topic.Live == 0, TestContext.Current.CancellationToken).WaitAsync(Timeout, TestContext.Current.CancellationToken);
+        await released.Should().NotThrowAsync("neither token stays subscribed");
     }
 
     private static TestCacheEvent Refresh() => new()
@@ -155,6 +159,9 @@ public class MemoryCacheSetterDeadlockTests
 
         public int Live => _observers.Count;
 
+        /// <summary>Told after each subscription that ends.</summary>
+        public TestSignal Left { get; } = new();
+
         public TopicKey TopicKey => "t";
 
         public EventHandler? OnDisposed { get; set; }
@@ -181,7 +188,11 @@ public class MemoryCacheSetterDeadlockTests
 
         private sealed class Subscription(InlineTopic topic, IObserver<ICacheEvent> observer) : IDisposable
         {
-            public void Dispose() => topic._observers.TryRemove(observer, out _);
+            public void Dispose()
+            {
+                topic._observers.TryRemove(observer, out _);
+                topic.Left.Pulse();
+            }
         }
     }
 
