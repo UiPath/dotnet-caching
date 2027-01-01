@@ -451,7 +451,7 @@ public sealed class VersionRegistrationTests : RouterTestBase
         var parts = SegmentVersionFormat.Of("v1");
         keys.KeyOf("k", "v1").Should().Be(format.Format("k", parts));
 
-        Bytes(() => keys.KeyOf("k", "v1")).Should().BeLessThanOrEqualTo(Bytes(() => format.Format("k", parts)));
+        AllocationSamples.Least(() => Bytes(() => keys.KeyOf("k", "v1"))).Should().BeLessThanOrEqualTo(AllocationSamples.Least(() => Bytes(() => format.Format("k", parts))));
     }
 
     [Fact]

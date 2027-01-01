@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -282,7 +283,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await connector.Database.KeyDeleteAsync(streamKey);
         }
     }
-    [Fact(Skip = "Flaky: the sub-second lifetime can end before a loaded runner reads it")]
+    [Fact]
     public async Task A_quarantine_hash_of_a_scoped_maintainer_keeps_a_lifetime_shorter_than_a_second()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -290,9 +291,26 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
 
         var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
         var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
-        using var connector = NewConnector();
-        await connector.ConnectAsync(TestContext.Current.CancellationToken);
-        var db = connector.Database;
+        using var inner = NewConnector();
+        await inner.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = inner.Database;
+
+        // The lifetime is read in the transaction of the script that sets it, so no wait between the two can end the hash first.
+        var lifetimes = new List<TimeSpan?>();
+        async Task<RedisResult> ExpireAndReadAsync(string script, RedisKey[] keys, RedisValue[] values)
+        {
+            var transaction = db.CreateTransaction();
+            var expired = transaction.ScriptEvaluateAsync(script, keys, values);
+            var lifetime = transaction.KeyTimeToLiveAsync(keys[0]);
+            (await transaction.ExecuteAsync()).Should().BeTrue();
+            lifetimes.Add(await lifetime);
+            return await expired;
+        }
+
+        var connector = new InterceptingConnector(inner, before: (method, args) =>
+            method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, ..] && values.Contains("expire")
+                ? (true, ExpireAndReadAsync(script, keys, values))
+                : (false, null));
         await db.StreamAddAsync(streamKey, "field", "value");
         await db.StreamCreateConsumerGroupAsync(streamKey, "group", "0-0");
         await db.StreamReadGroupAsync(streamKey, "group", "pod", StreamPosition.NewMessages);
@@ -317,7 +335,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
 
             // Ten times 50 ms is half a second, which a whole-second expiry reads as none and deletes the hash at once.
-            (await db.KeyTimeToLiveAsync(quarantineKey)).Should().NotBeNull().And.BeGreaterThan(TimeSpan.Zero);
+            lifetimes.Should().ContainSingle().Which.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(500));
         }
         finally
         {

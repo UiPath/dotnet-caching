@@ -32,6 +32,9 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
 
     public event Action? TimersChanged;
 
+    /// <summary>Raised in the flow that creates a timer, with its due time.</summary>
+    public event Action<TimeSpan>? TimerCreated;
+
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     /// <summary>How many timers were ever created, so a test can tell a new timer from one that already existed.</summary>
@@ -159,6 +162,7 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
         TimersChanged?.Invoke();
         _scheduled.Writer.TryWrite(dueTime);
         timerCreated?.Invoke(dueTime);
+        TimerCreated?.Invoke(dueTime);
         Armed();
         return timer;
     }

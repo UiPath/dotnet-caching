@@ -363,8 +363,12 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
     {
         private const int Nodes = 2;
 
+        // Each node has one flow for its strings and one for its hashes.
+        private const int Flows = 2 * Nodes;
+
         private readonly AsyncLocal<Call?> _running = new();
         private readonly Lock _gate = new();
+        private readonly SemaphoreSlim _turns = new(Flows, Flows);
         private int _calls;
 
         public ConcurrentQueue<string> Failed { get; } = new();
@@ -384,6 +388,7 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
                 fleet.WriterOf(node).Unwritten = Ended;
             }
 
+            fleet.Jumps = BetweenCallsAsync;
             using var moved = new CancellationTokenSource();
             var running = Task.Run(() => Task.WhenAll(Enumerable.Range(0, Nodes).SelectMany(node => new[] { StringsAsync(node, moved.Token), HashesAsync(node, moved.Token) })), Ct);
             try
@@ -392,6 +397,7 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
             }
             finally
             {
+                fleet.Jumps = null;
                 await moved.CancelAsync();
                 await running;
             }
@@ -401,7 +407,19 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         public ValueTask DisposeAsync()
         {
             fleet.Clock.Advance(TimeSpan.FromMinutes(5));
+            _turns.Dispose();
             return ValueTask.CompletedTask;
+        }
+
+        private async Task BetweenCallsAsync(Action jump)
+        {
+            for (var flow = 0; flow < Flows; flow++)
+            {
+                await _turns.WaitAsync(Ct);
+            }
+
+            jump();
+            _turns.Release(Flows);
         }
 
         private async Task StringsAsync(int node, CancellationToken moved)
@@ -431,6 +449,19 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         }
 
         private async Task CallAsync(Writer writer, string name, Func<ValueTask<bool>> send)
+        {
+            await _turns.WaitAsync(Ct);
+            try
+            {
+                await SendAsync(writer, name, send);
+            }
+            finally
+            {
+                _turns.Release();
+            }
+        }
+
+        private async Task SendAsync(Writer writer, string name, Func<ValueTask<bool>> send)
         {
             Interlocked.Increment(ref _calls);
             var state = fleet.Followed(writer.Node);

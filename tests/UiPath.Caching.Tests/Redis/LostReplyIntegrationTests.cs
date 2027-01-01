@@ -14,6 +14,11 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
 {
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(5);
 
+    // The client's own timeout runs on real time: short where a test needs it to pass, and otherwise never reached.
+    private static readonly TimeSpan ReplyTimesOut = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ReplyIsAwaited = TimeSpan.FromSeconds(30);
+
+    private readonly ManualTimeProvider _clock = new();
     private readonly string _app = $"lr{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _nodes = [];
     private ReplyHoldingProxy? _proxy;
@@ -23,7 +28,7 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
     [Fact]
     public async Task A_set_whose_reply_timed_out_does_not_overwrite_a_newer_value()
     {
-        var (slow, other) = Caches();
+        var (slow, other) = Caches(ReplyTimesOut);
         await WarmAsync(slow, other);
 
         _proxy!.HoldReplies();
@@ -38,7 +43,7 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
     [Fact]
     public async Task A_set_and_a_remove_are_repeated_after_a_lost_connection()
     {
-        var (slow, other) = Caches();
+        var (slow, other) = Caches(ReplyIsAwaited);
         await WarmAsync(slow, other);
 
         _proxy!.HoldReplies();
@@ -59,7 +64,7 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
     [InlineData(true)]
     public async Task A_set_cache_add_is_not_repeated_so_its_item_is_popped_once(bool connectionLost)
     {
-        var (producer, consumer) = Sets();
+        var (producer, consumer) = Sets(connectionLost ? ReplyIsAwaited : ReplyTimesOut);
         await producer.AddAsync("warm", "x", policy: null, Ct);
         await consumer.AddAsync("warm", "x", policy: null, Ct);
 
@@ -106,7 +111,7 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
     {
         foreach (var cache in caches)
         {
-            (await cache.SetAsync("warm", "x", Ttl, null, Ct)).Should().BeTrue();
+            await UntilAsync(async () => await cache.SetAsync("warm", "x", Ttl, null, Ct));
         }
     }
 
@@ -122,23 +127,23 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
 
     private void SkipUnlessEnabled() => Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
 
-    private (ICache Slow, ICache Other) Caches()
+    private (ICache Slow, ICache Other) Caches(TimeSpan clientTimeout)
     {
-        var (slow, other) = Nodes();
+        var (slow, other) = Nodes(clientTimeout);
         return (Cache(slow), Cache(other));
 
         static ICache Cache(IServiceProvider node) => node.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
     }
 
-    private (ISetCache Slow, ISetCache Other) Sets()
+    private (ISetCache Slow, ISetCache Other) Sets(TimeSpan clientTimeout)
     {
-        var (slow, other) = Nodes();
+        var (slow, other) = Nodes(clientTimeout);
         return (Set(slow), Set(other));
 
         static ISetCache Set(IServiceProvider node) => node.GetRequiredService<IQueueCacheFactory>().CreateSetCache(KnownCacheProviderNames.Redis);
     }
 
-    private (ServiceProvider Slow, ServiceProvider Other) Nodes()
+    private (ServiceProvider Slow, ServiceProvider Other) Nodes(TimeSpan clientTimeout)
     {
         SkipUnlessEnabled();
         var configuration = ConfigurationOptions.Parse(fixture.ConnectionString);
@@ -152,15 +157,16 @@ public sealed class LostReplyIntegrationTests(RedisContainerFixture fixture) : I
         _proxy = new ReplyHoldingProxy(redis);
         configuration.EndPoints.Clear();
         configuration.EndPoints.Add(IPAddress.Loopback, _proxy.Port);
-        // A short client timeout keeps the test quick; the time is real, as the client's own is.
-        configuration.AsyncTimeout = configuration.SyncTimeout = 1000;
+        configuration.AsyncTimeout = configuration.SyncTimeout = (int)clientTimeout.TotalMilliseconds;
         return (Node(configuration.ToString(includePassword: true)), Node(fixture.ConnectionString));
     }
 
     // Commands queue while the client reconnects: the repeat follows at once, and failing fast it would race the new connection.
+    // The library's clock stands still, so its own request timeout never ends a call.
     private ServiceProvider Node(string connection)
     {
         var node = new ServiceCollection()
+            .AddSingleton<TimeProvider>(_clock)
             .AddLogging()
             .AddCaching(b => b.AddRedisConnection(o => (o.ConnectionString, o.FailFastBacklogPolicy) = (connection, false)).AddRedis(_ => { }).AddQueueRedis(), o => o.KeyNamespace = _app)
             .BuildServiceProvider();

@@ -138,11 +138,20 @@ public sealed class CacheClearIntegrationTests(RedisContainerFixture fixture) : 
         var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache<Item>(flavor, new PrefixCacheKeyStrategy("roles"));
         var b = nodeB.GetRequiredService<ICacheFactory>().CreateCache<Item>(flavor, new PrefixCacheKeyStrategy("roles"));
 
-        // Both nodes listen before they hold anything, so no late subscription drops a copy, and B listens only after A wrote, so it hears no write.
+        // Both nodes listen before A writes: a group made just after a write counts it as missed, and B then drops what it read meanwhile.
         await nodeA.ListenAsync(typeof(Item));
+        await nodeB.ListenAsync(typeof(Item));
+
+        // Only the signals of the test hear the writes: the cache of B attaches with its first read, below.
+        nodeB.GetRequiredService<ITopicFactory>().Get().Create(new DefaultTopicKeyStrategy().GetTopicKey(typeof(Item)));
         await a.SetAsync("listed", new Item(1), Hour, Ct);
         await a.SetAsync("unlisted", new Item(2), Hour, Ct);
-        await nodeB.ListenAsync(typeof(Item));
+
+        // Pub/Sub can hand on two events in any order, so each write is waited for. A stream hands them on one by one, so B is done with both once it hears a later one.
+        await signals.DeliveredAsync(":listed", 1, Ct);
+        await signals.DeliveredAsync(":unlisted", 1, Ct);
+        await a.SetAsync("last", new Item(3), Hour, Ct);
+        await signals.DeliveredAsync("last", 1, Ct);
         (await b.GetAsync("listed", Ct)).Should().NotBeNull();
         (await b.GetAsync("unlisted", Ct)).Should().NotBeNull();
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);

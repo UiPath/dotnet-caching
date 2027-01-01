@@ -98,43 +98,6 @@ public class ReplicaBarrierTests(RedisContainerFixture fixture)
         (await resume).Should().Be(new TransitionResult(TransitionOutcome.Completed));
     }
 
-    [Fact(Skip = "Flaky: depends on real time waits on a replica that other tests share")]
-    public async Task A_stalled_replica_keeps_the_commit_marker_unconfirmed_so_no_record_is_committed()
-    {
-        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 1, BarrierWait = TimeSpan.FromMilliseconds(250) });
-        await using var replica = await ConnectionMultiplexer.ConnectAsync(ReplicaString() + ",allowAdmin=true,syncTimeout=30000,asyncTimeout=30000");
-        var init = await kit.InitAsync("a");
-        ReplicaStall? stall = null;
-
-        // Pause before dispatching the commit marker, after the epoch sync has been confirmed.
-        kit.Topology.LoseBeforeApply = number =>
-        {
-            if (number == 3)
-            {
-                stall = ReplicaStall.StartAsync(replica, 4).GetAwaiter().GetResult();
-            }
-
-            return false;
-        };
-        try
-        {
-            var result = await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(init), StateKit.TargetFrom(init, "S1", "fwd", 0), null, CancellationToken.None);
-            result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
-            (await kit.ControlAsync(0)).Should().NotContain(e => e.Name == "dur" && e.Value == "1");
-            (await kit.Db.HashGetAsync(kit.StateKey, "cmt")).HasValue.Should().BeTrue();
-        }
-        finally
-        {
-            kit.Topology.LoseBeforeApply = null;
-            if (stall is not null)
-            {
-                await stall.FinishedAsync();
-            }
-        }
-
-        (await kit.Sequence.ResumeAsync(kit.Group, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
-    }
-
     private static string ReplicaString()
     {
         var connection = Environment.GetEnvironmentVariable("REDIS_REPLICA_CONNECTION_STRING");

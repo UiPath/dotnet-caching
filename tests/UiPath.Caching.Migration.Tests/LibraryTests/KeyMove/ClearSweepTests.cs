@@ -4,11 +4,23 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-// The coordinator driving the real sweep of N, with the lock lost during it and with a gate that cannot be closed on one slot of a cluster.
+// The coordinator driving the real sweep of N, with the lock lost during it and with a gate that cannot be closed on one of the slots.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class ClearSweepTests(RedisContainerFixture fixture)
 {
+    // How many gates of cache a this Clear reopened, how many are open, and how many of cache b are still closed by someone else.
+    private const string CountGates = """
+        local reopened, open, other = 0, 0, 0
+        for _, key in ipairs(KEYS) do
+            local a = redis.call('HGET', key, 'c:a')
+            if string.sub(a, 1, 5) == 'OPEN:' then open = open + 1 end
+            if a ~= 'OPEN:before' then reopened = reopened + 1 end
+            if redis.call('HGET', key, 'c:b') == 'CLOSED:other' then other = other + 1 end
+        end
+        return {reopened, open, other}
+        """;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -136,38 +148,43 @@ public sealed class ClearSweepTests(RedisContainerFixture fixture)
         }
     }
 
-    [Fact(Skip = "Flaky: the cleanup of all slots can time out on a loaded runner")]
+    [Fact]
     public async Task A_gate_that_cannot_be_closed_on_one_slot_reopens_every_gate_this_clear_closed_and_nothing_else_and_sweeps_nothing()
     {
-        await using var kit = await StateKit.ClusterAsync(true);
+        Assert.SkipWhen(fixture.IsCluster, "One script takes the records of all slots, which a cluster refuses.");
+
+        // One server holds the control records of all slots of a cluster, and one command seeds, reads or deletes them all, so only the Clear sends a command per slot.
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, connectionString: fixture.ConnectionString + ",asyncTimeout=60000,syncTimeout=60000");
         var init = await kit.InitAsync("a", "b");
         (await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(init), StateKit.TargetFrom(init, "S1", "fwd", 0), null, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
-        var control = new MoveScripts(kit.ControlDb, true, kit.Mux.GetServers().Min(s => s.Version)!);
         var state = (await kit.Store.ReadAsync(kit.Group, Ct))!;
-        var slots = kit.Names.SlotSet();
+        var names = new MoveKeyNames(string.Empty, StateKit.Library, cluster: true);
         const int broken = 15000;
-        foreach (var chunk in slots.Chunk(512))
-        {
-            // Another cache's gates are closed by someone else, on every slot.
-            var closed = await Task.WhenAll(chunk.Select(s => control.GateAsync(kit.Names.Control(kit.Group, s), state.Id, "b", "CLOSED:other")));
-            closed.Should().OnlyContain(c => c == MoveScripts.Written);
-        }
-
-        await kit.ControlDb.KeyDeleteAsync(kit.Names.Control(kit.Group, broken));
+        var broke = names.Control(kit.Group, broken);
+        RedisKey[] gates = [.. names.SlotSet().Where(slot => slot != broken).Select(slot => names.Control(kit.Group, slot))];
         var swept = false;
         var hooks = new ClearHooks(_ => Task.CompletedTask, _ => Task.Run(() => swept = true), _ => Task.CompletedTask);
-        var coordinator = new ClearCoordinator(kit.Store, kit.Scripts, control, kit.Records, kit.Names, kit.Options, kit.Time);
+        var control = new MoveScripts(kit.ControlDb, true, fixture.ServerVersion);
+        var coordinator = new ClearCoordinator(kit.Store, kit.Scripts, control, new ControlRecordReader(kit.ControlDb, names), names, kit.Options, kit.Time);
 
-        (await coordinator.ClearAsync(kit.Group, "a", hooks, Ct)).Should().Be(ClearOutcome.Unavailable);
-
-        swept.Should().BeFalse();
-        foreach (var chunk in slots.Where(s => s != broken).Chunk(512))
+        try
         {
-            var gates = await Task.WhenAll(chunk.Select(async s => (a: (string?)await kit.ControlDb.HashGetAsync(kit.Names.Control(kit.Group, s), "c:a"), b: (string?)await kit.ControlDb.HashGetAsync(kit.Names.Control(kit.Group, s), "c:b"))));
-            gates.Should().OnlyContain(g => g.a!.StartsWith("OPEN:", StringComparison.Ordinal), "the rollback reopened what this Clear closed");
-            gates.Should().OnlyContain(g => g.b == "CLOSED:other", "another gate of the group is not this Clear's to reopen");
-        }
+            // Another cache's gates are closed by someone else, on every slot.
+            await kit.Db.ScriptEvaluateAsync("for _, key in ipairs(KEYS) do redis.call('HSET', key, 'id', ARGV[1], 'c:a', 'OPEN:before', 'c:b', 'CLOSED:other') end", gates, [state.Id]);
 
-        (await kit.Db.KeyExistsAsync(kit.Names.ClearLock(kit.Group, "a"))).Should().BeFalse();
+            (await coordinator.ClearAsync(kit.Group, "a", hooks, Ct)).Should().Be(ClearOutcome.Unavailable);
+
+            swept.Should().BeFalse();
+            var counts = (long[])(await kit.Db.ScriptEvaluateAsync(CountGates, gates))!;
+            counts[0].Should().BeGreaterThanOrEqualTo(broken, "this Clear closed the gates of the slots before the broken one");
+            counts[1].Should().Be(gates.Length, "the rollback reopened what this Clear closed");
+            counts[2].Should().Be(gates.Length, "another gate of the group is not this Clear's to reopen");
+            (await kit.Db.KeyExistsAsync(broke)).Should().BeFalse();
+            (await kit.Db.KeyExistsAsync(names.ClearLock(kit.Group, "a"))).Should().BeFalse();
+        }
+        finally
+        {
+            await kit.Db.KeyDeleteAsync([broke, .. gates]);
+        }
     }
 }

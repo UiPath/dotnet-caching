@@ -265,7 +265,7 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
         harness.Outcomes("lossy").Should().Be(0);
     }
 
-    [Fact(Skip = "Flaky: assumes the read ends on the thread that completes the reply")]
+    [Fact]
     public async Task A_queued_rewrite_holds_a_copy_and_not_the_buffer_its_read_returned()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
@@ -300,7 +300,6 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
                         {
                             IsBackground = true,
                         };
-                        completer.Start();
                         return handed.Task;
                     }
 
@@ -317,7 +316,10 @@ public class MigrateOnReadIntegrationTests(RedisContainerFixture fixture)
         watching = secondKey;
         var pending = cache.GetAsync<string>(second, policy, Ct).AsTask();
         completer.Should().NotBeNull("the read is sent before the call returns, so the caller's stack no longer holds what the read was handed");
-        completer!.Join();
+
+        // Started only now that the library waits for the read: an await that finds its task ended while it registers goes on with a thread of the pool.
+        completer!.Start();
+        completer.Join();
         pending.IsCompleted.Should().BeTrue("the read ended on the thread that is now gone");
         await pending;
 

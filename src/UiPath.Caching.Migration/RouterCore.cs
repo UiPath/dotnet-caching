@@ -139,28 +139,14 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     /// <summary>Completes when the background work has ended; a task that fails or is stopped counts as ended.</summary>
     public async Task DrainAsync()
     {
-        while (true)
+        // A task can start another one and end at once, so only a look that finds no task at all ends the drain.
+        while (_background.Keys is { Count: > 0 } tasks)
         {
-            var running = new List<Task>();
-            foreach (var task in _background.Keys)
+            foreach (var task in tasks)
             {
-                if (task.IsCompleted)
-                {
-                    _ = task.Exception;
-                    _background.TryRemove(task, out _);
-                }
-                else
-                {
-                    running.Add(task);
-                }
+                await Ended(task).ConfigureAwait(false);
+                _background.TryRemove(task, out _);
             }
-
-            if (running.Count == 0)
-            {
-                return;
-            }
-
-            await Task.WhenAll(running.Select(Ended)).ConfigureAwait(false);
         }
     }
 

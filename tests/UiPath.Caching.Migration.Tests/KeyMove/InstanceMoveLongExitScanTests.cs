@@ -52,8 +52,13 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
 
     private sealed class Run : IAsyncDisposable
     {
+        // Set in the flow of a step, which tells its waits from those of the nodes' own loops.
+        private static readonly AsyncLocal<bool> Stepping = new();
+
         private readonly int _ticks;
+        private readonly TestSignal _waiting = new();
         private InstanceMoveFleet? _fleet;
+        private long _waitsSince;
         private bool _armed;
 
         private Run(int ticks) => _ticks = ticks;
@@ -79,6 +84,7 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
                 ["KeyMove:CloseConfirm"] = (8 * Tick).ToString(),
             };
             run._fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { RouterSettings = settings, StepPause = Tick, OnSource = run.On });
+            run.Fleet.Clock.TimerCreated += run.OnTimer;
             try
             {
                 await run.Fleet.SetFlagAsync(3);
@@ -104,7 +110,9 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
             {
                 Fleet.Clock.Advance(Tick);
                 _armed = true;
+                Stepping.Value = true;
                 await Fleet.StepAsync();
+                Stepping.Value = false;
                 state = await Fleet.StateAsync();
             }
 
@@ -112,6 +120,22 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
         }
 
         public ValueTask DisposeAsync() => Fleet.DisposeAsync();
+
+        // The step waits a tick for the scan, looks at the nodes, and waits again. So a wait that began after the last move of the clock shows that its look has ended, and a flag changes only between two looks.
+        private Task LookedAsync()
+        {
+            var now = Fleet.Clock.GetTimestamp();
+            return _waiting.UntilAsync(() => Volatile.Read(ref _waitsSince) == now, "the step waits for the scan again", TestContext.Current.CancellationToken);
+        }
+
+        private void OnTimer(TimeSpan due)
+        {
+            if (Stepping.Value && due == Tick)
+            {
+                Volatile.Write(ref _waitsSince, Fleet.Clock.GetTimestamp());
+                _waiting.Pulse();
+            }
+        }
 
         // The start probes the connector's own database, so it is wrapped only for a step that may scan.
         private IDatabase On(IDatabase database) => !_armed ? database : InterceptingProxy.Wrap(database, (method, args) =>
@@ -123,16 +147,15 @@ public sealed class InstanceMoveLongExitScanTests(TwoServerFixture fixture)
         private async Task<RedisResult> SampleAsync(IDatabase database, string script, RedisKey[] names, RedisValue[] values)
         {
             _armed = false;
+            Stepping.Value = false;
             if (await Fleet.StateAsync() is { State: KeyMoveStates.Copied, Durable: true })
             {
                 Scans++;
                 for (var tick = 1; tick <= _ticks; tick++)
                 {
                     await During(tick);
-                    var created = Fleet.Clock.TimersCreated;
-                    await Fleet.Clock.WaitForTimersAsync(() => Fleet.Clock.HasTimerDueIn(Tick));
                     await Fleet.PassAsync(Tick);
-                    await Fleet.Clock.WaitForTimersAsync(created + 1);
+                    await LookedAsync();
                 }
 
                 Reads(names[0].ToString());

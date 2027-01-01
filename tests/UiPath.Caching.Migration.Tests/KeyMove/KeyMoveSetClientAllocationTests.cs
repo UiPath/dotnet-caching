@@ -10,10 +10,7 @@ public sealed class KeyMoveSetClientAllocationTests
     private const string Key = "queue";
     private static readonly string[] Items = ["a", "b"];
 
-    public static TheoryData<string> Calls() => [.. Call.Names.Select(name => new TheoryDataRow<string>(name)
-    {
-        Skip = name == "members" ? "Flaky: a few bytes of runtime noise can show up in the measured average" : null,
-    })];
+    public static TheoryData<string> Calls() => [.. Call.Names];
 
     [Theory]
     [MemberData(nameof(Calls))]
@@ -33,12 +30,17 @@ public sealed class KeyMoveSetClientAllocationTests
     // The doubles complete inline. Warm up before measuring so JIT allocation stays outside the sample.
     private static async Task<long> AllocatedPerCallAsync(Func<ValueTask<long>> call)
     {
-        const int calls = 128;
         for (var index = 0; index < 768; index++)
         {
             await call();
         }
 
+        return await AllocationSamples.LeastAsync(() => SampleAsync(call));
+    }
+
+    private static async Task<long> SampleAsync(Func<ValueTask<long>> call)
+    {
+        const int calls = 128;
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var index = 0; index < calls; index++)
         {

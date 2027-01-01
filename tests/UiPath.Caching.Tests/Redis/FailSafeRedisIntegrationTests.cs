@@ -24,7 +24,7 @@ public sealed class FailSafeRedisIntegrationTests(RedisContainerFixture fixture)
 
     public ValueTask DisposeAsync() => _rig.DisposeAsync();
 
-    [Fact(Skip = "Flaky: the Redis copy can expire on real time on a loaded runner")]
+    [Fact]
     public async Task A_cold_node_serves_the_Redis_copy_when_its_generator_fails()
     {
         var (_, b, key) = await WarmedAsync();

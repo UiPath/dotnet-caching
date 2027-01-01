@@ -96,6 +96,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ManualTimeProvider Clock { get; }
 
+    /// <summary>Runs each jump of the clock between two steps of a durable state, so a test can let its writes end first: a write gives up after as much time as one jump takes. Null jumps at once.</summary>
+    public Func<Action, Task>? Jumps { get; set; }
+
     /// <summary>The group the calls of the fleet move and read; the other one keeps its stage and flag.</summary>
     public string Moving { get; set; } = Group;
 
@@ -146,8 +149,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await mux.GetServers()[0].ExecuteAsync("SAVE");
     }
 
-    // Each try waits on the server's own answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
-    public static async Task UntilAsync(Func<Task<bool>> reached, string what)
+    public static Task UntilAsync(Func<Task<bool>> reached, string what) => UntilAsync(_ => reached(), what);
+
+    // A try that reaches the server waits on its answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
+    public static async Task UntilAsync(Func<CancellationToken, Task<bool>> reached, string what)
     {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         bound.CancelAfter(ServerWait);
@@ -156,15 +161,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             try
             {
-                if (await reached())
+                if (await reached(bound.Token))
                 {
                     return;
                 }
             }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            catch (Exception ex) when (ex is RedisException or TimeoutException || (ex is OperationCanceledException && !Ct.IsCancellationRequested))
             {
                 last = ex;
             }
+
+            // A connection that is down answers at once, so its reconnect gets a turn before the next try.
+            await Task.Yield();
         }
 
         Assert.Fail($"Timed out until {what}: {last?.Message}");
@@ -348,7 +356,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             var owned = node.KeyMove!.InstanceParts!.Connections;
             IGenerationSource generations = new GenerationReader(side => owned.Barrier(side).Multiplexer);
-            await UntilAsync(async () => await generations.ReadPairAsync(Ct) is not null, "the node reads the generation of both sides");
+            await UntilAsync(async bound => await generations.ReadPairAsync(bound) is not null, "the node reads the generation of both sides");
         }
     }
 
@@ -664,8 +672,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         for (var i = 0; i < steps && stuck is null; i++)
         {
-            Clock.Advance(_options.StepPause ?? StepPause);
-            await DrainWhileCopyingAsync(await StateAsync());
+            var state = await StateAsync();
+            await JumpAsync(state, _options.StepPause ?? StepPause);
+            await DrainWhileCopyingAsync(state);
             Clock.BeforeNextRead(Look);
             if (at == CommitCut.Pending)
             {
@@ -814,7 +823,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         for (var i = 0; i < steps && !At(state, target, direction); i++)
         {
             var pause = _options.StepPause ?? StepPause;
-            Clock.Advance(state.Durable ? pause : _options.PendingPause ?? pause);
+            await JumpAsync(state, state.Durable ? pause : _options.PendingPause ?? pause);
             await DrainWhileCopyingAsync(state);
             await StepAsync();
             state = await StateAsync();
@@ -1205,7 +1214,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     };
 
     // A node tries a failed write of its entry again, as on a server that answers late or while the acknowledgement of a cold start replaces the node's connection.
-    private static Task WriteEntryAsync(Router node) => UntilAsync(() => node.Advertiser!.WriteAsync(Ct), "the node writes its entry");
+    private static Task WriteEntryAsync(Router node) => UntilAsync(bound => node.Advertiser!.WriteAsync(bound), "the node writes its entry");
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
@@ -1240,6 +1249,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     private static Task<string?> RunIdAsync(string endpoint) => InfoAsync(endpoint, "server", "run_id");
+
+    // A write may wait for the end of a pending state, and then it ends only after the next steps.
+    private Task JumpAsync(StateRecord state, TimeSpan by)
+    {
+        if (state.Durable && Jumps is { } jumps)
+        {
+            return jumps(() => Clock.Advance(by));
+        }
+
+        Clock.Advance(by);
+        return Task.CompletedTask;
+    }
 
     private async Task<IReadOnlyList<string>> DataKeysAsync(string endpoint, string connectorPrefix)
     {
