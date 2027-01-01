@@ -151,6 +151,8 @@ public sealed class ClearSweepTests(RedisContainerFixture fixture)
     [Fact]
     public async Task A_gate_that_cannot_be_closed_on_one_slot_reopens_every_gate_this_clear_closed_and_nothing_else_and_sweeps_nothing()
     {
+        Assert.SkipWhen(fixture.IsCluster, "One script takes the records of all slots, which a cluster refuses.");
+
         // One server holds the control records of all slots of a cluster, and one command seeds, reads or deletes them all, so only the Clear sends a command per slot.
         await using var kit = await StateKit.StandaloneAsync(fixture, true, connectionString: fixture.ConnectionString + ",asyncTimeout=60000,syncTimeout=60000");
         var init = await kit.InitAsync("a", "b");

@@ -147,7 +147,9 @@ public sealed class CacheClearIntegrationTests(RedisContainerFixture fixture) : 
         await a.SetAsync("listed", new Item(1), Hour, Ct);
         await a.SetAsync("unlisted", new Item(2), Hour, Ct);
 
-        // Events are handed on one by one, so B is done with the two writes once it hears the third.
+        // Pub/Sub can hand on two events in any order, so each write is waited for. A stream hands them on one by one, so B is done with both once it hears a later one.
+        await signals.DeliveredAsync(":listed", 1, Ct);
+        await signals.DeliveredAsync(":unlisted", 1, Ct);
         await a.SetAsync("last", new Item(3), Hour, Ct);
         await signals.DeliveredAsync("last", 1, Ct);
         (await b.GetAsync("listed", Ct)).Should().NotBeNull();
