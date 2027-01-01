@@ -46,7 +46,7 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
 
     public bool DoorbellLive => _notifyLive && !_shortened;
 
-    public bool PollRanOut => _timedOut;
+    public bool PollRanOut { get; private set; }
 
     /// <summary>Whether the doorbell is live, so a wait lasts the notified interval.</summary>
     internal bool NotifyLive => _notifyLive;
@@ -74,6 +74,7 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         var share = NextShare();
         var wait = Least(WholeMilliseconds(interval * share), interval);
         var woken = await WaitCoreAsync(wait, cancellationToken).ConfigureAwait(false);
+        PollRanOut = !woken;
         _timedOut = live && !woken;
         if (woken && minReadInterval is { } least && _readStarted is { } started)
         {
@@ -91,6 +92,7 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         // A retry or a disconnected wait: what the next read finds says nothing about the doorbell, or about an idle stream.
+        PollRanOut = false;
         _timedOut = false;
         _liveWait = notifiedPollInterval ?? pollInterval;
         return WaitCoreAsync(timeout, cancellationToken);

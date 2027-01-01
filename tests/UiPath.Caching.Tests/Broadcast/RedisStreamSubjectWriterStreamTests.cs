@@ -13,6 +13,8 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
     // Far enough that only a signal, or the clock the test moves, lets a read go.
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan LivePoll = TimeSpan.FromMilliseconds(250);
+    // Longer than the second between two rings of a test, so that the ring ends the wait and not the timer.
+    private static readonly TimeSpan LiveWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan LiveIdle = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Spacing = TimeSpan.FromMilliseconds(500);
 
@@ -731,7 +733,7 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         {
             var next = reader.NextIdleAsync();
             Add("silent");
-            _clock.Advance(TimeSpan.FromSeconds(1));
+            _clock.Advance(LiveWait);
             await next;
         }
 
@@ -781,7 +783,7 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         var (_, _, reader) = await StartLiveAsync("7.0.0", checkMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null);
         var asked = _stream.Calls(Op.Groups);
 
-        _clock.Advance((LivePoll * 0.8) - TimeSpan.FromMilliseconds(1));
+        _clock.Advance(LivePoll - TimeSpan.FromMilliseconds(1));
         await reader.ReadAsync();
         _stream.Calls(Op.Groups).Should().Be(asked);
 
@@ -958,7 +960,7 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
     {
         _redis.Version.Returns(Version.Parse(version));
         _stream.HasCounts = version.StartsWith('7');
-        var bell = new SignalingFetchWaiter(LivePoll, TimeSpan.FromSeconds(1), _clock, LiveIdle);
+        var bell = new SignalingFetchWaiter(LivePoll, LiveWait, _clock, LiveIdle);
         bell.SetNotifyLive(true);
         var reader = new ObservedFetchWaiter(bell);
         _disposables.Add(reader);
