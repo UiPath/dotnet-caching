@@ -31,7 +31,7 @@ internal sealed partial class InstanceWitness
         return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true, room: room, hash: hash);
     }
 
-    /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>
+    /// <summary>Whether a side can take one more token and one more peer witness for the key. A side without scripts also gives its proven tokens, taken out of the proven set once they are due for compaction.</summary>
     internal Task<WitnessRoom> WitnessRoomAsync(string group, string logical, RecordSide side, string id)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);

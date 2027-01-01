@@ -220,7 +220,7 @@ internal sealed partial class InstanceWitness(
         Func<bool>? abandons = null,
         CheckedBump? bump = null,
         bool proves = false,
-        EffectRoom room = EffectRoom.Asked,
+        EffectRoom room = EffectRoom.None,
         InstanceHashEffect? hash = null)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);

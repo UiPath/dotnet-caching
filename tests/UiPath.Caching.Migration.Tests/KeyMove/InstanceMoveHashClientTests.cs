@@ -559,6 +559,57 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
         (await ReadAsync(rig)).Should().BeEquivalentTo(Names(("a", "1"), ("b", "2")));
     }
 
+    // The failover loses every write after the first one, and with them the tokens whose witnesses on the other side show the loss. A field write over the older hash keeps its other fields.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task A_field_write_over_a_side_that_fails_over_before_the_effect_never_makes_an_older_field_readable(bool reverse, bool noOrigin, bool remove)
+    {
+        Func<Task>? failover = null;
+        var side = reverse ? RecordSide.Src : RecordSide.Dst;
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse, new InstanceMoveRig.RigOptions
+        {
+            NoOrigin = noOrigin,
+            Durable = noOrigin,
+            EffectsOnSrc = database => reverse ? FailingOver(database) : database,
+            EffectsOnDst = database => reverse ? database : FailingOver(database),
+        });
+        await rig.UseAsync(KeyMoveStates.Copied, reverse);
+        var client = rig.HashClient;
+        await ReplaceAsync("old");
+        var image = await new InstanceFillKey(rig, hash: true, Key).ImageAsync(side);
+        for (var write = 1; write < MoveScripts.CompactAt; write++)
+        {
+            await ReplaceAsync("new");
+        }
+
+        failover = image;
+        var result = remove ? await client.RemoveFieldsAsync(Key, ["b"], Ct) : await client.SetAsync(Key, Fields(("b", "2")), Merge, Ct);
+
+        failover.Should().BeNull("the failover came before the effect");
+        result.Outcome.Should().BeOneOf(WriteOutcome.Committed, WriteOutcome.Unknown);
+        (await client.ReadAsync(Key, null, Ct)).Fields?["a"]?.Name.Should().NotBe("old");
+
+        async Task ReplaceAsync(string value) =>
+            (await client.SetAsync(Key, Fields(("a", value), ("b", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        IDatabase FailingOver(IDatabase database) => InterceptingProxy.Wrap(database, (method, args) =>
+            method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] keys, RedisValue[] values, CommandFlags flags] &&
+            script.Contains("local hash_op = ARGV", StringComparison.Ordinal) && Interlocked.Exchange(ref failover, null) is { } fail
+                ? AfterAsync(fail, () => database.ScriptEvaluateAsync(script, keys, values, flags))
+                : InterceptingProxy.Proceed);
+
+        static async Task<RedisResult> AfterAsync(Func<Task> work, Func<Task<RedisResult>> send)
+        {
+            await work();
+            return await send();
+        }
+    }
+
     private static Dictionary<string, Item?> Fields(params (string Name, string Value)[] fields) =>
         fields.ToDictionary(field => field.Name, field => (Item?)new Item(field.Value));
 

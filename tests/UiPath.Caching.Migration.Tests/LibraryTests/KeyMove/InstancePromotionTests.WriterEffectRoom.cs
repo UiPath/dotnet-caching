@@ -488,26 +488,31 @@ public sealed partial class InstancePromotionTests
         (await kit.RawSrc.SetMembersAsync(proven)).Should().BeEquivalentTo(due);
     }
 
-    // The room check of a marked write takes the tokens that are due. The ones another writer proves after it stay, whichever of its effects meets them.
+    // Both sides are asked before a marked write. What is due stays in the proven sets until each effect takes it.
     [Theory]
-    [InlineData(true)]
     [InlineData(false)]
-    public async Task The_effects_of_a_marked_write_leave_the_proven_tokens_that_came_due_after_its_room_check(bool firstEffect)
+    [InlineData(true)]
+    public async Task The_ask_of_a_marked_write_leaves_the_due_proven_tokens_to_its_effects(bool reverse)
     {
-        await using var kit = await OpenAsync(scripts: true);
+        await using var kit = await OpenAsync(scripts: true, reverse);
         var state = (await kit.ReadStateAsync())!;
-        var logical = kit.LibraryPrefix + "marked-without-take";
-        var side = firstEffect ? RecordSide.Dst : RecordSide.Src;
-        var proven = Records(kit, side, logical).Proven;
-        RedisValue[] due = [.. Enumerable.Range(0, MoveScripts.CompactAt).Select(i => (RedisValue)$"{state.Id}/due-{i}")];
+        var logical = kit.LibraryPrefix + "marked-take";
+        await FillProvenAsync(Writer(kit), kit, state, logical, NoOriginCache);
+        var marked = reverse ? RecordSide.Src : RecordSide.Dst;
+        var due = new List<long>();
+        var first = AtCall(Raw(kit, marked), 1, before: async () =>
+        {
+            due.Add(await kit.RawSrc.SetLengthAsync(Records(kit, RecordSide.Src, logical).Proven));
+            due.Add(await kit.RawDst.SetLengthAsync(Records(kit, RecordSide.Dst, logical).Proven));
+        });
 
-        // The first call of the destination is the marked effect. The source answers the witness of it first, and then runs the other effect.
-        var late = AtCall(Raw(kit, side), firstEffect ? 1 : 2, before: () => Raw(kit, side).SetAddAsync(proven, due));
-
-        (await Writer(kit, src: firstEffect ? null : late, dst: firstEffect ? late : null).WriteAsync(kit.Group, logical, NoOriginCache, state, "v1", MoveScripts.NoExpiry, Ct))
+        (await Writer(kit, src: reverse ? first : null, dst: reverse ? null : first).WriteAsync(kit.Group, logical, NoOriginCache, state, "v1", MoveScripts.NoExpiry, Ct))
             .Should().Be(InstanceWriteResult.Applied);
 
-        (await Raw(kit, side).SetMembersAsync(proven)).Should().Contain(due);
+        using var scope = new AssertionScope();
+        due.Should().Equal(MoveScripts.CompactAt, MoveScripts.CompactAt);
+        (await TokensAsync(kit, logical)).Should().HaveCount(2, "each side keeps the token of the last write alone");
+        await ShouldMirrorAsync(kit, logical);
     }
 
     [Theory]

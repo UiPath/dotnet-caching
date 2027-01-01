@@ -29,37 +29,27 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    // KEYS 1 control, 2 tokens, 3 peer witnesses, 4 proven. ARGV 1 id, 2 the limit of a set, 3 the proven size at which they are taken.
-    // The proven tokens are taken, and deleted, only by the one writer that finds the sets with room, so no other writer retires them.
+    // KEYS 1 control, 2 tokens, 3 peer witnesses. ARGV 1 id, 2 the limit of a set.
+    // It takes no proven token, which is for the effect. A side that failed over between this script and the effect could have lost a token the writer had taken here, and the retire after the effect would remove the only record of that loss.
     private const string WitnessRoomScript = ControlLiveLua + """
         local control = live(KEYS[1], ARGV[1])
-        if control == 'fenced' then return {exit_fenced} end
-        if control == 'changed' then return {-1} end
+        if control == 'fenced' then return exit_fenced end
+        if control == 'changed' then return -1 end
         local limit = tonumber(ARGV[2])
-        local room = redis.call('SCARD', KEYS[2]) < limit and redis.call('SCARD', KEYS[3]) < limit
-        local taken = {}
-        if room and redis.call('SCARD', KEYS[4]) >= tonumber(ARGV[3]) then
-            taken = redis.call('SMEMBERS', KEYS[4])
-            redis.call('DEL', KEYS[4])
-        end
-        return {room and 1 or 0, taken}
+        return redis.call('SCARD', KEYS[2]) < limit and redis.call('SCARD', KEYS[3]) < limit and 1 or 0
         """;
 
     /// <summary>Whether the client is connected to the primary of the key, as far as it knows; no command is sent.</summary>
     internal bool Connected(RedisKey key) => _db.IsConnected(key, Master);
 
-    /// <summary>Whether a key's token set and the peer witness set held here can each take one more member, and the proven tokens once <see cref="CompactAt"/> of them are due, which it takes out of the proven set.</summary>
+    /// <summary>Whether a key's token set and the peer witness set held here can each take one more member. Without scripts it also takes the proven tokens out of the proven set once <see cref="CompactAt"/> of them are due: only whole values are written there, which replace what a failover brings back.</summary>
     internal async Task<WitnessRoom> WitnessRoomAsync(RedisKey control, RedisKey tokens, RedisKey peerWitnesses, RedisKey proven, string id)
     {
-        var reply = await EvaluateAsync(WitnessRoomScript, [control, tokens, peerWitnesses, proven], [id, WitnessTokenLimit, CompactAt]).ConfigureAwait(false);
+        var reply = await EvaluateAsync(WitnessRoomScript, [control, tokens, peerWitnesses], [id, WitnessTokenLimit]).ConfigureAwait(false);
         if (reply is not null)
         {
-            var parts = ((RedisResult[]?)reply)!;
-            return (long)parts[0] switch
-            {
-                Written => new WitnessRoom(true, (RedisValue[]?)parts[1] ?? []),
-                var code => RefusedRoom(code),
-            };
+            var code = (long)reply;
+            return code == Written ? new WitnessRoom(true, []) : RefusedRoom(code);
         }
 
         return await WitnessRoomWatchedAsync(control, tokens, peerWitnesses, proven, id).ConfigureAwait(false);
