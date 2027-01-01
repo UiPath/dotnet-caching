@@ -11,10 +11,10 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceNodeTests(TwoServerFixture fixture)
 {
-    private const string OtherLeader = "another-node";
-
     // No other loop of the node waits this long, so a timer due in it is the lease loop's.
-    private static readonly TimeSpan LeaseRenew = TimeSpan.FromSeconds(11);
+    internal static readonly TimeSpan LeaseRenew = TimeSpan.FromSeconds(11);
+
+    private const string OtherLeader = "another-node";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -1637,6 +1637,9 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return adverts;
     }
 
+    // The lease loop arms its delay only after an attempt ended, so none is on its way once the delay is there.
+    internal static Task LeaseLoopWaitsAsync(ManualTimeProvider time) => time.WaitForTimersAsync(() => time.HasTimerDueIn(LeaseRenew));
+
     // A step the node leads: the loop's own first step may hold the group for a moment, which a step called at the same time does not wait for.
     private static async Task<StepOutcome> LeadingStepAsync(KeyMoveNode node, TwoServerKit kit)
     {
@@ -1668,9 +1671,6 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         await stepped.WaitAsync(Ct);
         await LeaseLoopWaitsAsync(kit.Time);
     }
-
-    // The lease loop arms its delay only after an attempt ended, and the test clock never reaches the next one.
-    private static Task LeaseLoopWaitsAsync(ManualTimeProvider time) => time.WaitForTimersAsync(() => time.HasTimerDueIn(LeaseRenew));
 
     // The driver runs only on a node with an advert source; a fleet of one reads no other node.
     private static IAdvertSource NoAdverts()
