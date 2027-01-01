@@ -70,13 +70,15 @@ public sealed partial class EntryFrameReadIntegrationTests
         }
     }
 
-    [Fact(Skip = "Flaky: one second of real Redis TTL can run out on a loaded runner")]
+    [Fact]
     public async Task Each_attempt_of_a_value_read_counts_from_its_own_send()
     {
         var node = await NodeAsync(services: s => s.AddSingleton<IResiliencePipelineProvider>(new RetryOnceProvider()));
         var (key, raw) = await KeyAsync(node);
-        await StoreOneSecondLeftAsync(node, raw, "A", Bound.WriterOneHourAhead);
-        FailFirstAttemptAfter(node, TimeSpan.FromSeconds(3));
+
+        // The TTL of the key runs on the server's clock, so it outlasts any run of the test; the attempt that fails takes longer still, on the test's clock.
+        await StoreFrameAsync(node, raw, "A", TimeSpan.FromHours(1), keyTtl: Window + TimeSpan.FromMinutes(10));
+        FailFirstAttemptAfter(node, TimeSpan.FromMinutes(20));
 
         (await node.Cache.GetAsync<string>(key, null, Ct)).Should().Be("A", "the second attempt sent again and answered at once");
     }
