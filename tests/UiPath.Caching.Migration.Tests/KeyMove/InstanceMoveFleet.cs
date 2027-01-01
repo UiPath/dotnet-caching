@@ -146,8 +146,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await mux.GetServers()[0].ExecuteAsync("SAVE");
     }
 
-    // Each try waits on the server's own answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
-    public static async Task UntilAsync(Func<Task<bool>> reached, string what)
+    public static Task UntilAsync(Func<Task<bool>> reached, string what) => UntilAsync(_ => reached(), what);
+
+    // A try that reaches the server waits on its answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
+    public static async Task UntilAsync(Func<CancellationToken, Task<bool>> reached, string what)
     {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         bound.CancelAfter(ServerWait);
@@ -156,15 +158,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             try
             {
-                if (await reached())
+                if (await reached(bound.Token))
                 {
                     return;
                 }
             }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            catch (Exception ex) when (ex is RedisException or TimeoutException || (ex is OperationCanceledException && !Ct.IsCancellationRequested))
             {
                 last = ex;
             }
+
+            // A connection that is down answers at once, so its reconnect gets a turn before the next try.
+            await Task.Yield();
         }
 
         Assert.Fail($"Timed out until {what}: {last?.Message}");
@@ -348,7 +353,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             var owned = node.KeyMove!.InstanceParts!.Connections;
             IGenerationSource generations = new GenerationReader(side => owned.Barrier(side).Multiplexer);
-            await UntilAsync(async () => await generations.ReadPairAsync(Ct) is not null, "the node reads the generation of both sides");
+            await UntilAsync(async bound => await generations.ReadPairAsync(bound) is not null, "the node reads the generation of both sides");
         }
     }
 
@@ -1205,7 +1210,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     };
 
     // A node tries a failed write of its entry again, as on a server that answers late or while the acknowledgement of a cold start replaces the node's connection.
-    private static Task WriteEntryAsync(Router node) => UntilAsync(() => node.Advertiser!.WriteAsync(Ct), "the node writes its entry");
+    private static Task WriteEntryAsync(Router node) => UntilAsync(bound => node.Advertiser!.WriteAsync(bound), "the node writes its entry");
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.

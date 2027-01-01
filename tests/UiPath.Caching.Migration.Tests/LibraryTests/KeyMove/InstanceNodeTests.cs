@@ -1036,6 +1036,8 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     public async Task A_force_init_takes_its_epoch_floor_from_a_stable_fresh_node_list_and_its_own_epoch_and_refuses_without_one(string fleetKind, string? reason)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
+        // The row is not about the replicas, and a real one that answers late stops the creation of the state.
+        kit.WaitAcknowledgments = (_, asked) => asked;
         // Epochs far above the server clock, so the floor and not the clock sets the new epoch.
         const long big = 1L << 61;
         var window = TimeSpan.FromSeconds(5);
@@ -1090,7 +1092,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             var refusals = Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert);
             if (reason is null)
             {
-                result.Code.Should().Be(MoveScripts.StateCreated);
+                result.Code.Should().Be(MoveScripts.StateCreated, string.Join(" | ", alerts.Select(alert => alert.Code + " " + alert.Detail)));
                 if (fleetKind is "never-knew" or "below-clock")
                 {
                     state!.Ep.Should().BeInRange(1L << 40, big, "the epoch is the server clock's in microseconds when no epoch above it is known");
