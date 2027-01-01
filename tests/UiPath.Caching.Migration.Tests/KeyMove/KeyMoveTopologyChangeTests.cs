@@ -108,7 +108,9 @@ public sealed class KeyMoveTopologyChangeTests(RedisFixture fixture)
         await cluster.FinishMigrationAsync(await cluster.BeginMigrationAsync(slot));
         await kit.Mux.ConfigureAsync();
 
-        (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("v0");
+        var read = await kit.Client.ReadAsync("k", Ct);
+        read.Kind.Should().Be(ReadOutcome.Found);
+        read.Value!.Name.Should().Be("v0");
         (await kit.GetAsync(kit.N("k"))).Should().Be("v0");
         (await kit.FenceAsync("k")).Should().NotBeNull();
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();

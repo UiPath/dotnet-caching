@@ -167,7 +167,7 @@ internal sealed class ClusterKit : IAsyncDisposable
         await WaitSettledAsync();
     }
 
-    /// <summary>Waits until every master reports the cluster ok, every master has a linked replica, and every node sees the same masters and replicas.</summary>
+    /// <summary>Waits until every master reports the cluster ok, every master has a linked replica, and every node sees the same masters, slots and replicas.</summary>
     public Task WaitSettledAsync() => UntilAsync(async () =>
     {
         await Mux.ConfigureAsync();
@@ -201,8 +201,9 @@ internal sealed class ClusterKit : IAsyncDisposable
             }
         }
 
-        // A node that has not yet learned of a failover drops the next manual failover of its shard, so every node must agree with the client's view.
-        var view = new ShardView([.. masters.Select(m => m.NodeId)], replicas.ToDictionary(r => r.NodeId, r => r.ParentNodeId!));
+        // A node that has not yet learned of a failover drops the next manual failover of its shard, and a replica that has not yet learned of a moved slot
+        // sends its readers back to the old master, so every node must agree with the client's view.
+        var view = new ShardView(masters.ToDictionary(m => m.NodeId, m => string.Join(' ', m.Slots)), replicas.ToDictionary(r => r.NodeId, r => r.ParentNodeId!));
         foreach (var node in nodes)
         {
             // Over RESP3 the reply is a verbatim string, and ToString(out _) drops its "txt:" prefix.
@@ -407,8 +408,8 @@ internal sealed class ClusterKit : IAsyncDisposable
         Mux.GetServers().First(s => s.IsConnected).ClusterConfiguration?.Nodes ?? throw new InvalidOperationException("The servers are not a cluster.");
 }
 
-// The masters that serve slots and the master of each replica, by node id, as one node sees them.
-internal sealed record ShardView(HashSet<string> Masters, Dictionary<string, string> Replicas)
+// The slots of each master that serves some and the master of each replica, by node id, as one node sees them.
+internal sealed record ShardView(Dictionary<string, string> Masters, Dictionary<string, string> Replicas)
 {
     private const int FlagsField = 2;
     private const int MasterField = 3;
@@ -428,7 +429,8 @@ internal sealed record ShardView(HashSet<string> Masters, Dictionary<string, str
             }
             else if (flags.Contains(MasterFlag) && fields.Length > FirstSlotField)
             {
-                view.Masters.Add(fields[0]);
+                // A node marks a slot on its way in or out in brackets, and no other node shows the mark.
+                view.Masters[fields[0]] = string.Join(' ', fields[FirstSlotField..].Where(slots => slots[0] != '['));
             }
         }
 
@@ -436,7 +438,10 @@ internal sealed record ShardView(HashSet<string> Masters, Dictionary<string, str
     }
 
     public bool Matches(ShardView other) =>
-        Masters.SetEquals(other.Masters) && Replicas.Count == other.Replicas.Count && Replicas.All(r => other.Replicas.GetValueOrDefault(r.Key) == r.Value);
+        Same(Masters, other.Masters) && Same(Replicas, other.Replicas);
+
+    private static bool Same(Dictionary<string, string> one, Dictionary<string, string> other) =>
+        one.Count == other.Count && one.All(pair => other.GetValueOrDefault(pair.Key) == pair.Value);
 }
 
 // A slot on its way from one master to another.

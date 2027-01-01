@@ -194,6 +194,22 @@ public sealed class ClusterKitTests(RedisFixture fixture)
         await failover.WaitAsync(TimeSpan.FromSeconds(10), token);
     }
 
+    [Theory]
+    [InlineData("0-5460", "5461-10922", true)]
+    [InlineData("0-99 101-5460", "100 5461-10922", false)]
+    [InlineData("0-5460 [100->-m2]", "5461-10922", true)]
+    public void Two_nodes_agree_only_when_they_give_every_slot_to_the_same_master(string first, string second, bool agree)
+    {
+        var settled = ShardView.Parse(Nodes("0-5460", "5461-10922"));
+
+        settled.Matches(ShardView.Parse(Nodes(first, second))).Should().Be(agree);
+
+        static string Nodes(string first, string second) =>
+            $"m1 127.0.0.1:1@11 myself,master - 0 0 1 connected {first}\n" +
+            $"m2 127.0.0.1:2@12 master - 0 0 2 connected {second}\n" +
+            "r1 127.0.0.1:3@13 slave m1 0 0 1 connected\n";
+    }
+
     [Fact]
     public async Task A_settle_timeout_disposes_the_cluster_connection()
     {
