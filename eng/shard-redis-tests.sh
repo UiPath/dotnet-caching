@@ -139,6 +139,8 @@ for project in tests/*/*.csproj; do
     dotnet "$scratch/helper/Discover.dll" "${app%.exe}.dll" "$plan/discovered.json" \
       "$plan" "$shards" "$seconds" "$label" "$left_out"
     for classes in "$plan/"*.classes; do
+      # No file matches when every class of the project was left out.
+      [[ -f "$classes" ]] || continue
       name="$label/$(basename "$classes" .classes)"
       port=0
       [[ "$classes" == */unit.classes ]] || port=$((16400 + 10 * ${#apps[@]}))
