@@ -737,7 +737,7 @@ internal sealed class InstanceWriter
         try
         {
             var lifetime = value.IsNull ? MoveScripts.NoExpiry : call.Lifetime;
-            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, call.RoomOf(first), cancellationToken, call.HashOf(value)).ConfigureAwait(false);
+            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, first ? EffectRoom.TakeAndWitness : EffectRoom.Take, cancellationToken, call.HashOf(value)).ConfigureAwait(false);
         }
         catch (Exception ex) when (Failure(ex))
         {
@@ -822,16 +822,6 @@ internal sealed class InstanceWriter
     {
         /// <summary>The hash effect of a step that writes <paramref name="value"/>: none for a delete.</summary>
         internal InstanceHashEffect? HashOf(RedisValue value) => value.IsNull ? null : Hash;
-
-        internal EffectRoom RoomOf(bool first)
-        {
-            if (Asked)
-            {
-                return EffectRoom.Asked;
-            }
-
-            return first ? EffectRoom.TakeAndWitness : EffectRoom.Take;
-        }
     }
 
     private readonly record struct WriteRequest(

@@ -37,7 +37,7 @@ public sealed partial class InstancePromotionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_proven_tokens_leave_their_set_with_the_first_room_read_that_finds_them_due(bool scripts)
+    public async Task Only_a_room_read_without_scripts_takes_the_due_proven_tokens(bool scripts)
     {
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
@@ -50,11 +50,11 @@ public sealed partial class InstancePromotionTests
 
         using var scope = new AssertionScope();
         first.HasRoom.Should().BeTrue();
-        first.Proven.Should().HaveCount(MoveScripts.CompactAt);
+        first.Proven.Should().HaveCount(scripts ? 0 : MoveScripts.CompactAt);
         second.HasRoom.Should().BeTrue();
         second.Proven.Should().BeEmpty();
-        (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, logical).Proven)).Should().BeFalse();
-        (await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Dst, state.Id)).Proven.Should().HaveCount(MoveScripts.CompactAt);
+        (await kit.RawSrc.SetLengthAsync(Records(kit, RecordSide.Src, logical).Proven)).Should().Be(scripts ? MoveScripts.CompactAt : 0);
+        (await witness.WitnessRoomAsync(kit.Group, logical, RecordSide.Dst, state.Id)).Proven.Should().HaveCount(scripts ? 0 : MoveScripts.CompactAt);
     }
 
     [Fact]
