@@ -400,9 +400,16 @@ jobs:
       - name: Build
         run: dotnet build UiPath.Caching.slnx -c Release --no-restore
 
+      # The classes left out are slow and cover next to no line that the others do not.
+      # They run on net11.0 in build-linux-net11 or test-redis-6, and most of them on net10.0 in the jobs of the other servers.
       - name: Test
         timeout-minutes: 27
-        run: bash eng/shard-redis-tests.sh --tfm net10.0
+        run: >
+          bash eng/shard-redis-tests.sh --tfm net10.0 --skip-classes
+          "InterleavingHarnessTests KeyMoveHashInterleavingTests KeyMoveLifecycleTests GroupRollbackTests FormatMoveEnableTests
+          InstanceMoveEndToEndTests InstanceMoveStoppedLeaderTests InstanceMoveGroupsTests InstanceMoveSuffixKeyTests
+          InstanceMoveWriteWaitRedisTests InstanceMoveFillCompactionTests InstanceMoveFillLoadTests InstanceMoveLongExitScanTests
+          InstanceStateRebuildTests InstanceWholeMoveTests InstanceWholeMoveMarkTests"
 
       - name: SonarQube Cloud end
         if: env.SONAR_TOKEN != ''
@@ -439,10 +446,12 @@ jobs:
       - name: Build
         run: dotnet build eng/linux-tests.slnf -c Release
 
-      # build-windows runs the analyzer tests on this framework.
+      # build-windows runs the analyzer tests on this framework, and test-redis-6 the two interleaving classes.
       - name: Test
         timeout-minutes: 27
-        run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage --skip UiPath.Caching.Analyzers.Tests
+        run: >
+          bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage --skip UiPath.Caching.Analyzers.Tests
+          --skip-classes "InterleavingHarnessTests KeyMoveHashInterleavingTests"
 
       - name: Upload test results
         if: always()
