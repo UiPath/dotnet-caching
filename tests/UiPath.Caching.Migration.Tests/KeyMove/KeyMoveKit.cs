@@ -6,6 +6,9 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // One test's server connection, a managed cache of one group, its client over the real scripts, and control records under the identity the test sets.
 internal sealed class KeyMoveKit : IAsyncDisposable
 {
+    // The tests use this connection with a test clock and check no timeout of it, so a machine that stalls for some seconds does not fail them.
+    private const string PatientConnection = ",syncTimeout=60000,asyncTimeout=60000";
+
     private readonly List<string> _prepared = [];
     private readonly string? _standardPrefix;
     private long _events;
@@ -96,7 +99,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
             Assert.SkipWhen(string.IsNullOrWhiteSpace(connection), "Set REDIS_CLUSTER_CONNECTION_STRING to run the cluster tests.");
         }
 
-        var mux = await ConnectionMultiplexer.ConnectAsync(connection + ",allowAdmin=true" + (database is { } db ? $",defaultDatabase={db}" : string.Empty));
+        var mux = await ConnectionMultiplexer.ConnectAsync(connection + ",allowAdmin=true" + PatientConnection + (database is { } db ? $",defaultDatabase={db}" : string.Empty));
         var unique = Guid.NewGuid().ToString("N")[..10];
         try
         {
