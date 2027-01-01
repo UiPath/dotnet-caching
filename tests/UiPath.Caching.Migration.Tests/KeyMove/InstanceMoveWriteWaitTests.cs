@@ -146,6 +146,28 @@ public sealed class InstanceMoveWriteWaitTests
         rig.Runtime.CatchUps.Should().Be(5, "one state read a poll");
     }
 
+    // A run under the pending state sends nothing, so it is not the one run a write gets under the state at its limit.
+    [Theory]
+    [MemberData(nameof(NamesAndGate))]
+    public async Task A_write_whose_pending_state_turns_durable_at_its_limit_runs_under_it(string name, bool gateShowsPending)
+    {
+        var rig = Rig(PendingSwitching, serverHolds: Switching, gate: gateShowsPending ? PendingSwitching : Preparing);
+        rig.Runtime.WaitLeft = 4 * Poll;
+
+        var write = Operations[name](rig, Ct).AsTask();
+        for (var i = 0; i < 3; i++)
+        {
+            await WaitsAsync(write);
+        }
+
+        await Task.WhenAny(write, _clock.WhenTimerScheduledAsync());
+        rig.Runtime.Current = Switching;
+        _clock.Advance(Poll);
+
+        (await write).Outcome.Should().Be(WriteOutcome.Committed);
+        rig.Src.Commands.Should().ContainSingle().Which.Should().EndWith(Switching.Id);
+    }
+
     [Fact]
     public async Task A_write_under_a_state_that_has_been_pending_past_the_limit_does_not_wait()
     {
@@ -304,7 +326,7 @@ public sealed class InstanceMoveWriteWaitTests
         _clock.Advance(Poll);
 
         (await write).Outcome.Should().Be(WriteOutcome.Committed);
-        rig.Src.Commands.Where(sent => sent != "ROOM").Should().ContainSingle().Which.Should().EndWith(Switching.Id);
+        rig.Src.Commands.Where(sent => sent != MemoryServer.EffectCommand).Should().ContainSingle().Which.Should().EndWith(Switching.Id);
     }
 
     [Fact]
@@ -398,6 +420,25 @@ public sealed class InstanceMoveWriteWaitTests
 
         (await rig.Client.RemoveAsync(Key, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
+        rig.Runtime.CatchUps.Should().Be(0);
+    }
+
+    // The second server of a write of two copies: a connection that is known to be down stops the write before its first effect, and one that is silent leaves it unknown. No other state would help either.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_whose_second_server_does_not_answer_is_not_run_again(bool disconnected)
+    {
+        var rig = Rig(Copied, serverHolds: Copied);
+        rig.Dst.Disconnected = disconnected;
+        rig.Dst.ScriptsFail = disconnected
+            ? new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "down")
+            : new RedisTimeoutException(CommandFlags.None, "silent", CommandStatus.Sent);
+
+        var result = await rig.Client.RemoveAsync(Key, Ct);
+
+        result.Outcome.Should().Be(disconnected ? WriteOutcome.NotSent : WriteOutcome.Unknown);
+        rig.Src.Commands.Should().Equal(disconnected ? [] : [MemoryServer.EffectCommand]);
         rig.Runtime.CatchUps.Should().Be(0);
     }
 

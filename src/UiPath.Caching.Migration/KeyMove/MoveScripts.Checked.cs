@@ -7,7 +7,8 @@ internal sealed partial class MoveScripts
 
     private const string ExecAbortReply = "EXECABORT";
 
-    // ARGV 18 to 21 of the checked effect: identity only ('1') or a hash compared by its digest ('h'), the new fence and its life, and the marker set to the token. ARGV 22 the hash effect ('' for a string), 23 the count of its arguments, then the arguments, then the members the token set must hold.
+    // ARGV 18 to 21 of the checked effect: identity only ('1') or a hash compared by its digest ('h'), the new fence and its life, and the marker set to the token. ARGV 22 the hash effect ('' for a string), 23 the count of its arguments, 24 the proven size at which the tokens are taken, then the arguments, then the members the token set must hold.
+    // KEYS 8 the proven set of a write that takes it, and 9 the peer witnesses when they need room too. The take comes last: the server does not undo it when a later command fails. A proven token the side no longer holds was lost in a failover, and its witness must stay to show that, so it is dropped and not taken.
     private const string WriterOption = "1";
     private const string HashCompareOption = "h";
 
@@ -30,7 +31,8 @@ internal sealed partial class MoveScripts
         local indexed = ARGV[15] ~= ''
         local journaled = #KEYS > 5 and not indexed
         local hash_op = ARGV[22]
-        local members = 24 + tonumber(ARGV[23])
+        local members = 25 + tonumber(ARGV[23])
+        local due = false
         local function preconditions()
           local control = live(KEYS[1], ARGV[1])
           if control == 'fenced' then return exit_fenced end
@@ -45,6 +47,8 @@ internal sealed partial class MoveScripts
             if check('SISMEMBER', KEYS[5], ARGV[i]) ~= 1 then return 0 end
           end
           if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
+          if KEYS[9] and check('SCARD', KEYS[9]) >= tonumber(ARGV[16]) then return 4 end
+          due = KEYS[8] and check('SCARD', KEYS[8]) >= tonumber(ARGV[24])
           return 1
         end
         local read_ok, decision = pcall(preconditions)
@@ -56,7 +60,7 @@ internal sealed partial class MoveScripts
         if not next then
           check('DEL', KEYS[3])
         elseif hash_op ~= '' then
-          hash_effect(KEYS[3], hash_op, 24, members - 1, ARGV[10])
+          hash_effect(KEYS[3], hash_op, 25, members - 1, ARGV[10])
         elseif ARGV[10] == '-1' then
           check('SET', KEYS[3], next)
         else
@@ -71,7 +75,13 @@ internal sealed partial class MoveScripts
         elseif check('PEXPIRE', KEYS[5], ARGV[12]) ~= 1 then
           error("checked move command 'PEXPIRE': could not retain the token set")
         end
-        return 1
+        if not due then return 1 end
+        local taken = {}
+        for _, token in ipairs(check('SMEMBERS', KEYS[8])) do
+          if check('SISMEMBER', KEYS[5], token) == 1 then taken[#taken + 1] = token end
+        end
+        check('DEL', KEYS[8])
+        return {1, taken}
         """;
 
     private const string CheckContractTokenScript = """
@@ -298,9 +308,11 @@ internal sealed partial class MoveScripts
 
     private static CheckedMoveResult ReadCheckedReply(RedisResult reply)
     {
-        if (reply.Resp2Type == ResultType.Array && (RedisResult[]?)reply is [var code, var error] && (long)code == -2)
+        if (reply.Resp2Type == ResultType.Array && (RedisResult[]?)reply is [var code, var detail])
         {
-            return new CheckedMoveResult(CheckedMoveOutcome.Refused, (string?)error);
+            return (long)code == Written
+                ? new CheckedMoveResult(CheckedMoveOutcome.Applied) { Taken = (RedisValue[]?)detail }
+                : new CheckedMoveResult(CheckedMoveOutcome.Refused, (string?)detail);
         }
 
         return (long)reply switch
@@ -334,6 +346,8 @@ internal sealed partial class MoveScripts
 
         return index switch
         {
+            { Digest: { } digest, Room: { PeerWitnesses: { } witnesses } room } first => [first.Key, digest, room.Proven, witnesses],
+            { Digest: { } digest, Room: { } room } last => [last.Key, digest, room.Proven],
             { Digest: { } digest } digested => [digested.Key, digest],
             { } inventory => [inventory.Key],
             _ => [],
@@ -497,7 +511,7 @@ internal sealed partial class MoveScripts
                     index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
                     Compare(expected), bump?.Fence ?? RedisValue.EmptyString,
                     bump is { } bumped ? bumped.FenceLife : RedisValue.EmptyString, Option(bump is { Mark: true }),
-                    hash?.Letter ?? RedisValue.EmptyString, hashArguments.Length, .. hashArguments,
+                    hash?.Letter ?? RedisValue.EmptyString, hashArguments.Length, CompactAt, .. hashArguments,
                     .. expected.Members ?? [],
                 ],
                 Master).ConfigureAwait(false);

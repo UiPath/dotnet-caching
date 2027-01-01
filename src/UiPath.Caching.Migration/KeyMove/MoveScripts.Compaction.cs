@@ -45,6 +45,9 @@ internal sealed partial class MoveScripts
         return {room and 1 or 0, taken}
         """;
 
+    /// <summary>Whether the client is connected to the primary of the key, as far as it knows; no command is sent.</summary>
+    internal bool Connected(RedisKey key) => _db.IsConnected(key, Master);
+
     /// <summary>Whether a key's token set and the peer witness set held here can each take one more member, and the proven tokens once <see cref="CompactAt"/> of them are due, which it takes out of the proven set.</summary>
     internal async Task<WitnessRoom> WitnessRoomAsync(RedisKey control, RedisKey tokens, RedisKey peerWitnesses, RedisKey proven, string id)
     {

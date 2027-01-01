@@ -161,16 +161,32 @@ public sealed class InstanceMoveFillCompactionTests(TwoServerFixture fixture)
         (await key.HeldAsync(side)).Should().BeNull();
     }
 
+    // The delete of a fill is the first and only effect of its side, so it keeps the room check of a first effect.
+    [Fact]
+    public async Task A_full_witness_set_on_the_other_side_refuses_the_fill()
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(KeyMoveStates.Copying);
+        var key = new InstanceFillKey(rig, hash: false);
+        await key.UnprovenAsync(RecordSide.Src);
+        await rig.Raw(RecordSide.Src).SetAddAsync(key.On(RecordSide.Src).PeerWitnesses, [.. Enumerable.Range(0, MoveScripts.WitnessTokenLimit).Select(i => (RedisValue)$"w/{i}")]);
+        var evidence = (await key.MissAsync())!;
+
+        (await key.WriterFillAsync(evidence, Made)).Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity));
+
+        (await key.HeldAsync(RecordSide.Dst)).Should().BeNull();
+    }
+
     [Theory]
     [MemberData(nameof(TwoCopies))]
-    public async Task A_delete_that_does_not_land_gives_back_the_tokens_it_took_and_stops_the_fill(string stage, bool reverse, bool hash)
+    public async Task A_delete_that_is_not_proven_gives_back_the_tokens_it_took_and_stops_the_fill(string stage, bool reverse, bool hash)
     {
         var side = SideOf(stage, reverse);
         var other = Other(side);
         var armed = false;
         var sent = 0;
 
-        // The first command takes the tokens, the second is the delete.
+        // The first command is the delete, which takes the tokens, and the second is its proof.
         IDatabase Failing(IDatabase database) => DatabaseHooks.Counting(database, () =>
         {
             if (armed && ++sent == 2)
@@ -191,7 +207,7 @@ public sealed class InstanceMoveFillCompactionTests(TwoServerFixture fixture)
         (await key.FillAsync(evidence, Made)).Outcome.Should().NotBe(WriteOutcome.Committed);
 
         sent.Should().BeGreaterThan(2, "the tokens go back");
-        (await key.TokensAsync(other)).Should().BeEquivalentTo(tokens);
+        (await key.TokensAsync(other)).Should().Contain(tokens).And.HaveCount(tokens.Length + 1, "the token of the delete is there and not proven");
         (await key.ProvenAsync(other)).Should().BeEquivalentTo(proven).And.HaveCount(MoveScripts.CompactAt);
         (await key.HeldAsync(side)).Should().BeNull();
     }

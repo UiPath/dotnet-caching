@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ## [Unreleased]
 
 - **The readers of many nodes no longer read their streams at the same moment.** With `RedisStreamsTopicOptions.MinReadInterval` set, each reader waited exactly that long from the start of its last read. Readers that one event had started together, such as a reconnect of every node after a failover, stayed together and sent all their `XREADGROUP` calls in one burst per interval, which held up every other command of the server. Each wait now lasts a random 80 to 100% of the value, so the readers drift apart within a few reads. `MinReadInterval` stays the longest wait, and the number of reads grows by about a tenth.
+- **A write during the forward part of an instance move sends three scripts to each server, not four.** The check that a key can take one more write now runs inside the script that applies the write, which also saves a round trip. A write asks both servers first, as before, in a cache without an origin (a set only), on the way back, when a server runs no scripts, or after a write that ended unknown. When only the second server refuses a write, because the key has too many open writes there or the stage is being closed, the write now ends unknown, not refused. As after any write with an unknown end, a read can still give the value from before it until the next write of the key.
+- **A write that waits for a stage change runs once more when the new state turns durable at the end of its wait.** It was refused at that moment, although nothing had been sent.
 
 ## [4.0.0] - 2027-01-01
 

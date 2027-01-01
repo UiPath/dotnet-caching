@@ -8,6 +8,9 @@ internal sealed partial class MoveScripts
     /// <summary>A watched write that aborted while every condition held: a watched key changed under it, so its result is unknown. Never a script reply.</summary>
     internal const long WatchAborted = long.MinValue + 1;
 
+    /// <summary>The witness set has no room for the tokens, which are not in it: no proof, and nothing that was there is gone.</summary>
+    internal const long WitnessesFull = -26;
+
     // A summary is one flat list, as nested arrays cost the server time: the checkpoint sets come last, after the size of the first one.
     // A digest field that is missing is false, which keeps its place in the list as a null.
     internal const string SampleWitnessScript = InstanceHashBlob.Lua + """
@@ -59,7 +62,7 @@ internal sealed partial class MoveScripts
         if size + #ARGV - 3 > limit then
             local added = 0
             for i = 4, #ARGV do added = added + 1 - redis.call('SISMEMBER', KEYS[2], ARGV[i]) end
-            if added > 0 and size + added > limit then return 0 end
+            if added > 0 and size + added > limit then return -26 end
         end
         if #KEYS >= 3 then redis.call('SADD', KEYS[3], ARGV[2]) end
         for i = 4, #ARGV do
@@ -206,7 +209,12 @@ internal sealed partial class MoveScripts
             return (IdentityMismatch, false);
         }
 
-        return held && room != false ? (WatchAborted, false) : (ExpectationFailed, room == false);
+        if (!held)
+        {
+            return (ExpectationFailed, room == false);
+        }
+
+        return room == false ? (WitnessesFull, true) : (WatchAborted, false);
     }
 
     /// <summary>Samples one copy; a summary sample reads sizes and digests instead of the member sets, which a full sample returns. The checkpoint sets are always read in full.</summary>

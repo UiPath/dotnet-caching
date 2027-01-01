@@ -101,8 +101,8 @@ public sealed class InstanceMoveWriteWaitRedisTests(TwoServerFixture fixture, IT
         {
             EffectsOnSrc = database => BeforeEach(database, async () =>
             {
-                // The room, the effect, then the check of its token.
-                if (sent >= 0 && ++sent == 3)
+                // The effect, then the check of its token.
+                if (sent >= 0 && ++sent == 2)
                 {
                     await opened!.Kit.RawSrc.KeyDeleteAsync(opened.Records(RecordSide.Src, Key).Effect.Tokens);
                 }

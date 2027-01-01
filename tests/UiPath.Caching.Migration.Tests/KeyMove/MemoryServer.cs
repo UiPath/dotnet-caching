@@ -9,6 +9,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // One server held in memory, for a client that needs only the commands of a one-copy state. It records each command, and refuses one it does not know and a read that may go to a replica.
 internal sealed class MemoryServer
 {
+    public const string EffectCommand = "EFFECT";
+
     private readonly ConcurrentDictionary<RedisKey, RedisValue> _data = [];
     private readonly ConcurrentQueue<string> _commands = [];
 
@@ -24,7 +26,7 @@ internal sealed class MemoryServer
     // What a check of a control record fails with; null while it answers.
     public Exception? CheckFails { get; set; }
 
-    // Whether the exit fence stands on the control records: the read before a write of two copies answers it.
+    // Whether the exit fence stands on the control records: the effect of a write of two copies answers it.
     public bool Fenced { get; set; }
 
     // Answers the script that samples many keys, from its KEYS; null refuses it, as a control record under another identity does.
@@ -32,6 +34,12 @@ internal sealed class MemoryServer
 
     // What the script that samples one key fails with; the server cannot answer it.
     public Exception? SampleFails { get; set; }
+
+    // Whether the client knows that its connection is down.
+    public bool Disconnected { get; set; }
+
+    // What every script fails with; null while scripts run.
+    public Exception? ScriptsFail { get; set; }
 
     // What a write fails with; null while writes work.
     public Exception? WriteFails { get; set; }
@@ -59,8 +67,11 @@ internal sealed class MemoryServer
         (nameof(IDatabase.HashGetAsync), RedisKey) when args[1] is RedisValue[] => Task.FromResult<RedisValue[]>([ControlId, RedisValue.Null]),
         (nameof(IDatabase.HashGetAsync), RedisKey) => CheckFails is { } failure ? Task.FromException<RedisValue>(failure) : Task.FromResult(ControlId),
         (nameof(IDatabase.KeyExistsAsync), RedisKey key) => Task.FromResult(!_data.GetValueOrDefault(key).IsNull),
+        (nameof(IDatabase.IsConnected), RedisKey) => !Disconnected,
+        (nameof(IDatabase.ScriptEvaluateAsync), string) when ScriptsFail is { } failure => Task.FromException<RedisResult>(failure),
         (nameof(IDatabase.ScriptEvaluateAsync), MoveScripts.SampleWitnessManyScript) => SampleAsync((RedisKey[])args[1]!),
         (nameof(IDatabase.ScriptEvaluateAsync), MoveScripts.SampleWitnessScript) => FailSample((RedisKey[])args[1]!),
+        (nameof(IDatabase.ScriptEvaluateAsync), string) when args[1] is RedisKey[] { Length: >= 8 } => EffectAsync(),
         (nameof(IDatabase.ScriptEvaluateAsync), string) when args[2] is RedisValue[] { Length: 3 } => RoomAsync(),
         (nameof(IDatabase.StringSetAsync), RedisKey key) => Changed("SET", key, (RedisValue)args[1]!),
         (nameof(IDatabase.KeyDeleteAsync), RedisKey key) => Changed("DEL", key, RedisValue.Null),
@@ -103,6 +114,13 @@ internal sealed class MemoryServer
     {
         _commands.Enqueue("ROOM");
         return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)(Fenced ? MoveScripts.ExitFenced : MoveScripts.Written)), RedisResult.Create(Array.Empty<RedisValue>())]));
+    }
+
+    // The effect of a write of two copies, which only answers.
+    private Task<RedisResult> EffectAsync()
+    {
+        _commands.Enqueue(EffectCommand);
+        return Task.FromResult(RedisResult.Create((RedisValue)(Fenced ? MoveScripts.ExitFenced : MoveScripts.Written)));
     }
 
     // SDEL, SSET or SHSET: a write of the data key under the identity its first argument names. A hash is stored as its arguments.

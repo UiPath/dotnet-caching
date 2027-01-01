@@ -332,8 +332,8 @@ public sealed class InstanceMoveFillCopiesTests(TwoServerFixture fixture)
 
         (await key.FillAsync(await key.MissAsync(), Made)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        // The room for one more token, the delete and its check on the other side, its witness here, and the fill last.
-        sent.Should().Equal(other, other, side, other, side);
+        // The delete and its check on the other side, its witness here between them, and the fill last.
+        sent.Should().Equal(other, side, other, side);
         await failover();
         (await key.HeldAsync(other)).Should().Be(Old);
         (await key.ReadAsync()).Should().Be(Made);

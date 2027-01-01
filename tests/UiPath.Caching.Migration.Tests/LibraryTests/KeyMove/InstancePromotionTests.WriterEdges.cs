@@ -19,8 +19,9 @@ public sealed partial class InstancePromotionTests
     [InlineData(false, false, false)]
     [InlineData(true, true, true)]
     [InlineData(true, false, true)]
-    public async Task A_write_at_the_token_cap_of_either_side_is_busy_and_applies_nothing(bool scripts, bool sourceFull, bool peerWitnesses)
+    public async Task A_write_at_the_token_cap_is_busy_and_applies_nothing_unless_its_first_effect_has_landed(bool scripts, bool sourceFull, bool peerWitnesses)
     {
+        var landed = scripts && !sourceFull;
         var full = sourceFull ? RecordSide.Src : RecordSide.Dst;
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
@@ -34,8 +35,8 @@ public sealed partial class InstancePromotionTests
         var result = await Writer(kit).WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);
 
         using var scope = new AssertionScope();
-        result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity));
-        (await kit.RawSrc.StringGetAsync(l.Effect.Data)).Should().Be((RedisValue)"v0");
+        result.Should().Be(new InstanceWriteResult(landed ? InstanceWriteOutcome.Unknown : InstanceWriteOutcome.Busy, CheckedMoveResult.TokenCapacity));
+        (await kit.RawSrc.StringGetAsync(l.Effect.Data)).Should().Be(landed ? RedisValue.Null : "v0");
         (await kit.RawDst.KeyExistsAsync(n.Effect.Data)).Should().BeFalse();
         (await Raw(kit, full).SetLengthAsync(peerWitnesses ? records.PeerWitnesses : records.Effect.Tokens)).Should().Be(MoveScripts.WitnessTokenLimit);
     }

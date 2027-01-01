@@ -88,7 +88,7 @@ public sealed partial class InstancePromotionTests
         var writer = Writer(kit, src: FailRoomScript(kit.RawSrc, new RedisServerException(RedisErrorKind.None, CommandFlags.None, reply)), breaker: breaker);
         var call = new InstanceWriter.WriteCall(kit.Group, logical, state.Id, "v1", MoveScripts.NoExpiry, MoveScripts.NewNonce(), null);
 
-        var result = await writer.RunAsync(InstanceWriteProgram.SourceThenTarget, call, Ct);
+        var result = await writer.RunAsync(InstanceWriteProgram.TargetThenSource, call, Ct);
 
         using var scope = new AssertionScope();
         result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.NotSent, reply));

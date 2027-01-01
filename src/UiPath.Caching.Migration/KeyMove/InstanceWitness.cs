@@ -15,11 +15,12 @@ internal sealed partial class InstanceWitness(
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 
-    /// <summary>A WIT or CHK reply other than success: a fence, a newer identity or a watched abort leaves the write unknown with its contract intact; any other reply loses the contract.</summary>
+    /// <summary>A WIT or CHK reply other than success: a fence, a newer identity, a full witness set or a watched abort leaves the write unknown with its contract intact; any other reply loses the contract.</summary>
     internal static CheckedMoveResult Unverified(long code, string reason) => code switch
     {
         MoveScripts.ExitFenced => new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.ExitFenced),
         MoveScripts.IdentityMismatch => new CheckedMoveResult(CheckedMoveOutcome.Unknown, InstanceWriteResult.IdentityChanged),
+        MoveScripts.WitnessesFull => new CheckedMoveResult(CheckedMoveOutcome.Unknown, CheckedMoveResult.TokenCapacity),
         MoveScripts.WatchAborted => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason),
         _ => new CheckedMoveResult(CheckedMoveOutcome.Unknown, reason) { LostContract = true },
     };
@@ -194,6 +195,13 @@ internal sealed partial class InstanceWitness(
 
     private static RecordSide Other(RecordSide side) => side == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
+    private static EvidenceRoom? RoomOf(InstanceKeyRecords records, EffectRoom room) => room switch
+    {
+        EffectRoom.Take => new EvidenceRoom(records.Proven, null),
+        EffectRoom.TakeAndWitness => new EvidenceRoom(records.Proven, records.PeerWitnesses),
+        _ => null,
+    };
+
     private static RedisValue[] Missing(RedisValue[] witnessed, RedisValue[] tokens) => [.. witnessed.Except(tokens)];
 
     private static bool Unreachable(Exception exception) => exception is RedisException or TimeoutException;
@@ -212,13 +220,15 @@ internal sealed partial class InstanceWitness(
         Func<bool>? abandons = null,
         CheckedBump? bump = null,
         bool proves = false,
+        EffectRoom room = EffectRoom.Asked,
         InstanceHashEffect? hash = null)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         var local = scripts(side);
         Func<bool>? owned = abandons is null ? null : () => !abandons();
         var mark = wait?.Mark(side) ?? 0;
-        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, Index(group, logical, side, records.TokenDigest), time, cancellationToken, owned, bump, hash)
+        var index = Index(group, logical, side, records.TokenDigest) with { Room = RoomOf(records, room) };
+        var result = await local.PersistentCheckedEffectAsync(records.Effect, expected, value, lifetime, token, index, time, cancellationToken, owned, bump, hash)
             .ConfigureAwait(false);
         if (result.BusyReason is { } busyReason)
         {
@@ -235,16 +245,17 @@ internal sealed partial class InstanceWitness(
             // An effect the replica wait did not confirm ends unknown, with no witness, so it is never acknowledged.
             if (!await WaitForReplicaAsync(wait, side, records.Effect.Data, mark, cancellationToken).ConfigureAwait(false))
             {
-                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ReplicaUnconfirmed);
+                return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ReplicaUnconfirmed) { Taken = result.Taken };
             }
         }
         catch (OperationCanceledException ex)
         {
             // The effect has landed, so the caller's cancellation during the wait leaves an unknown outcome, as in the proof and the publish.
-            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message);
+            return new CheckedMoveResult(CheckedMoveOutcome.Unknown, ex.Message) { Taken = result.Taken };
         }
 
-        return await ProveAsync(group, logical, side, local, proves ? records : records with { Proven = default }, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
+        var proven = await ProveAsync(group, logical, side, local, proves ? records : records with { Proven = default }, expected.Id, token, result, cancellationToken).ConfigureAwait(false);
+        return result.Taken is null ? proven : proven with { Taken = result.Taken };
     }
 
     // WIT and CHK of a landed effect: success only once the peer holds the token and this side still does.
@@ -259,6 +270,11 @@ internal sealed partial class InstanceWitness(
         {
             var witness = await scripts(other).WriteWitnessResultAsync(peer.Effect.Control, peer.PeerWitnesses, id, [token], Index(group, logical, other, peer.PeerDigest))
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (witness == MoveScripts.WitnessesFull)
+            {
+                KeyMoveTelemetry.CountCheckedBusy(group, other, CheckedMoveResult.TokenCapacity);
+            }
+
             if (witness != MoveScripts.Written)
             {
                 return Unverified(witness, PeerWitnessUnverified);

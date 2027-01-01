@@ -231,11 +231,13 @@ public sealed partial class InstancePromotionTests
         second.Reason.Should().NotBe(InstanceWriteResult.ContractBroken);
     }
 
+    // With scripts the first effect refuses the write, so the other side is not asked.
     [Theory]
     [InlineData(true, true, false)]
     [InlineData(false, false, true)]
     [InlineData(true, true, true)]
-    public async Task A_write_at_the_token_cap_counts_each_full_side(bool scripts, bool sourceFull, bool destinationFull)
+    [InlineData(false, true, true)]
+    public async Task A_write_at_the_token_cap_counts_each_full_side_it_asks(bool scripts, bool sourceFull, bool destinationFull)
     {
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
@@ -257,7 +259,7 @@ public sealed partial class InstancePromotionTests
         using var scope = new AssertionScope();
         result.Outcome.Should().Be(InstanceWriteOutcome.Busy);
         busy.Measured.Select(m => m.Tags["side"]).Should().BeEquivalentTo(
-            new[] { sourceFull ? "src" : null, destinationFull ? "dst" : null }.Where(side => side is not null));
+            new[] { sourceFull ? "src" : null, destinationFull && !scripts ? "dst" : null }.Where(side => side is not null));
         busy.Measured.Should().OnlyContain(m => m.Tags["reason"] == CheckedMoveResult.TokenCapacity);
     }
 
@@ -286,20 +288,36 @@ public sealed partial class InstancePromotionTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public async Task A_write_that_loses_a_witness_or_token_closes_the_group_for_that_move_only(bool scripts, bool peerWitness)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_witness_set_that_fills_up_before_the_witness_of_a_write_leaves_the_group_open(bool scripts)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "filled-between";
+        var writer = Writer(kit, dst: AtCall(kit.RawDst, WriterFirstWitnessCall, before: () => FillAsync(kit.RawDst, Records(kit, RecordSide.Dst, logical).PeerWitnesses)));
+        using var broken = new KeyMoveMeterRecorder(BrokenInstrument, kit.Group);
+
+        var full = await writer.WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);
+        var other = await writer.WriteAsync(kit.Group, kit.LibraryPrefix + "beside-the-filled", OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);
+
+        using var scope = new AssertionScope();
+        full.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, CheckedMoveResult.TokenCapacity));
+        other.Should().Be(InstanceWriteResult.Applied);
+        broken.Measured.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_that_loses_its_token_closes_the_group_for_that_move_only(bool scripts)
     {
         await using var kit = await OpenAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
         var logical = kit.LibraryPrefix + "contract-lost";
         var l = Records(kit, RecordSide.Src, logical).Effect;
         await kit.RawSrc.StringSetAsync(l.Data, "v0");
-        var cut = peerWitness
-            ? Writer(kit, dst: AtCall(kit.RawDst, WriterFirstWitnessCall, before: () => FillAsync(kit.RawDst, Records(kit, RecordSide.Dst, logical).PeerWitnesses)))
-            : Writer(kit, src: AtCall(kit.RawSrc, WriterSourceCheckCall, before: () => kit.RawSrc.KeyDeleteAsync(l.Tokens)));
+        var cut = Writer(kit, src: AtCall(kit.RawSrc, WriterSourceCheckCall, before: () => kit.RawSrc.KeyDeleteAsync(l.Tokens)));
         using var broken = new KeyMoveMeterRecorder(BrokenInstrument, kit.Group);
 
         var first = await cut.WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct);

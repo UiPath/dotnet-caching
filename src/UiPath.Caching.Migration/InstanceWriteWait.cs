@@ -45,7 +45,11 @@ internal sealed class InstanceWriteWait(IInstanceMoveRuntime runtime, string gro
             _until = Math.Min(_until, After(clock, runtime.Fences.Left(group, fenced)));
         }
 
-        _ran = under?.Id ?? _ran;
+        // A run under a pending state sent nothing, and that state keeps its id when it turns durable.
+        if (stopped is not { Reason: InstanceWriteResult.StatePending })
+        {
+            _ran = under?.Id ?? _ran;
+        }
 
         // The first catch-up may have reused a state read from before the refusal.
         var paused = _waited;

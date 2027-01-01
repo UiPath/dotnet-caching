@@ -704,7 +704,7 @@ A key move reports on two meters: `UiPath.Caching.KeyMove` for the counters and 
 - `uipath.caching.keymove.canary_keys`, tagged `group`, counts keys that each inventory pass finds were written after all nodes stopped writing to the source side. This metric is forward-only.
 - `uipath.caching.keymove.marker_orphans`, tagged `group`, counts markers that no generation owns.
 - `uipath.caching.keymove.marker_cleanup_failures`, tagged `group`, counts cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
-- `uipath.caching.keymove.witness_busy`, tagged `group`, `side` and `reason`, counts token-cap refusals with reason `token_cap`.
+- `uipath.caching.keymove.witness_busy`, tagged `group`, `side` and `reason`, counts writes that found no room on that side for one more open write of the key, with reason `token_cap`. The write is refused, or ends unknown when only its second side has no room.
 - `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost. A stage change does not count. The writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
 - `uipath.caching.keymove.checked_busy`, tagged `group`, `side` and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
 - `uipath.caching.keymove.fill_not_stored`, tagged `group` and `reason`, counts generated values an instance move did not store: `overtaken` (the key changed after the read), `stage_changed` (the move changed state after the read) or `no_evidence` (the read did not prove that both instances lack the key).

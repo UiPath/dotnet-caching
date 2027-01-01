@@ -248,7 +248,7 @@ public sealed class MoveScriptsExitFenceTests(TwoServerFixture fixture)
         await kit.RawDst.SetAddAsync(local.PeerWitnesses, [.. Enumerable.Range(0, MoveScripts.WitnessTokenLimit).Select(i => (RedisValue)$"held-{i}")]);
 
         (await commands.WriteWitnessResultAsync(local.Effect.Control, local.PeerWitnesses, "older", ["new"])).Should().Be(MoveScripts.IdentityMismatch);
-        (await commands.WriteWitnessResultAsync(local.Effect.Control, local.PeerWitnesses, state.Id, ["new"])).Should().Be(MoveScripts.ExpectationFailed);
+        (await commands.WriteWitnessResultAsync(local.Effect.Control, local.PeerWitnesses, state.Id, ["new"])).Should().Be(MoveScripts.WitnessesFull);
     }
 
     internal static RedisValue[] ProvenTokens() => [.. Enumerable.Range(0, MoveScripts.CompactAt).Select(i => (RedisValue)$"proven-{i}")];

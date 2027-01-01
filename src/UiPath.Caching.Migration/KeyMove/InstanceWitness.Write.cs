@@ -22,12 +22,13 @@ internal sealed partial class InstanceWitness
         string step,
         CheckedBump? bump,
         IReplicaWait? wait,
+        EffectRoom room,
         CancellationToken cancellationToken,
         InstanceHashEffect? hash = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentException.ThrowIfNullOrEmpty(step);
-        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true, hash: hash);
+        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true, room: room, hash: hash);
     }
 
     /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>
@@ -36,6 +37,9 @@ internal sealed partial class InstanceWitness
         var records = placement.Names(side).WitnessRecords(side, group, logical);
         return scripts(side).WitnessRoomAsync(records.Effect.Control, records.Effect.Tokens, records.PeerWitnesses, records.Proven, id);
     }
+
+    /// <summary>Whether the client has a connection to the primary of a side's records of the key, as far as it knows; no command is sent.</summary>
+    internal bool Connected(string group, string logical, RecordSide side) => scripts(side).Connected(placement.Names(side).ControlFor(group, logical));
 
     /// <summary>Adds the tokens of a write that did not end applied back to the proven set of a side, so a later write retires them.</summary>
     internal Task<bool> ReturnProvenAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens)
