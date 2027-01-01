@@ -16,6 +16,9 @@ internal sealed class ClusterKit : IAsyncDisposable
     // Twice the election timeout of the kit: 2 x 2 x cluster-node-timeout.
     private static readonly TimeSpan ElectionCooldown = TimeSpan.FromSeconds(8);
 
+    // Redis gives up a manual failover after 5 s, and the OK it answered does not change.
+    private static readonly TimeSpan AskAgain = TimeSpan.FromSeconds(6);
+
     // When each node was last seen promoted, across the kits of one test run, and the masters seen at the last settle (null before the first).
     private static readonly ConcurrentDictionary<string, long> Promoted = new();
     private static readonly Lock MastersLock = new();
@@ -60,8 +63,9 @@ internal sealed class ClusterKit : IAsyncDisposable
     public async Task<IServer> FailoverAsync(RedisKey key, bool takeover = false)
     {
         var replica = ReplicaOf(MasterOf(key));
-        await (takeover ? replica.ExecuteAsync("CLUSTER", "FAILOVER", "TAKEOVER") : replica.ExecuteAsync("CLUSTER", "FAILOVER"));
-        await UntilAsync(async () => await RoleAsync(replica) == "master" && Equals(await ServingAsync(key), replica.EndPoint));
+        await AskUntilAsync(
+            () => takeover ? replica.ExecuteAsync("CLUSTER", "FAILOVER", "TAKEOVER") : replica.ExecuteAsync("CLUSTER", "FAILOVER"),
+            async () => await RoleAsync(replica) == "master" && Equals(await ServingAsync(key), replica.EndPoint));
         await WaitSettledAsync();
         return replica;
     }
@@ -276,6 +280,37 @@ internal sealed class ClusterKit : IAsyncDisposable
 
             await Task.Delay(TimeSpan.FromMilliseconds(200), time);
         }
+    }
+
+    /// <summary>Asks for a failover, and asks again when Redis gave it up, until <paramref name="done"/>.</summary>
+    internal static async Task AskUntilAsync(Func<Task> ask, Func<Task<bool>> done, TimeProvider? time = null)
+    {
+        time ??= TimeProvider.System;
+        await ask();
+        var asked = time.GetTimestamp();
+        await UntilAsync(
+            async () =>
+            {
+                if (await done())
+                {
+                    return true;
+                }
+
+                if (time.GetElapsedTime(asked) > AskAgain)
+                {
+                    try
+                    {
+                        await ask();
+                    }
+                    finally
+                    {
+                        asked = time.GetTimestamp();
+                    }
+                }
+
+                return false;
+            },
+            time);
     }
 
     internal async Task<IServer> LoseWritesAsync(IServer master, IServer replica, Func<Task> writes)
