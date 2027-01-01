@@ -270,12 +270,13 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # The key moves run on the first kit, the instance moves between the two primaries of the second.
-      - name: Start a primary with a replica and two primaries with a replica each
+      # The key moves run on the first kit, the instance moves between the two primaries of each pair.
+      - name: Start a primary with a replica and two pairs of primaries with a replica each
         run: |
           set -o pipefail
           eng/keymove-kit.sh up replica --base 7010 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
           eng/keymove-kit.sh up replicated-pair --base 7030 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
+          eng/keymove-kit.sh up replicated-pair --base 7040 | sed -n -e "s/'//g" -e 's/^export TWO_SERVER_\(SRC\|DST\)=/SECOND_TWO_SERVER_\1=/p' >> "$GITHUB_ENV"
 
       - name: Build
         run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
@@ -291,6 +292,7 @@ jobs:
         run: |
           eng/keymove-kit.sh down --base 7010
           eng/keymove-kit.sh down --base 7030
+          eng/keymove-kit.sh down --base 7040
 
   test-chaos:
     strategy:
