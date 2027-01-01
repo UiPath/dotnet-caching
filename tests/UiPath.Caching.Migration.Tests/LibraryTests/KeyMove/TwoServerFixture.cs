@@ -10,6 +10,9 @@ public sealed class TwoServerFixture
     /// <summary>The replicas each of the two servers has, from TWO_SERVER_REPLICAS; 0 when not set.</summary>
     public static string Replicas => Environment.GetEnvironmentVariable("TWO_SERVER_REPLICAS") ?? "0";
 
+    /// <summary>The WAIT timeout of the replica probes: one that no replica answers lasts all of it on the server's clock. Null keeps the library's when the servers have replicas.</summary>
+    public static TimeSpan? ReplicaProbeWait => Replicas == "0" ? TimeSpan.FromMilliseconds(1) : null;
+
     /// <summary>A master with a replica, from MOVE_SIDES_MASTER; null when not set.</summary>
     public static string? SrcWithReplica => Environment.GetEnvironmentVariable("MOVE_SIDES_MASTER");
 
@@ -20,4 +23,10 @@ public sealed class TwoServerFixture
         string.Equals(Environment.GetEnvironmentVariable("RUN_REDIS_INTEGRATION_TESTS"), "1", StringComparison.Ordinal) && Src is not null && Dst is not null;
 
     public static TwoServerFixture ByMark() => new() { Marked = true };
+
+    internal static RouterBuilder WithReplicaProbeWait(RouterBuilder router)
+    {
+        router.ReplicaProbeWait = ReplicaProbeWait;
+        return router;
+    }
 }

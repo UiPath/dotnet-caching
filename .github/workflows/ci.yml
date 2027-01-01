@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: '0 3 * * *'  # the fault tests, nightly
 
+# Each test process runs for minutes, mostly in code that runs a few times, so the JIT's profiling costs more CPU than it gains.
+env:
+  DOTNET_TieredPGO: '0'
+
 jobs:
   # The oldest supported server: no ENTRIESREAD or max-deleted-entry-id, so the stream code takes its fallbacks.
   test-redis-6:
@@ -135,7 +139,7 @@ jobs:
           for c in MoveScriptsClusterTests KeyedPartialClusterTests GenerationClusterTests GroupDataOpsClusterTests \
                    StateClusterTests StateBarrierProofTests ClaimStoreTests ClearSweepTests KeyMoveSweepTests \
                    MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests \
-                   InstanceDurabilityProbeTests ClusterEntryAddressClusterTests; do
+                   InstanceDurabilityProbeTests ClusterEntryAddressClusterTests InstanceWitnessTests; do
             library="$library -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
           done
           ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests
@@ -154,14 +158,8 @@ jobs:
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveStandardLeftoverTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.MoverReverseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests \
-            -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests
-
-      # The classes that move a group between two servers; their tests are skipped where the two primaries are not set.
-      - name: Two-server tests
-        timeout-minutes: 20
-        env:
-          RUN_REDIS_INTEGRATION_TESTS: '1'
-        run: eng/two-server-tests.sh ${{ matrix.tfm }}
+            -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.InstanceMoveBatchReadRedisTests
 
       - name: Stop the Redis kits
         if: always()
@@ -341,6 +339,7 @@ jobs:
     runs-on: uipath-ubuntu-latest
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      TestTargetFrameworks: net10.0
     services:
       redis:
         image: public.ecr.aws/docker/library/redis:7
@@ -431,6 +430,8 @@ jobs:
     name: build-linux (.NET 11)
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
+    env:
+      TestTargetFrameworks: net11.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 

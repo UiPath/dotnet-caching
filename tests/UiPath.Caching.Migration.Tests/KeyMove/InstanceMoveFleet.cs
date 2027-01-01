@@ -1404,7 +1404,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithSetCaches(WithHashCache(WithStringCaches(WithModePick(WithScanPace(router), pick)
+            router => WithSetCaches(WithHashCache(WithStringCaches(WithModePick(WithScanPace(TwoServerFixture.WithReplicaProbeWait(router)), pick)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}"))))

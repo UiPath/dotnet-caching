@@ -2652,7 +2652,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => (more ?? (built => built))(WithOutsideCache(router
+            router => (more ?? (built => built))(WithOutsideCache(TwoServerFixture.WithReplicaProbeWait(router)
                 .UseLibraryWhen(_ => true)
                 .UseNodeIdentity("imr" + _id)
                 .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], clock), RedisKey = routedKey ?? (key => key) })
