@@ -30,7 +30,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     /// <summary>A key of the caches beside the string cache whose in-place key reads back as no key.</summary>
     public const string OneWayKey = "one-way";
 
-    public static readonly TimeSpan MoverPassPause = TimeSpan.FromMilliseconds(250);
+    // The server counts this pause in real time, but PassUntilCleanAsync advances only the fake clock: a long pause could outlast all its tries.
+    private static readonly TimeSpan MoverPassPause = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50);
 
     // The fake clock runs ahead of the server's, as these tests advance it by minutes; a test of the skew check passes a real bound.
